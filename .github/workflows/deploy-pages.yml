@@ -42,6 +42,7 @@ jobs:
           # Usa base "/" em repositórios <usuario>.github.io ou domínio customizado (variável CUSTOM_BASE_PATH);
           # caso contrário usa "/<nome-do-repo>/" automaticamente.
           CUSTOM_BASE_PATH: ${{ vars.CUSTOM_BASE_PATH }}
+          VITE_TURNSTILE_SITE_KEY: ${{ vars.VITE_TURNSTILE_SITE_KEY || secrets.VITE_TURNSTILE_SITE_KEY }}
           REPO_NAME: ${{ github.event.repository.name }}
         run: |
           if [ -n "$CUSTOM_BASE_PATH" ]; then
