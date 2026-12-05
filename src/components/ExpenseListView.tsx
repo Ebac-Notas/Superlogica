@@ -20,6 +20,13 @@ import { EditExpenseModal } from './EditExpenseModal';
 import { ViewExpenseModal } from './ViewExpenseModal';
 import { LiquidarDespesaModal } from './LiquidarDespesaModal';
 import {
+  StatusSidebar,
+  SoftBadge,
+  ActionIconButton,
+  EmptyState,
+  SemanticStatus,
+} from './ui/DesignSystem';
+import {
   Search,
   Calendar,
   Clock,
@@ -879,18 +886,18 @@ export const ExpenseListView: React.FC<ExpenseListViewProps> = ({
     });
   }, [baseFilteredExpenses, statusFilter]);
 
-  // Paginação de 30 itens ativa somente quando "Todos os Condomínios" está selecionado
-  const ALL_CONDOS_PAGE_SIZE = 30;
+  // Paginação configurável (10 / 25 / 50 / 100 por página) e seleção de linhas
   const listCardRef = useRef<HTMLDivElement>(null);
+  const [pageSize, setPageSize] = useState<number>(25);
   const [currentPage, setCurrentPage] = useState<number>(1);
-  const isAllCondosPagination = condominioId === '-1';
-  const totalPages = isAllCondosPagination
-    ? Math.max(1, Math.ceil(displayedExpenses.length / ALL_CONDOS_PAGE_SIZE))
-    : 1;
+  const [selectedRowKeys, setSelectedRowKeys] = useState<Set<string>>(() => new Set());
+
+  const totalPages = Math.max(1, Math.ceil(displayedExpenses.length / pageSize));
   const safeCurrentPage = Math.min(currentPage, totalPages);
 
   useEffect(() => {
     setCurrentPage(1);
+    setSelectedRowKeys(new Set());
   }, [
     condominioId,
     activeTab,
@@ -903,13 +910,71 @@ export const ExpenseListView: React.FC<ExpenseListViewProps> = ({
     endDate,
     apiStatusFilter,
     filtrarPorDateType,
+    pageSize,
   ]);
 
   const paginatedExpenses = useMemo(() => {
-    if (!isAllCondosPagination) return displayedExpenses;
-    const startIdx = (safeCurrentPage - 1) * ALL_CONDOS_PAGE_SIZE;
-    return displayedExpenses.slice(startIdx, startIdx + ALL_CONDOS_PAGE_SIZE);
-  }, [isAllCondosPagination, displayedExpenses, safeCurrentPage]);
+    const startIdx = (safeCurrentPage - 1) * pageSize;
+    return displayedExpenses.slice(startIdx, startIdx + pageSize);
+  }, [displayedExpenses, safeCurrentPage, pageSize]);
+
+  const getRowSelectionKey = (d: DespesaItem, fallbackIdx: number) =>
+    `${d.idCondominio || 'c'}_${d.id}_${d.idParcela || fallbackIdx}`;
+
+  const visibleRowKeys = useMemo(
+    () => paginatedExpenses.map((d, idx) => getRowSelectionKey(d, idx)),
+    [paginatedExpenses]
+  );
+
+  const allVisibleChecked =
+    visibleRowKeys.length > 0 && visibleRowKeys.every((k) => selectedRowKeys.has(k));
+
+  const toggleAllVisibleRows = () => {
+    setSelectedRowKeys((prev) => {
+      const next = new Set(prev);
+      if (allVisibleChecked) {
+        visibleRowKeys.forEach((k) => next.delete(k));
+      } else {
+        visibleRowKeys.forEach((k) => next.add(k));
+      }
+      return next;
+    });
+  };
+
+  const toggleSingleRow = (key: string) => {
+    setSelectedRowKeys((prev) => {
+      const next = new Set(prev);
+      if (next.has(key)) next.delete(key);
+      else next.add(key);
+      return next;
+    });
+  };
+
+  const selectedVisibleSummary = useMemo(() => {
+    if (selectedRowKeys.size === 0) return { count: 0, total: 0 };
+    let count = 0;
+    let total = 0;
+    displayedExpenses.forEach((d, idx) => {
+      const key = getRowSelectionKey(d, idx);
+      if (selectedRowKeys.has(key)) {
+        count += 1;
+        total += d.valor;
+      }
+    });
+    return { count, total };
+  }, [displayedExpenses, selectedRowKeys]);
+
+  const pageNumbersToShow = useMemo(() => {
+    const pages: number[] = [];
+    const maxButtons = 5;
+    let start = Math.max(1, safeCurrentPage - Math.floor(maxButtons / 2));
+    const end = Math.min(totalPages, start + maxButtons - 1);
+    start = Math.max(1, end - maxButtons + 1);
+    for (let p = start; p <= end; p++) {
+      pages.push(p);
+    }
+    return pages;
+  }, [safeCurrentPage, totalPages]);
 
   const handlePageChange = (nextPage: number) => {
     const clamped = Math.max(1, Math.min(totalPages, nextPage));
@@ -1080,18 +1145,30 @@ export const ExpenseListView: React.FC<ExpenseListViewProps> = ({
     return dateStr;
   };
 
+  const formatShortDayMonth = (dateStr?: string) => {
+    if (!dateStr) return '';
+    const full = formatDate(dateStr);
+    const parts = full.split('/');
+    return parts.length >= 2 ? `${parts[0]}/${parts[1]}` : full;
+  };
+
+  const formatCleanFormaPagamento = (formaNome?: string) => {
+    if (!formaNome) return '—';
+    return formaNome.replace(/^\d+\s*[-–]\s*/, '').trim() || formaNome;
+  };
+
   return (
-    <div className="space-y-5 animate-in fade-in duration-200">
-      {/* Cabeçalho Dinâmico no estilo Superlógica (data clicável abre o modal de filtros) */}
-      <div className="space-y-3">
+    <div className="space-y-4 animate-in fade-in duration-200">
+      {/* Cabeçalho da Página */}
+      <div className="space-y-3.5">
         <div className="min-w-0">
-          <h1 className="text-2xl sm:text-[26px] font-semibold text-slate-800 tracking-tight leading-tight flex flex-wrap items-baseline gap-x-2 gap-y-1">
+          <h1 className="text-xl sm:text-[24px] font-semibold text-slate-900 tracking-tight leading-tight flex flex-wrap items-center gap-x-2 gap-y-1">
             <span className="font-normal text-slate-500">Despesas</span>
             <button
               type="button"
               onClick={openFilterModal}
               title="Clique para personalizar período, condomínio e filtros"
-              className="group inline-flex items-center gap-1.5 font-semibold text-slate-900 hover:text-blue-700 border-b-2 border-dashed border-slate-300 hover:border-blue-500 pb-0.5 transition-colors cursor-pointer tabular-nums text-left"
+              className="group inline-flex items-center gap-2 font-semibold text-slate-900 hover:text-blue-700 transition-colors cursor-pointer tabular-nums text-left"
             >
               {searchAllMode ? (
                 <span>em todos os meses</span>
@@ -1102,12 +1179,12 @@ export const ExpenseListView: React.FC<ExpenseListViewProps> = ({
               ) : (
                 <span>do condomínio</span>
               )}
-              <ChevronDown className="w-4 h-4 text-slate-400 group-hover:text-blue-600 transition-colors shrink-0" />
+              <Calendar className="w-4 h-4 text-slate-400 group-hover:text-blue-600 transition-colors shrink-0" />
             </button>
           </h1>
 
-          <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-slate-500 mt-1.5">
-            <span className="font-medium text-slate-700">{condominioNome}</span>
+          <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-slate-500 mt-1">
+            <span className="font-medium text-slate-600">{condominioNome}</span>
             <span aria-hidden="true">·</span>
             <span>
               Por{' '}
@@ -1120,7 +1197,11 @@ export const ExpenseListView: React.FC<ExpenseListViewProps> = ({
             <span aria-hidden="true">·</span>
             <span>
               Status:{' '}
-              {apiStatusFilter === 'liquidadas'
+              {activeTab === 'recorrentes'
+                ? 'Recorrentes'
+                : activeTab === 'avulsas'
+                ? 'Avulsas'
+                : apiStatusFilter === 'liquidadas'
                 ? 'Liquidadas'
                 : apiStatusFilter === 'pendentes'
                 ? 'Pendentes'
@@ -1165,138 +1246,139 @@ export const ExpenseListView: React.FC<ExpenseListViewProps> = ({
           </div>
         </div>
 
-        {/* Barra de Ação Principal: "+ Nova ▾" à esquerda + Seletor de mês centralizado na página */}
-        <div className="grid grid-cols-1 md:grid-cols-3 items-center gap-3 pt-1">
-          {/* Botão "+ Nova ▾" com menu dropdown flutuante */}
-          <div ref={novaMenuRef} className="relative justify-self-start">
-            <button
-              type="button"
-              id="btn-nova-despesa-from-list"
-              onClick={() => setIsNovaMenuOpen((prev) => !prev)}
-              aria-expanded={isNovaMenuOpen}
-              aria-haspopup="menu"
-              className="px-4 py-2 text-xs sm:text-sm font-semibold text-white bg-emerald-600 hover:bg-emerald-700 rounded-lg transition-colors shadow-xs inline-flex items-center gap-2 cursor-pointer whitespace-nowrap"
-            >
-              <Plus className="w-4 h-4" />
-              <span>Nova</span>
-              <ChevronDown
-                className={`w-3.5 h-3.5 transition-transform duration-150 ${
-                  isNovaMenuOpen ? 'rotate-180' : ''
-                }`}
-              />
-            </button>
-
-            {isNovaMenuOpen && (
-              <div
-                role="menu"
-                className="absolute left-0 top-full mt-1.5 w-64 bg-white rounded-xl border border-slate-200 shadow-xl py-1.5 z-40 animate-in fade-in zoom-in-95 duration-100"
+        {/* Barra de Ações Rápidas Unificada */}
+        <div className="flex flex-wrap items-center justify-between gap-2.5 pt-0.5">
+          {/* Esquerda: + Nova Despesa & Navegador de Meses */}
+          <div className="flex flex-wrap items-center gap-2.5">
+            {/* Botão "+ Nova Despesa" com menu dropdown */}
+            <div ref={novaMenuRef} className="relative">
+              <button
+                type="button"
+                id="btn-nova-despesa-from-list"
+                onClick={() => setIsNovaMenuOpen((prev) => !prev)}
+                aria-expanded={isNovaMenuOpen}
+                aria-haspopup="menu"
+                className="px-3.5 py-2 text-xs sm:text-[13px] font-semibold text-white bg-[#059669] hover:bg-emerald-700 rounded-lg transition-colors shadow-2xs inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
               >
-                <button
-                  type="button"
-                  role="menuitem"
-                  onClick={() => {
-                    setIsNovaMenuOpen(false);
-                    onNavigateToForm();
-                  }}
-                  className="w-full text-left px-3.5 py-2.5 hover:bg-slate-50 transition-colors flex items-start gap-2.5 cursor-pointer"
+                <Plus className="w-4 h-4" />
+                <span>Nova Despesa</span>
+                <ChevronDown
+                  className={`w-3.5 h-3.5 opacity-90 transition-transform duration-150 ${
+                    isNovaMenuOpen ? 'rotate-180' : ''
+                  }`}
+                />
+              </button>
+
+              {isNovaMenuOpen && (
+                <div
+                  role="menu"
+                  className="absolute left-0 top-full mt-1.5 w-64 bg-white rounded-xl border border-slate-200 shadow-xl py-1.5 z-40 animate-in fade-in zoom-in-95 duration-100"
                 >
-                  <FilePlus2 className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
-                  <div className="min-w-0">
-                    <span className="block text-xs font-semibold text-slate-900">
-                      Apenas uma despesa
-                    </span>
-                    <span className="block text-[11px] text-slate-500 mt-0.5">
-                      Abrir formulário sobreposto de lançamento
-                    </span>
-                  </div>
-                </button>
-
-                {onOpenInstallmentForm && (
                   <button
                     type="button"
                     role="menuitem"
                     onClick={() => {
                       setIsNovaMenuOpen(false);
-                      onOpenInstallmentForm();
+                      onNavigateToForm();
                     }}
                     className="w-full text-left px-3.5 py-2.5 hover:bg-slate-50 transition-colors flex items-start gap-2.5 cursor-pointer"
                   >
-                    <Layers className="w-4 h-4 text-indigo-600 shrink-0 mt-0.5" />
+                    <FilePlus2 className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
                     <div className="min-w-0">
                       <span className="block text-xs font-semibold text-slate-900">
-                        Despesa parcelada
+                        Apenas uma despesa
                       </span>
                       <span className="block text-[11px] text-slate-500 mt-0.5">
-                        Dividir lançamento em várias parcelas
+                        Abrir formulário sobreposto de lançamento
                       </span>
                     </div>
                   </button>
-                )}
 
-                {onOpenBatchImport && (
-                  <button
-                    type="button"
-                    role="menuitem"
-                    onClick={() => {
-                      setIsNovaMenuOpen(false);
-                      onOpenBatchImport();
-                    }}
-                    className="w-full text-left px-3.5 py-2.5 hover:bg-slate-50 transition-colors flex items-start gap-2.5 cursor-pointer"
-                  >
-                    <FileSpreadsheet className="w-4 h-4 text-blue-600 shrink-0 mt-0.5" />
-                    <div className="min-w-0">
-                      <span className="block text-xs font-semibold text-slate-900">
-                        Várias despesas
-                      </span>
-                      <span className="block text-[11px] text-slate-500 mt-0.5">
-                        Importar em lote (Excel, DARF ou FGTS)
-                      </span>
-                    </div>
-                  </button>
-                )}
-
-                {onOpenPendingRecurrent && (
-                  <>
-                    <div className="my-1 border-t border-slate-100" />
+                  {onOpenInstallmentForm && (
                     <button
                       type="button"
                       role="menuitem"
                       onClick={() => {
                         setIsNovaMenuOpen(false);
-                        onOpenPendingRecurrent();
+                        onOpenInstallmentForm();
                       }}
-                      className="w-full text-left px-3.5 py-2.5 hover:bg-slate-50 transition-colors flex items-start justify-between gap-2 cursor-pointer"
+                      className="w-full text-left px-3.5 py-2.5 hover:bg-slate-50 transition-colors flex items-start gap-2.5 cursor-pointer"
                     >
-                      <div className="flex items-start gap-2.5 min-w-0">
-                        <Repeat className="w-4 h-4 text-indigo-600 shrink-0 mt-0.5" />
-                        <div className="min-w-0">
-                          <span className="block text-xs font-semibold text-slate-900">
-                            Despesas não lançadas
-                          </span>
-                          <span className="block text-[11px] text-slate-500 mt-0.5">
-                            Lançar contratos recorrentes pendentes
-                          </span>
-                        </div>
-                      </div>
-                      {countPendingRecurrent > 0 && (
-                        <span className="text-xs font-mono font-bold tabular-nums text-amber-700 shrink-0">
-                          {countPendingRecurrent}
+                      <Layers className="w-4 h-4 text-indigo-600 shrink-0 mt-0.5" />
+                      <div className="min-w-0">
+                        <span className="block text-xs font-semibold text-slate-900">
+                          Despesa parcelada
                         </span>
-                      )}
+                        <span className="block text-[11px] text-slate-500 mt-0.5">
+                          Dividir lançamento em várias parcelas
+                        </span>
+                      </div>
                     </button>
-                  </>
-                )}
-              </div>
-            )}
-          </div>
+                  )}
 
-          {/* Navegação rápida por mês centralizada na página (< Out/2026 | Nov/2026 | Dez/2026 >) */}
-          <div className="flex items-center justify-center">
+                  {onOpenBatchImport && (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setIsNovaMenuOpen(false);
+                        onOpenBatchImport();
+                      }}
+                      className="w-full text-left px-3.5 py-2.5 hover:bg-slate-50 transition-colors flex items-start gap-2.5 cursor-pointer"
+                    >
+                      <FileSpreadsheet className="w-4 h-4 text-blue-600 shrink-0 mt-0.5" />
+                      <div className="min-w-0">
+                        <span className="block text-xs font-semibold text-slate-900">
+                          Várias despesas
+                        </span>
+                        <span className="block text-[11px] text-slate-500 mt-0.5">
+                          Importar em lote (Excel, DARF ou FGTS)
+                        </span>
+                      </div>
+                    </button>
+                  )}
+
+                  {onOpenPendingRecurrent && (
+                    <>
+                      <div className="my-1 border-t border-slate-100" />
+                      <button
+                        type="button"
+                        role="menuitem"
+                        onClick={() => {
+                          setIsNovaMenuOpen(false);
+                          onOpenPendingRecurrent();
+                        }}
+                        className="w-full text-left px-3.5 py-2.5 hover:bg-slate-50 transition-colors flex items-start justify-between gap-2 cursor-pointer"
+                      >
+                        <div className="flex items-start gap-2.5 min-w-0">
+                          <Repeat className="w-4 h-4 text-indigo-600 shrink-0 mt-0.5" />
+                          <div className="min-w-0">
+                            <span className="block text-xs font-semibold text-slate-900">
+                              Despesas não lançadas
+                            </span>
+                            <span className="block text-[11px] text-slate-500 mt-0.5">
+                              Lançar contratos recorrentes pendentes
+                            </span>
+                          </div>
+                        </div>
+                        {countPendingRecurrent > 0 && (
+                          <span className="text-xs font-semibold tabular-nums text-amber-700 shrink-0">
+                            {countPendingRecurrent}
+                          </span>
+                        )}
+                      </button>
+                    </>
+                  )}
+                </div>
+              )}
+            </div>
+
+            {/* Navegação rápida por mês (< Nov/2026 | Dez/2026 | Jan/2027 >) */}
             <div className="inline-flex items-center rounded-lg border border-slate-200 bg-white overflow-hidden divide-x divide-slate-200 shadow-2xs">
               <button
                 type="button"
                 onClick={() => navigateMonth(-1)}
-                className="px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 transition-colors inline-flex items-center gap-1 cursor-pointer whitespace-nowrap tabular-nums"
+                className="px-2.5 py-2 text-xs font-medium text-slate-600 hover:bg-slate-50 hover:text-slate-900 transition-colors inline-flex items-center gap-1 cursor-pointer whitespace-nowrap tabular-nums"
                 title="Filtrar mês anterior"
               >
                 <ChevronLeft className="w-3.5 h-3.5 text-slate-400" />
@@ -1306,7 +1388,7 @@ export const ExpenseListView: React.FC<ExpenseListViewProps> = ({
               <button
                 type="button"
                 onClick={handleCenterMonthClick}
-                className="px-3.5 py-1.5 text-xs font-semibold bg-blue-50 text-blue-700 hover:bg-blue-100/70 transition-colors cursor-pointer whitespace-nowrap tabular-nums"
+                className="px-3.5 py-2 text-xs font-semibold bg-blue-50/90 text-blue-700 hover:bg-blue-100/70 transition-colors cursor-pointer whitespace-nowrap tabular-nums"
                 title="Personalizar período e filtros"
               >
                 {formatShortMonthLabel(activeMonthRef.year, activeMonthRef.month)}
@@ -1315,7 +1397,7 @@ export const ExpenseListView: React.FC<ExpenseListViewProps> = ({
               <button
                 type="button"
                 onClick={() => navigateMonth(1)}
-                className="px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 transition-colors inline-flex items-center gap-1 cursor-pointer whitespace-nowrap tabular-nums"
+                className="px-2.5 py-2 text-xs font-medium text-slate-600 hover:bg-slate-50 hover:text-slate-900 transition-colors inline-flex items-center gap-1 cursor-pointer whitespace-nowrap tabular-nums"
                 title="Filtrar próximo mês"
               >
                 <span>{formatShortMonthLabel(activeMonthRef.year, activeMonthRef.month + 1)}</span>
@@ -1324,8 +1406,205 @@ export const ExpenseListView: React.FC<ExpenseListViewProps> = ({
             </div>
           </div>
 
-          <div className="hidden md:block" aria-hidden="true" />
+          {/* Direita: Filtros rápidos em pílula (visíveis na aba Despesas) */}
+          {workspaceSection === 'despesas' && (
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span className="text-xs text-slate-500 font-medium mr-0.5">Status:</span>
+              {(
+                [
+                  { id: 'todos', label: 'Todas' },
+                  { id: 'pendentes', label: 'A vencer' },
+                  { id: 'liquidadas', label: 'Pagas' },
+                  { id: 'vencidas', label: 'Em atraso' },
+                ] as const
+              ).map((st) => {
+                const isActive = activeTab === 'todas' && statusFilter === st.id;
+                return (
+                  <button
+                    key={st.id}
+                    type="button"
+                    onClick={() => {
+                      setActiveTab('todas');
+                      setStatusFilter(st.id);
+                    }}
+                    className={`px-3 py-1.5 text-xs font-medium rounded-lg border transition-colors cursor-pointer whitespace-nowrap ${
+                      isActive
+                        ? 'bg-[#0F172A] text-white border-[#0F172A] shadow-2xs'
+                        : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50 hover:text-slate-900'
+                    }`}
+                  >
+                    {st.label}
+                  </button>
+                );
+              })}
+
+              <button
+                type="button"
+                id="tab-despesas-recorrentes"
+                onClick={() => {
+                  if (activeTab === 'recorrentes') {
+                    setActiveTab('todas');
+                  } else {
+                    setActiveTab('recorrentes');
+                    setStatusFilter('todos');
+                  }
+                }}
+                className={`px-3 py-1.5 text-xs font-medium rounded-lg border transition-colors cursor-pointer whitespace-nowrap inline-flex items-center gap-1.5 ${
+                  activeTab === 'recorrentes'
+                    ? 'bg-[#0F172A] text-white border-[#0F172A] shadow-2xs'
+                    : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50 hover:text-slate-900'
+                }`}
+              >
+                <Repeat className="w-3 h-3" />
+                <span>Recorrentes</span>
+              </button>
+
+              {activeTab === 'avulsas' && (
+                <button
+                  type="button"
+                  id="tab-despesas-avulsas"
+                  onClick={() => setActiveTab('todas')}
+                  className="px-3 py-1.5 text-xs font-medium rounded-lg border bg-[#0F172A] text-white border-[#0F172A] shadow-2xs transition-colors cursor-pointer whitespace-nowrap inline-flex items-center gap-1"
+                  title="Clique para voltar a exibir todas"
+                >
+                  <span>Avulsas</span>
+                  <X className="w-3 h-3 opacity-80" />
+                </button>
+              )}
+            </div>
+          )}
         </div>
+
+        {/* Barra de Busca + Contas Contábeis (na aba Despesas) */}
+        {workspaceSection === 'despesas' && (
+          <div className="space-y-2">
+            <div className="flex flex-col lg:flex-row items-stretch lg:items-center gap-2.5">
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  handleSearchLocal();
+                }}
+                className="flex-1 flex items-stretch rounded-lg overflow-hidden border border-slate-200 focus-within:border-blue-500 focus-within:ring-2 focus-within:ring-blue-500/15 bg-white shadow-2xs transition-all"
+              >
+                <div className="relative flex-1 min-w-0">
+                  <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                  <input
+                    ref={searchInputRef}
+                    type="text"
+                    value={searchTerm}
+                    onChange={(e) => setSearchTerm(e.target.value)}
+                    placeholder="Pesquisar por fornecedor, complemento, conta ou documento..."
+                    className="w-full h-full pl-9 pr-3 py-2 text-xs sm:text-[13px] bg-white text-slate-800 placeholder:text-slate-400 focus:outline-none"
+                  />
+                </div>
+
+                {(searchTerm || searchAllMode || searchAllError) && (
+                  <button
+                    type="button"
+                    onClick={handleClearSearch}
+                    title="Limpar pesquisa"
+                    aria-label="Limpar pesquisa"
+                    className="px-2.5 py-2 text-slate-400 hover:text-slate-700 hover:bg-slate-50 transition-colors cursor-pointer shrink-0 flex items-center justify-center"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                )}
+
+                <button
+                  type="submit"
+                  title="Pesquisar nas despesas do período atual"
+                  className="px-4 py-2 text-xs sm:text-[13px] font-semibold text-slate-800 bg-slate-50 hover:bg-slate-100 border-l border-slate-200 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                >
+                  Buscar
+                </button>
+              </form>
+
+              <div className="flex flex-wrap sm:flex-nowrap items-center gap-2.5">
+                <button
+                  type="button"
+                  onClick={() => void handleSearchAllMonths()}
+                  disabled={searchAllLoading}
+                  title="Pesquisar em todos os meses para este condomínio na Superlógica"
+                  className={`px-3 py-2 text-xs font-semibold rounded-lg border transition-colors cursor-pointer whitespace-nowrap shrink-0 inline-flex items-center gap-1.5 disabled:opacity-70 ${
+                    searchAllMode
+                      ? 'bg-[#0F172A] text-white border-[#0F172A]'
+                      : 'bg-white text-blue-600 border-slate-200 hover:bg-blue-50 hover:border-blue-200'
+                  }`}
+                >
+                  {searchAllLoading && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                  <span>Buscar em tudo</span>
+                </button>
+
+                <select
+                  value={contaFilter}
+                  onChange={(e) => setContaFilter(e.target.value)}
+                  aria-label="Filtrar por conta contábil"
+                  className="flex-1 sm:w-60 px-3 py-2 text-xs font-medium bg-white border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 transition-all text-slate-700 shadow-2xs cursor-pointer"
+                >
+                  <option value="todas">Todas as Contas Contábeis</option>
+                  {groupedContas.map(([groupKey, groupList]) => (
+                    <optgroup key={groupKey} label={`Grupo ${groupKey}`}>
+                      {groupList.map((c) => (
+                        <option key={c.codigo} value={c.codigo}>
+                          {c.codigo} - {c.nome}
+                        </option>
+                      ))}
+                    </optgroup>
+                  ))}
+                </select>
+              </div>
+            </div>
+
+            {searchAllMode && (
+              <div className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2 rounded-lg bg-blue-50/70 border border-blue-200/80 text-xs text-slate-700">
+                <div className="flex items-center gap-2 min-w-0">
+                  {searchAllLoading ? (
+                    <>
+                      <Loader2 className="w-3.5 h-3.5 text-blue-600 animate-spin shrink-0" />
+                      <span>
+                        Buscando lançamentos em todos os meses de <strong>{condominioNome}</strong> na Superlógica...
+                      </span>
+                    </>
+                  ) : (
+                    <>
+                      <Search className="w-3.5 h-3.5 text-blue-600 shrink-0" />
+                      <span className="truncate">
+                        Resultados em <strong>todos os meses</strong>
+                        {searchTerm.trim() ? (
+                          <>
+                            {' '}para <strong className="text-slate-900">&ldquo;{searchTerm.trim()}&rdquo;</strong>
+                          </>
+                        ) : null}
+                        {' '}· <strong className="tabular-nums">{displayedExpenses.length}</strong>{' '}
+                        {displayedExpenses.length === 1 ? 'lançamento' : 'lançamentos'}
+                      </span>
+                    </>
+                  )}
+                </div>
+                <button
+                  type="button"
+                  onClick={exitSearchAllMode}
+                  className="text-xs font-semibold text-blue-600 hover:text-blue-800 whitespace-nowrap cursor-pointer"
+                >
+                  {searchAllLoading ? 'Cancelar busca' : 'Voltar ao período da tela'}
+                </button>
+              </div>
+            )}
+
+            {searchAllError && (
+              <div className="flex items-center justify-between gap-2 px-3.5 py-2 rounded-lg bg-rose-50 border border-rose-200 text-xs text-rose-700">
+                <span>{searchAllError}</span>
+                <button
+                  type="button"
+                  onClick={() => setSearchAllError(null)}
+                  className="text-xs font-semibold underline cursor-pointer shrink-0"
+                >
+                  Fechar
+                </button>
+              </div>
+            )}
+          </div>
+        )}
       </div>
 
       {/* Aba Geral: Resumo Financeiro | Pendências e resumo */}
@@ -1509,553 +1788,535 @@ export const ExpenseListView: React.FC<ExpenseListViewProps> = ({
         </div>
       )}
 
-      {/* Aba Despesas: Tabela limpa e barra de pesquisa */}
+      {/* Aba Despesas: Data Grid Híbrido (Barra Lateral 4px + Status + Valor Centralizado) */}
       {workspaceSection === 'despesas' && (
-      <div className="bg-white rounded-2xl border border-slate-200 shadow-xs overflow-hidden">
-        {/* Navigation Tabs */}
-        <div className="border-b border-slate-100 px-4 pt-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-slate-50/50">
-          <div className="flex items-center gap-1">
-            <button
-              type="button"
-              id="tab-despesas-todas"
-              onClick={() => setActiveTab('todas')}
-              className={`px-3.5 py-2 text-xs font-semibold rounded-t-xl transition-colors cursor-pointer border-b-2 flex items-center gap-2 ${
-                activeTab === 'todas'
-                  ? 'border-blue-600 text-blue-600 bg-white shadow-xs'
-                  : 'border-transparent text-slate-500 hover:text-slate-800 hover:bg-slate-100/60'
-              }`}
-            >
-              <Layers className="w-3.5 h-3.5" />
-              <span>Todas as Despesas</span>
-              <span className="px-1.5 py-0.2 rounded-full text-[10px] bg-blue-100 text-blue-800 font-semibold">
-                {activeSourceExpenses.length}
-              </span>
-            </button>
-
-            <button
-              type="button"
-              id="tab-despesas-avulsas"
-              onClick={() => setActiveTab('avulsas')}
-              className={`px-3.5 py-2 text-xs font-semibold rounded-t-xl transition-colors cursor-pointer border-b-2 flex items-center gap-2 ${
-                activeTab === 'avulsas'
-                  ? 'border-blue-600 text-blue-600 bg-white shadow-xs'
-                  : 'border-transparent text-slate-500 hover:text-slate-800 hover:bg-slate-100/60'
-              }`}
-            >
-              <span>Despesas Avulsas</span>
-              <span className="px-1.5 py-0.2 rounded-full text-[10px] bg-slate-200 text-slate-700">
-                {activeSourceExpenses.filter((d) => d.recorrente === 'avulsa' || d.recorrente === 'extraordinaria').length}
-              </span>
-            </button>
-
-            <button
-              type="button"
-              id="tab-despesas-recorrentes"
-              onClick={() => setActiveTab('recorrentes')}
-              className={`px-3.5 py-2 text-xs font-semibold rounded-t-xl transition-colors cursor-pointer border-b-2 flex items-center gap-2 ${
-                activeTab === 'recorrentes'
-                  ? 'border-blue-600 text-blue-600 bg-white shadow-xs'
-                  : 'border-transparent text-slate-500 hover:text-slate-800 hover:bg-slate-100/60'
-              }`}
-            >
-              <Repeat className="w-3.5 h-3.5" />
-              <span>Recorrentes</span>
-              <span className="px-1.5 py-0.2 rounded-full text-[10px] bg-purple-100 text-purple-800 font-semibold">
-                {activeSourceExpenses.filter((d) => d.recorrente.startsWith('recorrente') || d.recorrente === 'sindico').length}
-              </span>
-            </button>
-          </div>
-
-          {/* Quick Status Filter Tabs */}
-          <div className="flex items-center gap-1.5 pb-2 sm:pb-0">
-            <span className="text-[11px] text-slate-400 font-medium mr-1">Status:</span>
-            {(
-              [
-                { id: 'todos', label: 'Todas' },
-                { id: 'pendentes', label: 'A vencer' },
-                { id: 'liquidadas', label: 'Pagas' },
-                { id: 'vencidas', label: 'Em atraso' },
-              ] as const
-            ).map((st) => (
-              <button
-                key={st.id}
-                type="button"
-                onClick={() => setStatusFilter(st.id)}
-                className={`px-2 py-1 text-[11px] font-medium rounded-lg transition-colors cursor-pointer ${
-                  statusFilter === st.id
-                    ? 'bg-slate-900 text-white'
-                    : 'text-slate-600 hover:bg-slate-200/70'
-                }`}
-              >
-                {st.label}
-              </button>
-            ))}
-          </div>
-        </div>
-
-        {/* Search & Category Filter Bar */}
-        <div className="p-3 sm:p-4 border-b border-slate-100 bg-white space-y-2.5">
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
-            <form
-              onSubmit={(e) => {
-                e.preventDefault();
-                handleSearchLocal();
-              }}
-              className="md:col-span-2 flex items-stretch rounded-xl overflow-hidden border border-slate-300 focus-within:border-blue-600 focus-within:ring-2 focus-within:ring-blue-600/15 bg-white transition-all"
-            >
-              <div className="relative flex-1 min-w-0">
-                <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-                <input
-                  ref={searchInputRef}
-                  type="text"
-                  value={searchTerm}
-                  onChange={(e) => setSearchTerm(e.target.value)}
-                  placeholder="Pesquisar por fornecedor, complemento, conta ou documento..."
-                  className="w-full h-full pl-9 pr-3 py-2 text-xs sm:text-sm bg-white text-slate-800 placeholder:text-slate-400 focus:outline-none"
-                />
-              </div>
-
-              <button
-                type="submit"
-                title="Pesquisar apenas nas despesas carregadas na tela atual"
-                className="px-3 sm:px-4 py-2 text-xs sm:text-[13px] font-semibold text-white bg-[#86bc42] hover:bg-[#76ab35] active:bg-[#699a2d] transition-colors cursor-pointer whitespace-nowrap shrink-0"
-              >
-                Buscar
-              </button>
-
-              <button
-                type="button"
-                onClick={() => void handleSearchAllMonths()}
-                disabled={searchAllLoading}
-                title="Pesquisar em todos os meses para este condomínio na Superlógica"
-                className={`px-3 sm:px-4 py-2 text-xs sm:text-[13px] font-semibold transition-colors cursor-pointer whitespace-nowrap shrink-0 inline-flex items-center gap-1.5 border-l border-white/30 disabled:opacity-70 ${
-                  searchAllMode
-                    ? 'bg-slate-600 text-white hover:bg-slate-700'
-                    : 'bg-slate-300/90 text-slate-700 hover:bg-slate-300'
-                }`}
-              >
-                {searchAllLoading && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
-                <span>Buscar em tudo</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={handleClearSearch}
-                disabled={!searchTerm && !searchAllMode && !searchAllError}
-                title="Limpar pesquisa"
-                aria-label="Limpar pesquisa"
-                className="px-2.5 sm:px-3 py-2 bg-slate-300/90 hover:bg-slate-300 text-slate-600 hover:text-slate-900 border-l border-slate-400/40 transition-colors cursor-pointer shrink-0 flex items-center justify-center disabled:opacity-45 disabled:cursor-default"
-              >
-                <X className="w-4 h-4 stroke-[2.5]" />
-              </button>
-            </form>
-
-            {/* Conta Contábil Filter */}
-            <div>
-              <select
-                value={contaFilter}
-                onChange={(e) => setContaFilter(e.target.value)}
-                className="w-full h-full px-3 py-2 text-xs bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-600 focus:bg-white transition-all text-slate-700"
-              >
-                <option value="todas">Todas as Contas Contábeis</option>
-                {groupedContas.map(([groupKey, groupList]) => (
-                  <optgroup key={groupKey} label={`Grupo ${groupKey}`}>
-                    {groupList.map((c) => (
-                      <option key={c.codigo} value={c.codigo}>
-                        {c.codigo} - {c.nome}
-                      </option>
-                    ))}
-                  </optgroup>
-                ))}
-              </select>
-            </div>
-          </div>
-
-          {searchAllMode && (
-            <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-lg bg-slate-100 border border-slate-200 text-xs text-slate-700">
-              <div className="flex items-center gap-2 min-w-0">
-                {searchAllLoading ? (
-                  <>
-                    <Loader2 className="w-3.5 h-3.5 text-blue-600 animate-spin shrink-0" />
-                    <span>
-                      Buscando lançamentos em todos os meses de <strong>{condominioNome}</strong> na Superlógica...
-                    </span>
-                  </>
-                ) : (
-                  <>
-                    <Search className="w-3.5 h-3.5 text-slate-500 shrink-0" />
-                    <span className="truncate">
-                      Resultados em <strong>todos os meses</strong>
-                      {searchTerm.trim() ? (
-                        <>
-                          {' '}para <strong className="text-slate-900">&ldquo;{searchTerm.trim()}&rdquo;</strong>
-                        </>
-                      ) : null}
-                      {' '}· <strong className="tabular-nums">{displayedExpenses.length}</strong>{' '}
-                      {displayedExpenses.length === 1 ? 'lançamento' : 'lançamentos'}
-                    </span>
-                  </>
-                )}
+        <div
+          ref={listCardRef}
+          className="bg-white rounded-xl border border-slate-200 shadow-2xs overflow-hidden"
+        >
+          {/* Barra contextual de seleção */}
+          {selectedVisibleSummary.count > 0 && (
+            <div className="px-4 py-2.5 bg-blue-50/80 border-b border-blue-200/80 flex flex-wrap items-center justify-between gap-2 text-xs">
+              <div className="flex items-center gap-2 text-slate-800 tabular-nums">
+                <span className="font-semibold">
+                  {selectedVisibleSummary.count}{' '}
+                  {selectedVisibleSummary.count === 1 ? 'lançamento selecionado' : 'lançamentos selecionados'}
+                </span>
+                <span className="text-slate-400" aria-hidden="true">·</span>
+                <span>
+                  Subtotal:{' '}
+                  <strong className="font-semibold text-slate-900">
+                    {formatCurrency(selectedVisibleSummary.total)}
+                  </strong>
+                </span>
               </div>
               <button
                 type="button"
-                onClick={exitSearchAllMode}
-                className="text-[11px] font-semibold text-blue-600 hover:text-blue-800 whitespace-nowrap cursor-pointer"
+                onClick={() => setSelectedRowKeys(new Set())}
+                className="text-xs font-medium text-blue-700 hover:text-blue-900 cursor-pointer"
               >
-                {searchAllLoading ? 'Cancelar busca' : 'Voltar ao período da tela'}
+                Limpar seleção
               </button>
             </div>
           )}
 
-          {searchAllError && (
-            <div className="flex items-center justify-between gap-2 px-3 py-2 rounded-lg bg-rose-50 border border-rose-200 text-xs text-rose-700">
-              <span>{searchAllError}</span>
-              <button
-                type="button"
-                onClick={() => setSearchAllError(null)}
-                className="text-[11px] font-semibold underline cursor-pointer shrink-0"
-              >
-                Fechar
-              </button>
-            </div>
-          )}
-        </div>
+          {/* Estados de Carregamento / Vazio / Data Grid */}
+          {(loading && !searchAllMode && displayedExpenses.length === 0) ||
+          (searchAllMode && searchAllLoading) ? (
+            <EmptyState
+              loading
+              title={
+                searchAllMode
+                  ? 'Pesquisando em todos os meses...'
+                  : 'Sincronizando despesas...'
+              }
+              description={
+                searchAllMode
+                  ? 'Consultando todo o histórico de lançamentos deste condomínio na Superlógica.'
+                  : 'Buscando lançamentos atualizados na Superlógica.'
+              }
+            />
+          ) : displayedExpenses.length === 0 ? (
+            <EmptyState
+              icon={<Layers className="w-5 h-5" />}
+              title="Nenhuma despesa encontrada"
+              description={
+                searchAllMode
+                  ? 'Nenhum lançamento em todo o histórico deste condomínio corresponde aos parâmetros informados.'
+                  : searchTerm ||
+                      statusFilter !== 'todos' ||
+                      activeTab !== 'todas' ||
+                      startDate ||
+                      endDate ||
+                      contaFilter !== 'todas' ||
+                      selectedFormasPag.size < FORMAS_PAGAMENTO.length
+                    ? 'Nenhum lançamento corresponde aos filtros ativos no momento. Tente buscar em todos os meses ou redefinir os filtros.'
+                    : 'Nenhuma despesa registrada para este condomínio no período.'
+              }
+              actions={
+                <>
+                  {!searchAllMode && (searchTerm.trim() || contaFilter !== 'todas') && (
+                    <button
+                      type="button"
+                      onClick={() => void handleSearchAllMonths()}
+                      className="px-3.5 py-2 text-xs font-semibold text-white bg-slate-800 hover:bg-slate-900 rounded-lg transition-colors cursor-pointer"
+                    >
+                      Buscar em todos os meses
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const now = new Date();
+                      const range = getMonthIsoRange(now.getFullYear(), now.getMonth());
+                      setSearchTerm('');
+                      exitSearchAllMode();
+                      setActiveTab('todas');
+                      setStatusFilter('todos');
+                      setContaFilter('todas');
+                      setSelectedFormasPag(new Set(FORMAS_PAGAMENTO.map((f) => f.id)));
+                      setApiStatusFilter('todas');
+                      setFiltrarPorDateType('vencimento');
+                      setDateMode('mes');
+                      setStartDate(range.start);
+                      setEndDate(range.end);
+                      updateActiveMonthRef({ year: range.year, month: range.month });
+                      syncWithApi({
+                        dtInicio: range.start,
+                        dtFim: range.end,
+                        comStatus: 'todas',
+                        filtrarpor: 'vencimento',
+                      });
+                    }}
+                    className="px-3.5 py-2 text-xs font-semibold text-slate-700 bg-white border border-slate-200 hover:bg-slate-50 rounded-lg transition-colors cursor-pointer"
+                  >
+                    Limpar filtros
+                  </button>
+                  <button
+                    type="button"
+                    onClick={onNavigateToForm}
+                    className="px-3.5 py-2 text-xs font-semibold text-white bg-[#059669] hover:bg-emerald-700 rounded-lg transition-colors inline-flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    <span>Nova Despesa</span>
+                  </button>
+                </>
+              }
+            />
+          ) : (
+            <div className="overflow-x-auto">
+              <table className="w-full text-left border-collapse">
+                <thead>
+                  <tr className="bg-slate-50/90 border-b border-slate-200 text-xs font-medium text-slate-500">
+                    <th className="py-3 pl-4 pr-2 w-10">
+                      <input
+                        type="checkbox"
+                        checked={allVisibleChecked}
+                        onChange={toggleAllVisibleRows}
+                        aria-label="Selecionar todas as despesas desta página"
+                        className="w-4 h-4 rounded border-slate-300 text-blue-600 focus:ring-2 focus:ring-blue-500/30 cursor-pointer"
+                      />
+                    </th>
+                    <th className="py-3 px-2.5 whitespace-nowrap">Status</th>
+                    <th className="py-3 px-3">Fornecedor & Descrição</th>
+                    <th className="py-3 px-3 text-right whitespace-nowrap">Valor</th>
+                    <th className="py-3 px-3 whitespace-nowrap">Documento</th>
+                    <th className="py-3 px-3 whitespace-nowrap">Vencimento</th>
+                    <th className="py-3 px-3 whitespace-nowrap">Forma & Conta</th>
+                    <th className="py-3 pl-3 pr-4 text-right whitespace-nowrap">Ações</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {paginatedExpenses.map((despesa, rowIdx) => {
+                    const todayStart = new Date().setHours(0, 0, 0, 0);
+                    const vTime = parseSafeDate(despesa.vencimento);
+                    const isOverdue = !despesa.liquidada && vTime !== null && vTime < todayStart;
+                    const isDueSoon =
+                      !despesa.liquidada &&
+                      !isOverdue &&
+                      vTime !== null &&
+                      vTime <= todayStart + 3 * 24 * 60 * 60 * 1000;
 
-        {/* List Table / Cards */}
-        {(loading && !searchAllMode && displayedExpenses.length === 0) ||
-        (searchAllMode && searchAllLoading) ? (
-          <div className="p-12 text-center">
-            <Loader2 className="w-7 h-7 text-blue-600 animate-spin mx-auto mb-3" />
-            <h4 className="text-sm font-semibold text-slate-800">
-              {searchAllMode ? 'Pesquisando em todos os meses...' : 'Sincronizando despesas...'}
-            </h4>
-            <p className="text-xs text-slate-500 mt-1">
-              {searchAllMode
-                ? 'Consultando todo o histórico de lançamentos deste condomínio na Superlógica.'
-                : 'Buscando lançamentos atualizados na Superlógica.'}
-            </p>
-          </div>
-        ) : displayedExpenses.length === 0 ? (
-          <div className="p-12 text-center">
-            <div className="w-12 h-12 rounded-2xl bg-slate-100 flex items-center justify-center text-slate-400 mx-auto mb-3">
-              <Layers className="w-6 h-6" />
-            </div>
-            <h4 className="text-sm font-semibold text-slate-800">
-              Nenhuma despesa encontrada
-            </h4>
-            <p className="text-xs text-slate-500 mt-1 max-w-sm mx-auto">
-              {searchAllMode
-                ? 'Nenhum lançamento em todo o histórico deste condomínio corresponde aos parâmetros informados.'
-                : searchTerm || statusFilter !== 'todos' || startDate || endDate || contaFilter !== 'todas' || selectedFormasPag.size < FORMAS_PAGAMENTO.length
-                ? 'Nenhum lançamento corresponde aos filtros ativos no momento. Tente buscar em todos os meses ou redefinir os filtros.'
-                : 'Nenhuma despesa registrada para este condomínio.'}
-            </p>
-            <div className="mt-4 flex flex-wrap items-center justify-center gap-2">
-              {!searchAllMode && (searchTerm.trim() || contaFilter !== 'todas') && (
-                <button
-                  type="button"
-                  onClick={() => void handleSearchAllMonths()}
-                  className="px-3.5 py-2 text-xs font-semibold text-white bg-slate-700 hover:bg-slate-800 rounded-xl transition-colors cursor-pointer"
-                >
-                  Buscar em todos os meses
-                </button>
-              )}
-              <button
-                type="button"
-                onClick={() => {
-                  const now = new Date();
-                  const range = getMonthIsoRange(now.getFullYear(), now.getMonth());
-                  setSearchTerm('');
-                  exitSearchAllMode();
-                  setStatusFilter('todos');
-                  setContaFilter('todas');
-                  setSelectedFormasPag(new Set(FORMAS_PAGAMENTO.map((f) => f.id)));
-                  setApiStatusFilter('todas');
-                  setFiltrarPorDateType('vencimento');
-                  setDateMode('mes');
-                  setStartDate(range.start);
-                  setEndDate(range.end);
-                  updateActiveMonthRef({ year: range.year, month: range.month });
-                  syncWithApi({
-                    dtInicio: range.start,
-                    dtFim: range.end,
-                    comStatus: 'todas',
-                    filtrarpor: 'vencimento',
-                  });
-                }}
-                className="px-3.5 py-2 text-xs font-semibold text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-xl transition-colors cursor-pointer"
-              >
-                Limpar Todos os Filtros
-              </button>
-              <button
-                type="button"
-                onClick={onNavigateToForm}
-                className="px-4 py-2 text-xs font-semibold text-blue-600 bg-blue-50 hover:bg-blue-100 rounded-xl transition-colors inline-flex items-center gap-1.5 cursor-pointer"
-              >
-                <Plus className="w-3.5 h-3.5" />
-                Lançar Despesa
-              </button>
-            </div>
-          </div>
-        ) : (
-          <div ref={listCardRef} className="divide-y divide-slate-100">
-            {paginatedExpenses.map((despesa, rowIdx) => {
-              const isRecorrente = despesa.recorrente.startsWith('recorrente');
-              const vTime = parseSafeDate(despesa.vencimento);
-              const isOverdue = !despesa.liquidada && vTime !== null && vTime < new Date().setHours(0, 0, 0, 0);
-              const rowCondoNome = condominioId === '-1' ? getExpenseCondominioNome(despesa) : '';
+                    const semanticStatus: SemanticStatus = despesa.liquidada
+                      ? 'liquidada'
+                      : isOverdue
+                        ? 'atrasada'
+                        : isDueSoon
+                          ? 'pendente'
+                          : 'a_vencer';
 
-              return (
-                <div
-                  key={`${despesa.idCondominio || 'c'}_${despesa.id}_${rowIdx}`}
-                  className="p-4 sm:p-5 hover:bg-slate-50/60 transition-colors flex flex-col sm:flex-row sm:items-center justify-between gap-4"
-                >
-                  {/* Main Information */}
-                  <div className="space-y-1.5 min-w-0 flex-1">
-                    <div className="flex flex-wrap items-center gap-2">
-                      {rowCondoNome && (
-                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-semibold bg-blue-50 text-blue-700 border border-blue-200 max-w-[220px] truncate">
-                          <Building2 className="w-3 h-3 shrink-0" />
-                          <span className="truncate">{rowCondoNome}</span>
-                        </span>
-                      )}
+                    const rowKey = getRowSelectionKey(despesa, rowIdx);
+                    const isChecked = selectedRowKeys.has(rowKey);
+                    const rowCondoNome =
+                      condominioId === '-1' ? getExpenseCondominioNome(despesa) : '';
+                    const cleanForma = formatCleanFormaPagamento(despesa.formaPagamentoNome);
 
-                      <span className="font-semibold text-sm text-slate-900 truncate">
-                        {despesa.fornecedor}
-                      </span>
+                    // Tag de tipo/recorrência
+                    const rec = despesa.recorrente;
+                    let recLabel = '';
+                    let recVariant: 'info' | 'warning' | 'purple' | 'neutral' = 'neutral';
+                    if (rec === 'recorrente_fixa') {
+                      recLabel = 'Recorrente Fixa';
+                      recVariant = 'info';
+                    } else if (rec === 'recorrente_variavel') {
+                      recLabel = 'Recorrente Variável';
+                      recVariant = 'info';
+                    } else if (rec === 'sindico') {
+                      recLabel = 'Recorrente Síndico';
+                      recVariant = 'purple';
+                    } else if (rec === 'extraordinaria') {
+                      recLabel = 'Extraordinária';
+                      recVariant = 'warning';
+                    }
 
-                      {/* Interactive Recurrence Badge */}
-                      {(() => {
-                        const rec = despesa.recorrente;
-                        let label = 'Avulsa';
-                        let badgeClass =
-                          'bg-slate-100 text-slate-700 border-slate-200 hover:bg-slate-200/80 hover:border-slate-300';
+                    const categoriaSubtext = [
+                      despesa.contaContabil,
+                      despesa.descricaoConta,
+                    ]
+                      .filter(Boolean)
+                      .join(' · ');
 
-                        if (rec === 'recorrente_fixa') {
-                          label = 'Recorrente Fixa (Contrato)';
-                          badgeClass =
-                            'bg-indigo-50 text-indigo-700 border-indigo-200 hover:bg-indigo-100 hover:border-indigo-300';
-                        } else if (rec === 'recorrente_variavel') {
-                          label = 'Recorrente Variável (Consumo)';
-                          badgeClass =
-                            'bg-cyan-50 text-cyan-700 border-cyan-200 hover:bg-cyan-100 hover:border-cyan-300';
-                        } else if (rec === 'sindico') {
-                          label = 'Recorrente Síndico';
-                          badgeClass =
-                            'bg-purple-50 text-purple-700 border-purple-200 hover:bg-purple-100 hover:border-purple-300';
-                        } else if (rec === 'extraordinaria') {
-                          label = 'Extraordinária';
-                          badgeClass =
-                            'bg-amber-50 text-amber-700 border-amber-200 hover:bg-amber-100 hover:border-amber-300';
-                        }
+                    const descriptionLine = [
+                      despesa.complemento?.trim(),
+                      categoriaSubtext,
+                    ]
+                      .filter(Boolean)
+                      .join(' · ');
 
-                        return (
-                          <button
-                            type="button"
-                            onClick={() => handleOpenRecorrenciaModal(despesa)}
-                            title="Clique para alterar o tipo de recorrência"
-                            className={`px-2 py-0.5 rounded-md text-[10px] font-semibold border inline-flex items-center gap-1 transition-colors cursor-pointer ${badgeClass}`}
+                    return (
+                      <tr
+                        key={`${rowKey}_${rowIdx}`}
+                        className={`border-b-2 border-slate-200 last:border-b-0 transition-colors ${
+                          isChecked
+                            ? 'bg-blue-50/45'
+                            : 'bg-white even:bg-slate-50/50 hover:bg-blue-50/25'
+                        }`}
+                      >
+                        {/* Coluna 1: Checkbox + Barra Lateral de Status 4px */}
+                        <td className="relative py-3.5 pl-4 pr-2 align-middle">
+                          <StatusSidebar status={semanticStatus} />
+                          <input
+                            type="checkbox"
+                            checked={isChecked}
+                            onChange={() => toggleSingleRow(rowKey)}
+                            aria-label={`Selecionar ${despesa.fornecedor}`}
+                            className="w-4 h-4 rounded border-slate-300 text-blue-600 focus:ring-2 focus:ring-blue-500/30 cursor-pointer"
+                          />
+                        </td>
+
+                        {/* Coluna 2: Tag de Status */}
+                        <td className="py-3.5 px-2.5 align-middle whitespace-nowrap">
+                          {despesa.liquidada ? (
+                            <SoftBadge
+                              variant="success"
+                              icon={<CheckCircle2 className="w-3.5 h-3.5" />}
+                            >
+                              Liquidada
+                              {despesa.dataLiquidacao
+                                ? ` (${formatShortDayMonth(despesa.dataLiquidacao)})`
+                                : ''}
+                            </SoftBadge>
+                          ) : isOverdue ? (
+                            <SoftBadge
+                              variant="danger"
+                              icon={<Clock className="w-3.5 h-3.5" />}
+                            >
+                              Em atraso
+                            </SoftBadge>
+                          ) : isDueSoon ? (
+                            <SoftBadge
+                              variant="warning"
+                              icon={<Clock className="w-3.5 h-3.5" />}
+                            >
+                              Pendente
+                            </SoftBadge>
+                          ) : (
+                            <SoftBadge
+                              variant="neutral"
+                              icon={<Calendar className="w-3.5 h-3.5" />}
+                            >
+                              A vencer
+                            </SoftBadge>
+                          )}
+                        </td>
+
+                        {/* Coluna 3: Fornecedor & Descrição */}
+                        <td className="py-3.5 px-3 align-middle min-w-[260px]">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            {rowCondoNome && (
+                              <SoftBadge
+                                variant="info"
+                                shape="rounded"
+                                icon={<Building2 className="w-3 h-3" />}
+                                className="text-[11px] px-1.5 py-0 max-w-[200px] truncate"
+                              >
+                                {rowCondoNome}
+                              </SoftBadge>
+                            )}
+
+                            <span className="text-[13px] sm:text-sm font-semibold text-slate-900 leading-snug">
+                              {despesa.fornecedor}
+                            </span>
+
+                            {recLabel ? (
+                              <button
+                                type="button"
+                                onClick={() => handleOpenRecorrenciaModal(despesa)}
+                                title="Clique para alterar o tipo de recorrência"
+                                className="cursor-pointer transition-opacity hover:opacity-80"
+                              >
+                                <SoftBadge
+                                  variant={recVariant}
+                                  shape="rounded"
+                                  className="text-[11px] px-2 py-0"
+                                >
+                                  {recLabel}
+                                </SoftBadge>
+                              </button>
+                            ) : (
+                              <button
+                                type="button"
+                                onClick={() => handleOpenRecorrenciaModal(despesa)}
+                                title="Clique para definir recorrência"
+                                className="opacity-0 hover:opacity-100 focus:opacity-100 transition-opacity text-[11px] text-slate-400 hover:text-slate-600 px-1.5 py-0.5 rounded border border-dashed border-slate-300 cursor-pointer"
+                              >
+                                + Tipo
+                              </button>
+                            )}
+
+                            {despesa.numParcela && (
+                              <SoftBadge
+                                variant="purple"
+                                shape="rounded"
+                                title="Parcela do lançamento"
+                                className="text-[11px] px-1.5 py-0"
+                              >
+                                {despesa.numParcela}
+                              </SoftBadge>
+                            )}
+                          </div>
+
+                          {descriptionLine && (
+                            <p
+                              className="text-xs text-slate-500 mt-0.5 line-clamp-1"
+                              title={descriptionLine}
+                            >
+                              {descriptionLine}
+                            </p>
+                          )}
+                        </td>
+
+                        {/* Coluna 4: VALOR (Centralizado / Próximo ao Contexto do Fornecedor) */}
+                        <td className="py-3.5 px-3 align-middle text-right whitespace-nowrap">
+                          <div className="text-[14px] font-semibold text-slate-900 tabular-nums">
+                            {formatCurrency(despesa.valor)}
+                          </div>
+                          {((despesa.valorDesconto ?? 0) > 0 ||
+                            (despesa.valorJuros ?? 0) > 0 ||
+                            (despesa.valorMulta ?? 0) > 0) && (
+                            <div className="flex flex-wrap justify-end gap-x-2 gap-y-0.5 text-[11px] tabular-nums mt-0.5">
+                              {(despesa.valorDesconto ?? 0) > 0 && (
+                                <span className="text-emerald-600 font-medium">
+                                  Desc -{formatCurrency(despesa.valorDesconto!)}
+                                </span>
+                              )}
+                              {(despesa.valorJuros ?? 0) > 0 && (
+                                <span className="text-amber-600 font-medium">
+                                  Juros +{formatCurrency(despesa.valorJuros!)}
+                                </span>
+                              )}
+                              {(despesa.valorMulta ?? 0) > 0 && (
+                                <span className="text-rose-600 font-medium">
+                                  Multa +{formatCurrency(despesa.valorMulta!)}
+                                </span>
+                              )}
+                            </div>
+                          )}
+                        </td>
+
+                        {/* Coluna 5: Documento */}
+                        <td className="py-3.5 px-3 align-middle text-xs text-slate-600 whitespace-nowrap tabular-nums">
+                          {despesa.numeroDocumento ? (
+                            <span>Doc: {despesa.numeroDocumento}</span>
+                          ) : (
+                            <span className="text-slate-300">—</span>
+                          )}
+                        </td>
+
+                        {/* Coluna 6: Vencimento */}
+                        <td className="py-3.5 px-3 align-middle text-xs whitespace-nowrap tabular-nums">
+                          <span
+                            className={
+                              isOverdue
+                                ? 'text-[#B91C1C] font-medium'
+                                : 'text-slate-600'
+                            }
                           >
-                            <span>{label}</span>
-                            <Edit3 className="w-2.5 h-2.5 opacity-75" />
-                          </button>
-                        );
-                      })()}
+                            {formatDate(despesa.vencimento)}
+                          </span>
+                        </td>
 
-                      {/* Parcela Badge ("1 de 2", "2 de 2", "1 de 12", etc.) */}
-                      {despesa.numParcela && (
-                        <span
-                          title="Parcela do lançamento"
-                          className="px-2 py-0.5 rounded-md text-[10px] font-semibold bg-violet-50 text-violet-700 border border-violet-200 inline-flex items-center"
-                        >
-                          {despesa.numParcela}
-                        </span>
-                      )}
-
-                      {/* Status Badge */}
-                      {despesa.liquidada ? (
-                        <span className="px-2 py-0.5 rounded-md text-[10px] font-medium bg-emerald-50 text-emerald-700 border border-emerald-200 flex items-center gap-1">
-                          <CheckCircle2 className="w-3 h-3" />
-                          Liquidada ({formatDate(despesa.dataLiquidacao || '')})
-                        </span>
-                      ) : isOverdue ? (
-                        <span className="px-2 py-0.5 rounded-md text-[10px] font-medium bg-rose-50 text-rose-700 border border-rose-200 flex items-center gap-1">
-                          <AlertTriangle className="w-3 h-3" />
-                          Vencida
-                        </span>
-                      ) : (
-                        <span className="px-2 py-0.5 rounded-md text-[10px] font-medium bg-amber-50 text-amber-700 border border-amber-200 flex items-center gap-1">
-                          <Clock className="w-3 h-3" />
-                          Pendente
-                        </span>
-                      )}
-                    </div>
-
-                    {despesa.complemento && despesa.complemento.trim() !== '' && (
-                      <p className="text-xs text-slate-600 line-clamp-1">
-                        {despesa.complemento}
-                      </p>
-                    )}
-
-                    <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] text-slate-400">
-                      <span className="flex items-center gap-1 font-mono text-slate-500">
-                        <Layers className="w-3 h-3 text-slate-400" />
-                        {despesa.contaContabil} • {despesa.descricaoConta}
-                      </span>
-
-                      <span className="flex items-center gap-1">
-                        <Calendar className="w-3 h-3 text-slate-400" />
-                        Venc: <strong className="text-slate-600 font-semibold">{formatDate(despesa.vencimento)}</strong>
-                      </span>
-
-                      {despesa.numeroDocumento && (
-                        <span className="text-slate-400">
-                          Doc: <strong className="text-slate-600">{despesa.numeroDocumento}</strong>
-                        </span>
-                      )}
-
-                      {despesa.formaPagamentoNome && (
-                        <span className="text-slate-400">
-                          Forma: <strong className="text-slate-600">{despesa.formaPagamentoNome}</strong>
-                        </span>
-                      )}
-                    </div>
-                  </div>
-
-                  {/* Amount and Action Controls */}
-                  <div className="flex sm:flex-col items-center sm:items-end justify-between sm:justify-center gap-2 shrink-0 border-t sm:border-t-0 pt-3 sm:pt-0 border-slate-100">
-                    <div className="text-right">
-                      <span className="text-base sm:text-lg font-bold text-slate-900 font-mono">
-                        {formatCurrency(despesa.valor)}
-                      </span>
-                      {((despesa.valorDesconto ?? 0) > 0 || (despesa.valorJuros ?? 0) > 0 || (despesa.valorMulta ?? 0) > 0) && (
-                        <div className="flex flex-wrap justify-end gap-x-2 gap-y-0.5 text-[10px] font-mono mt-0.5">
-                          {(despesa.valorDesconto ?? 0) > 0 && (
-                            <span className="text-emerald-600">Desc -{formatCurrency(despesa.valorDesconto!)}</span>
+                        {/* Coluna 7: Forma & Conta */}
+                        <td className="py-3.5 px-3 align-middle text-xs text-slate-500 whitespace-nowrap">
+                          <span>{cleanForma}</span>
+                          {despesa.descricaoContaBancaria && (
+                            <span className="text-slate-400">
+                              {' '}· {despesa.descricaoContaBancaria}
+                            </span>
                           )}
-                          {(despesa.valorJuros ?? 0) > 0 && (
-                            <span className="text-amber-600">Juros +{formatCurrency(despesa.valorJuros!)}</span>
-                          )}
-                          {(despesa.valorMulta ?? 0) > 0 && (
-                            <span className="text-rose-600">Multa +{formatCurrency(despesa.valorMulta!)}</span>
-                          )}
-                        </div>
-                      )}
-                    </div>
+                        </td>
 
-                    <div className="flex items-center gap-1.5">
-                      <button
-                        type="button"
-                        onClick={() => handleToggleLiquidada(despesa)}
-                        title={despesa.liquidada ? 'Estornar liquidação' : 'Marcar como liquidada'}
-                        className={`p-1.5 rounded-lg border text-xs font-semibold transition-colors cursor-pointer flex items-center gap-1 ${
-                          despesa.liquidada
-                            ? 'bg-emerald-50 text-emerald-700 border-emerald-200 hover:bg-emerald-100'
-                            : 'bg-slate-100 text-slate-700 border-slate-200 hover:bg-slate-200'
-                        }`}
-                      >
-                        {despesa.liquidada ? (
-                          <>
-                            <Undo2 className="w-3.5 h-3.5 text-emerald-700" />
-                            <span className="text-[10px] hidden md:inline">Estornar</span>
-                          </>
-                        ) : (
-                          <>
-                            <CheckCircle2 className="w-3.5 h-3.5 text-slate-600" />
-                            <span className="text-[10px] hidden md:inline">Liquidar</span>
-                          </>
-                        )}
-                      </button>
+                        {/* Coluna 8: Ações (Extrema Direita) */}
+                        <td className="py-3.5 pl-3 pr-4 align-middle text-right whitespace-nowrap">
+                          <div className="inline-flex items-center justify-end gap-1.5">
+                            {despesa.liquidada ? (
+                              <button
+                                type="button"
+                                onClick={() => handleToggleLiquidada(despesa)}
+                                title="Estornar liquidação"
+                                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white hover:bg-emerald-50 hover:border-emerald-300 text-xs font-medium text-slate-700 hover:text-emerald-700 transition-colors cursor-pointer"
+                              >
+                                <Undo2 className="w-3.5 h-3.5" />
+                                <span>Estornar</span>
+                              </button>
+                            ) : (
+                              <button
+                                type="button"
+                                onClick={() => handleToggleLiquidada(despesa)}
+                                title="Liquidar despesa"
+                                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#2563EB] hover:bg-blue-700 text-xs font-semibold text-white transition-colors shadow-2xs cursor-pointer"
+                              >
+                                <CheckCircle2 className="w-3.5 h-3.5" />
+                                <span>Liquidar</span>
+                              </button>
+                            )}
 
-                      <button
-                        type="button"
-                        onClick={() => setViewingExpense(despesa)}
-                        title="Visualizar Despesa"
-                        className="p-1.5 text-slate-500 hover:text-indigo-600 hover:bg-indigo-50 rounded-lg transition-colors border border-slate-200 cursor-pointer"
-                      >
-                        <Eye className="w-3.5 h-3.5" />
-                      </button>
+                            <ActionIconButton
+                              tone="view"
+                              label="Visualizar Despesa"
+                              onClick={() => setViewingExpense(despesa)}
+                            >
+                              <Eye className="w-3.5 h-3.5" />
+                            </ActionIconButton>
 
-                      <button
-                        type="button"
-                        onClick={() => handleOpenEdit(despesa)}
-                        disabled={loadingEditId === despesa.id}
-                        title={
-                          despesa.idOrigemRetencao
-                            ? `Editar retenção na Nota Fiscal de origem #${cleanNumericId(despesa.idOrigemRetencao)}`
-                            : 'Editar Despesa'
-                        }
-                        className="p-1.5 text-slate-500 hover:text-blue-600 hover:bg-blue-50 rounded-lg transition-colors border border-slate-200 cursor-pointer disabled:opacity-50"
-                      >
-                        {loadingEditId === despesa.id ? (
-                          <Loader2 className="w-3.5 h-3.5 animate-spin text-indigo-600" />
-                        ) : (
-                          <Edit2 className="w-3.5 h-3.5" />
-                        )}
-                      </button>
+                            <ActionIconButton
+                              tone="edit"
+                              label={
+                                despesa.idOrigemRetencao
+                                  ? `Editar retenção na Nota Fiscal de origem #${cleanNumericId(despesa.idOrigemRetencao)}`
+                                  : 'Editar Despesa'
+                              }
+                              disabled={loadingEditId === despesa.id}
+                              onClick={() => handleOpenEdit(despesa)}
+                            >
+                              {loadingEditId === despesa.id ? (
+                                <Loader2 className="w-3.5 h-3.5 animate-spin text-blue-600" />
+                              ) : (
+                                <Edit2 className="w-3.5 h-3.5" />
+                              )}
+                            </ActionIconButton>
 
-                      <button
-                        type="button"
-                        onClick={() => requestDelete(despesa)}
-                        disabled={deletingId === despesa.id || despesa.liquidada}
-                        title={
-                          despesa.liquidada
-                            ? 'Despesa liquidada não pode ser excluída. Estorne a liquidação primeiro.'
-                            : 'Excluir Despesa'
-                        }
-                        className={`p-1.5 rounded-lg transition-colors border border-slate-200 ${
-                          despesa.liquidada
-                            ? 'text-slate-300 bg-slate-50 cursor-not-allowed opacity-60'
-                            : 'text-slate-400 hover:text-rose-600 hover:bg-rose-50 cursor-pointer disabled:opacity-50'
-                        }`}
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                      </button>
-                    </div>
-                  </div>
-                </div>
-              );
-            })}
-          </div>
-        )}
-
-        {isAllCondosPagination && displayedExpenses.length > ALL_CONDOS_PAGE_SIZE && (
-          <div className="px-4 sm:px-5 py-3 bg-slate-50/80 border-t border-slate-200 flex flex-col sm:flex-row items-center justify-between gap-2.5 text-xs">
-            <span className="text-slate-600 tabular-nums">
-              Exibindo{' '}
-              <strong className="text-slate-900">
-                {(safeCurrentPage - 1) * ALL_CONDOS_PAGE_SIZE + 1}–
-                {Math.min(safeCurrentPage * ALL_CONDOS_PAGE_SIZE, displayedExpenses.length)}
-              </strong>{' '}
-              de <strong className="text-slate-900">{displayedExpenses.length}</strong> despesas
-            </span>
-            <div className="inline-flex items-center gap-1.5">
-              <button
-                type="button"
-                onClick={() => handlePageChange(safeCurrentPage - 1)}
-                disabled={safeCurrentPage <= 1}
-                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white text-slate-700 font-medium hover:bg-slate-100 disabled:opacity-40 disabled:cursor-not-allowed transition-colors cursor-pointer"
-              >
-                <ChevronLeft className="w-3.5 h-3.5" />
-                <span>Anterior</span>
-              </button>
-              <span className="px-2.5 py-1 text-slate-600 font-medium tabular-nums">
-                Página <strong className="text-slate-900">{safeCurrentPage}</strong> de{' '}
-                <strong className="text-slate-900">{totalPages}</strong>
-              </span>
-              <button
-                type="button"
-                onClick={() => handlePageChange(safeCurrentPage + 1)}
-                disabled={safeCurrentPage >= totalPages}
-                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white text-slate-700 font-medium hover:bg-slate-100 disabled:opacity-40 disabled:cursor-not-allowed transition-colors cursor-pointer"
-              >
-                <span>Próxima</span>
-                <ChevronRight className="w-3.5 h-3.5" />
-              </button>
+                            <ActionIconButton
+                              tone="danger"
+                              label={
+                                despesa.liquidada
+                                  ? 'Despesa liquidada não pode ser excluída. Estorne a liquidação primeiro.'
+                                  : 'Excluir Despesa'
+                              }
+                              disabled={deletingId === despesa.id || despesa.liquidada}
+                              onClick={() => requestDelete(despesa)}
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </ActionIconButton>
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
             </div>
-          </div>
-        )}
-      </div>
+          )}
+
+          {/* Rodapé da Tabela: Contagem, Paginação Compacta e Resumo Consolidado */}
+          {displayedExpenses.length > 0 && (
+            <div className="px-4 sm:px-5 py-3 bg-slate-50/70 border-t border-slate-200 flex flex-col sm:flex-row items-center justify-between gap-3 text-xs">
+              {/* Esquerda: Exibindo X-Y de Z lançamentos */}
+              <div className="text-slate-600 tabular-nums">
+                Exibindo{' '}
+                <strong className="font-semibold text-slate-900">
+                  {(safeCurrentPage - 1) * pageSize + 1}–
+                  {Math.min(safeCurrentPage * pageSize, displayedExpenses.length)}
+                </strong>{' '}
+                de{' '}
+                <strong className="font-semibold text-slate-900">
+                  {displayedExpenses.length}
+                </strong>{' '}
+                {displayedExpenses.length === 1 ? 'lançamento' : 'lançamentos'}
+              </div>
+
+              {/* Centro: Controles de paginação + seletor de itens por página */}
+              <div className="flex flex-wrap items-center justify-center gap-2">
+                <div className="inline-flex items-center gap-1">
+                  <button
+                    type="button"
+                    onClick={() => handlePageChange(safeCurrentPage - 1)}
+                    disabled={safeCurrentPage <= 1}
+                    aria-label="Página anterior"
+                    className="w-7 h-7 rounded-lg border border-slate-200 bg-white text-slate-600 hover:bg-slate-100 disabled:opacity-40 disabled:cursor-not-allowed inline-flex items-center justify-center transition-colors cursor-pointer"
+                  >
+                    <ChevronLeft className="w-3.5 h-3.5" />
+                  </button>
+
+                  {pageNumbersToShow.map((pageNum) => (
+                    <button
+                      key={pageNum}
+                      type="button"
+                      onClick={() => handlePageChange(pageNum)}
+                      className={`min-w-[28px] h-7 px-2 rounded-lg text-xs font-medium tabular-nums transition-colors cursor-pointer ${
+                        pageNum === safeCurrentPage
+                          ? 'bg-blue-50 text-blue-700 border border-blue-200 font-semibold'
+                          : 'bg-white text-slate-600 border border-slate-200 hover:bg-slate-100'
+                      }`}
+                    >
+                      {pageNum}
+                    </button>
+                  ))}
+
+                  <button
+                    type="button"
+                    onClick={() => handlePageChange(safeCurrentPage + 1)}
+                    disabled={safeCurrentPage >= totalPages}
+                    aria-label="Próxima página"
+                    className="w-7 h-7 rounded-lg border border-slate-200 bg-white text-slate-600 hover:bg-slate-100 disabled:opacity-40 disabled:cursor-not-allowed inline-flex items-center justify-center transition-colors cursor-pointer"
+                  >
+                    <ChevronRight className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+
+                <select
+                  value={pageSize}
+                  onChange={(e) => setPageSize(Number(e.target.value))}
+                  aria-label="Itens por página"
+                  className="px-2.5 py-1.5 text-xs font-medium bg-white border border-slate-200 rounded-lg text-slate-700 focus:outline-none focus:ring-2 focus:ring-blue-500/20 cursor-pointer"
+                >
+                  <option value={10}>10 por página</option>
+                  <option value={25}>25 por página</option>
+                  <option value={50}>50 por página</option>
+                  <option value={100}>100 por página</option>
+                </select>
+              </div>
+
+              {/* Direita: Resumo financeiro consolidado */}
+              <div className="text-slate-600 tabular-nums">
+                Total:{' '}
+                <strong className="text-sm font-semibold text-slate-900">
+                  {formatCurrency(summaryMetrics.totalExibido)}
+                </strong>
+              </div>
+            </div>
+          )}
+        </div>
       )}
 
       {/* Modal de Personalização de Período e Filtros (estilo Superlógica) */}

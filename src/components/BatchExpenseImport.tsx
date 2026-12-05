@@ -31,6 +31,7 @@ import {
   resolveOrCreateFavorecidoId,
   ApropriacaoInputItem,
 } from '../lib/superlogica';
+import { PageHeader, SoftBadge } from './ui/DesignSystem';
 
 export interface BatchApropriacao {
   contaCodigo: string;
@@ -1331,154 +1332,151 @@ export const BatchExpenseImport: React.FC<BatchExpenseImportProps> = ({
   };
 
   return (
-    <div className="max-w-5xl mx-auto px-2 sm:px-4 py-4 space-y-5 animate-in fade-in duration-150">
-      {/* Header Container & Mode Selector */}
-      <div className="bg-white rounded-xl border border-slate-200 shadow-2xs p-5 sm:p-6">
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-          <div>
-            <div className="flex items-center gap-2 mb-1">
-              <span className="p-1.5 rounded-lg bg-blue-50 text-blue-600">
-                {importMode === 'excel' ? (
-                  <FileSpreadsheet className="w-5 h-5" />
-                ) : (
-                  <FileText className="w-5 h-5 text-indigo-600" />
-                )}
-              </span>
-              <h1 className="text-xl font-normal text-slate-800 tracking-tight">
-                {importMode === 'excel'
-                  ? 'Importação de Despesas em Lote'
-                  : importMode === 'fgts_pdf'
-                  ? 'Processamento e Lançamento de Guias FGTS Digital (PDF)'
-                  : 'Processamento e Lançamento de Guias DARF (PDF)'}
-              </h1>
-            </div>
-            <p className="text-xs text-slate-500">
-              {importMode === 'excel'
-                ? 'Envio em lote via planilha Excel (.xlsx) com suporte a múltiplos condomínios e múltiplas contas categoria por despesa.'
-                : importMode === 'fgts_pdf'
-                ? 'Leitura de guias FGTS Digital em PDF com conferência, segregação 2.1.6 / 2.1.8 e lançamento direto na Superlógica.'
-                : 'Leitura algorítmica em lote de guias DARF / DCTFWeb em PDF com conferência, cruzamento Persona SQL e lançamento direto na Superlógica.'}
-            </p>
-          </div>
-
-          <div className="flex items-center gap-2 flex-wrap">
-            {importMode === 'excel' && (
+    <div className="space-y-4 animate-in fade-in duration-150">
+      {/* Cabeçalho Padronizado */}
+      <PageHeader
+        icon={
+          importMode === 'excel' ? (
+            <FileSpreadsheet className="w-4 h-4 text-blue-600" />
+          ) : importMode === 'fgts_pdf' ? (
+            <FileText className="w-4 h-4 text-emerald-600" />
+          ) : (
+            <FileText className="w-4 h-4 text-indigo-600" />
+          )
+        }
+        title={
+          importMode === 'excel'
+            ? 'Importação de Despesas em Lote'
+            : importMode === 'fgts_pdf'
+              ? 'Processamento e Lançamento de Guias FGTS Digital (PDF)'
+              : 'Processamento e Lançamento de Guias DARF (PDF)'
+        }
+        badge={
+          <SoftBadge variant="info" shape="rounded">
+            {importMode === 'excel'
+              ? 'Excel (.xlsx)'
+              : importMode === 'fgts_pdf'
+                ? 'FGTS Digital'
+                : 'DARF / DCTFWeb'}
+          </SoftBadge>
+        }
+        subtitle={
+          importMode === 'excel'
+            ? 'Envio em lote via planilha Excel (.xlsx) com suporte a múltiplos condomínios e múltiplas contas categoria por despesa.'
+            : importMode === 'fgts_pdf'
+              ? 'Leitura de guias FGTS Digital em PDF com conferência, segregação 2.1.6 / 2.1.8 e lançamento direto na Superlógica.'
+              : 'Leitura algorítmica em lote de guias DARF / DCTFWeb em PDF com conferência, cruzamento Persona SQL e lançamento direto na Superlógica.'
+        }
+        actions={
+          importMode === 'excel' ? (
+            <button
+              type="button"
+              onClick={handleDownloadTemplate}
+              className="px-3.5 py-2 bg-white hover:bg-slate-50 border border-slate-200 rounded-lg text-xs font-semibold text-slate-700 inline-flex items-center gap-1.5 transition-colors cursor-pointer shadow-2xs"
+            >
+              <Download className="w-4 h-4 text-[#059669]" />
+              <span>Baixar Modelo Excel (.xlsx)</span>
+            </button>
+          ) : undefined
+        }
+        footer={
+          <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+            <div className="inline-flex flex-wrap p-1 bg-slate-100 border border-slate-200/80 rounded-lg gap-1">
               <button
                 type="button"
-                onClick={handleDownloadTemplate}
-                className="px-3.5 py-2 bg-slate-50 hover:bg-slate-100 border border-slate-200 rounded-lg text-xs font-semibold text-slate-700 flex items-center gap-1.5 transition-colors cursor-pointer shadow-2xs"
+                onClick={() => setImportMode('excel')}
+                className={`inline-flex items-center gap-2 px-3.5 py-1.5 rounded-md text-xs font-semibold transition-colors cursor-pointer ${
+                  importMode === 'excel'
+                    ? 'bg-white text-slate-900 shadow-2xs border border-slate-200/80'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
               >
-                <Download className="w-4 h-4 text-emerald-600" />
-                Baixar Modelo Excel (.xlsx)
+                <FileSpreadsheet className="w-3.5 h-3.5 text-blue-600" />
+                <span>Planilha Excel (.xlsx)</span>
+                {items.length > 0 && (
+                  <span className="px-1.5 py-0.5 rounded-full text-[10px] font-semibold bg-blue-50 text-blue-700 border border-blue-200 tabular-nums">
+                    {items.length}
+                  </span>
+                )}
               </button>
-            )}
-          </div>
-        </div>
 
-        {/* Navegação de Abas do Módulo com Destaque Visual */}
-        <div className="mt-5 pt-4 border-t border-slate-100 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-          <div className="inline-flex p-1.5 bg-slate-100/90 border border-slate-200/80 rounded-xl shadow-inner gap-1">
-            <button
-              type="button"
-              onClick={() => setImportMode('excel')}
-              className={`inline-flex items-center gap-2 px-4 py-2 rounded-lg text-xs sm:text-sm font-bold transition-all cursor-pointer ${
-                importMode === 'excel'
-                  ? 'bg-blue-600 text-white shadow-md shadow-blue-500/20 ring-2 ring-blue-600/30'
-                  : 'text-slate-600 hover:text-slate-900 hover:bg-slate-200/60'
-              }`}
-            >
-              <FileSpreadsheet className={`w-4 h-4 ${importMode === 'excel' ? 'text-white' : 'text-blue-600'}`} />
-              Planilha Excel (.xlsx)
-              {items.length > 0 && (
-                <span className={`px-1.5 py-0.5 rounded-full text-[10px] font-bold ${
-                  importMode === 'excel' ? 'bg-white/20 text-white' : 'bg-blue-100 text-blue-800'
-                }`}>
-                  {items.length}
+              <button
+                type="button"
+                onClick={() => setImportMode('darf_pdf')}
+                className={`inline-flex items-center gap-2 px-3.5 py-1.5 rounded-md text-xs font-semibold transition-colors cursor-pointer ${
+                  importMode === 'darf_pdf'
+                    ? 'bg-white text-slate-900 shadow-2xs border border-slate-200/80'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                <FileText className="w-3.5 h-3.5 text-indigo-600" />
+                <span>Guias DARF / DCTFWeb (PDF)</span>
+                <span className="px-1.5 py-0.5 rounded-full text-[10px] font-medium bg-indigo-50 text-indigo-700 border border-indigo-200/80">
+                  Lote 100+
                 </span>
-              )}
-            </button>
+              </button>
 
-            <button
-              type="button"
-              onClick={() => setImportMode('darf_pdf')}
-              className={`inline-flex items-center gap-2 px-4 py-2 rounded-lg text-xs sm:text-sm font-bold transition-all cursor-pointer ${
-                importMode === 'darf_pdf'
-                  ? 'bg-indigo-600 text-white shadow-md shadow-indigo-500/20 ring-2 ring-indigo-600/30'
-                  : 'text-slate-600 hover:text-slate-900 hover:bg-slate-200/60'
-              }`}
-            >
-              <FileText className={`w-4 h-4 ${importMode === 'darf_pdf' ? 'text-white' : 'text-indigo-600'}`} />
-              Guias DARF / DCTFWeb (PDF)
-              <span className={`px-1.5 py-0.5 rounded-full text-[10px] font-bold ${
-                importMode === 'darf_pdf' ? 'bg-white/20 text-white' : 'bg-indigo-100 text-indigo-800'
-              }`}>
-                Lote 100+
-              </span>
-            </button>
+              <button
+                type="button"
+                onClick={() => setImportMode('fgts_pdf')}
+                className={`inline-flex items-center gap-2 px-3.5 py-1.5 rounded-md text-xs font-semibold transition-colors cursor-pointer ${
+                  importMode === 'fgts_pdf'
+                    ? 'bg-white text-slate-900 shadow-2xs border border-slate-200/80'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                <FileText className="w-3.5 h-3.5 text-[#059669]" />
+                <span>Guias FGTS Digital (PDF)</span>
+                <span className="px-1.5 py-0.5 rounded-full text-[10px] font-medium bg-[#ECFDF5] text-[#047857] border border-emerald-200/80">
+                  2.1.6 / 2.1.8
+                </span>
+              </button>
+            </div>
 
-            <button
-              type="button"
-              onClick={() => setImportMode('fgts_pdf')}
-              className={`inline-flex items-center gap-2 px-4 py-2 rounded-lg text-xs sm:text-sm font-bold transition-all cursor-pointer ${
-                importMode === 'fgts_pdf'
-                  ? 'bg-emerald-600 text-white shadow-md shadow-emerald-500/20 ring-2 ring-emerald-600/30'
-                  : 'text-slate-600 hover:text-slate-900 hover:bg-slate-200/60'
-              }`}
-            >
-              <FileText className={`w-4 h-4 ${importMode === 'fgts_pdf' ? 'text-white' : 'text-emerald-600'}`} />
-              Guias FGTS Digital (PDF)
-              <span className={`px-1.5 py-0.5 rounded-full text-[10px] font-bold ${
-                importMode === 'fgts_pdf' ? 'bg-white/20 text-white' : 'bg-emerald-100 text-emerald-800'
-              }`}>
-                2.1.6 / 2.1.8
-              </span>
-            </button>
-          </div>
+            {importMode === 'excel' && (
+              <div className="flex items-center gap-3 flex-wrap">
+                <div className="flex items-center gap-2 px-3 py-1.5 bg-slate-50 border border-slate-200 rounded-lg">
+                  <label className="flex items-center gap-2 cursor-pointer text-xs select-none">
+                    <input
+                      type="checkbox"
+                      checked={cadastrarComLiquidacao}
+                      onChange={(e) => setCadastrarComLiquidacao(e.target.checked)}
+                      className="w-4 h-4 text-blue-600 rounded border-slate-300 focus:ring-blue-500 cursor-pointer"
+                    />
+                    <span className="font-medium text-slate-700">
+                      Cadastrar com Liquidação
+                    </span>
+                  </label>
 
-          {importMode === 'excel' && (
-            <div className="flex items-center gap-4 flex-wrap">
-              {/* Checkbox e Seletor de Data para Liquidação */}
-              <div className="flex items-center gap-2 px-3 py-1.5 bg-white border border-slate-200 rounded-lg shadow-2xs">
+                  {cadastrarComLiquidacao && (
+                    <div className="flex items-center gap-1.5 pl-2 border-l border-slate-200">
+                      <input
+                        type="date"
+                        value={dataLiquidacao}
+                        onChange={(e) => setDataLiquidacao(e.target.value)}
+                        className="px-2 py-0.5 bg-white border border-blue-200 rounded text-xs font-medium text-blue-800 outline-none focus:ring-1 focus:ring-blue-500 tabular-nums"
+                        title="Data de Liquidação das despesas enviadas"
+                      />
+                    </div>
+                  )}
+                </div>
+
                 <label className="flex items-center gap-2 cursor-pointer text-xs select-none">
                   <input
                     type="checkbox"
-                    checked={cadastrarComLiquidacao}
-                    onChange={(e) => setCadastrarComLiquidacao(e.target.checked)}
+                    checked={preValidarEmTela}
+                    onChange={(e) => setPreValidarEmTela(e.target.checked)}
                     className="w-4 h-4 text-blue-600 rounded border-slate-300 focus:ring-blue-500 cursor-pointer"
                   />
-                  <span className="font-semibold text-slate-800">
-                    Cadastrar com Liquidação
+                  <span className="font-medium text-slate-700">
+                    Pré-visualizar e validar antes de enviar
                   </span>
                 </label>
-
-                {cadastrarComLiquidacao && (
-                  <div className="flex items-center gap-1.5 pl-2 border-l border-slate-200">
-                    <input
-                      type="date"
-                      value={dataLiquidacao}
-                      onChange={(e) => setDataLiquidacao(e.target.value)}
-                      className="px-2 py-0.5 bg-blue-50/50 border border-blue-200 rounded text-xs font-medium text-blue-900 outline-none focus:ring-1 focus:ring-blue-500"
-                      title="Data de Liquidação das despesas enviadas"
-                    />
-                  </div>
-                )}
               </div>
-
-              <label className="flex items-center gap-2 cursor-pointer text-xs select-none">
-                <input
-                  type="checkbox"
-                  checked={preValidarEmTela}
-                  onChange={(e) => setPreValidarEmTela(e.target.checked)}
-                  className="w-4 h-4 text-blue-600 rounded border-slate-300 focus:ring-blue-500 cursor-pointer"
-                />
-                <span className="font-medium text-slate-700">
-                  Pré-visualizar e validar despesas antes de enviar
-                </span>
-              </label>
-            </div>
-          )}
-        </div>
-      </div>
+            )}
+          </div>
+        }
+      />
 
       {/* Visualização de DARFs (Preservado para não perder arquivos carregados ao alternar) */}
       <div className={importMode === 'darf_pdf' ? 'block' : 'hidden'}>
@@ -1509,75 +1507,84 @@ export const BatchExpenseImport: React.FC<BatchExpenseImportProps> = ({
       {/* Visualização de Importação Excel */}
       <div className={importMode === 'excel' ? 'block' : 'hidden'}>
         <>
-          {/* Upload Zone (Visible when no items are loaded yet) */}
-      {items.length === 0 && (
-        <div
-          onDragEnter={handleDrag}
-          onDragLeave={handleDrag}
-          onDragOver={handleDrag}
-          onDrop={handleDrop}
-          className={`border-2 border-dashed rounded-2xl p-8 sm:p-12 text-center transition-all ${
-            dragActive
-              ? 'border-blue-500 bg-blue-50/60 shadow-inner'
-              : 'border-slate-300 bg-white hover:border-blue-400 hover:bg-slate-50/50'
-          }`}
-        >
-          <input
-            ref={fileInputRef}
-            type="file"
-            accept=".xlsx, .xls, .csv"
-            onChange={handleFileChange}
-            className="hidden"
-            id="excel-file-input"
-          />
-
-          <div className="max-w-xl mx-auto space-y-4">
-            <div className="w-14 h-14 mx-auto rounded-2xl bg-blue-50 border border-blue-100 flex items-center justify-center text-blue-600 shadow-2xs">
-              <UploadCloud className="w-7 h-7" />
-            </div>
-
-            <div>
-              <p className="text-sm font-semibold text-slate-800">
-                Arraste sua planilha aqui ou clique para selecionar
-              </p>
-              <p className="text-xs text-slate-500 mt-1">
-                Formatos aceitos: <strong>.xlsx</strong>, <strong>.xls</strong> ou <strong>.csv</strong>
-              </p>
-            </div>
-
-            <div className="pt-2">
-              <label
-                htmlFor="excel-file-input"
-                className="inline-flex items-center gap-2 px-4 py-2.5 bg-blue-600 hover:bg-blue-700 text-white rounded-xl text-xs font-semibold shadow-xs hover:shadow-sm cursor-pointer transition-all"
+          {/* Upload Zone Padronizado */}
+          {items.length === 0 && (
+            <div className="bg-white border border-slate-200 rounded-xl p-5 sm:p-6 shadow-2xs space-y-5">
+              <div
+                onDragEnter={handleDrag}
+                onDragLeave={handleDrag}
+                onDragOver={handleDrag}
+                onDrop={handleDrop}
+                className={`border-2 border-dashed rounded-xl p-8 sm:p-12 text-center transition-colors ${
+                  dragActive
+                    ? 'border-blue-500 bg-blue-50/60'
+                    : 'border-blue-200 bg-[#F8FAFC] hover:border-blue-400 hover:bg-blue-50/30'
+                }`}
               >
-                <FileSpreadsheet className="w-4 h-4" />
-                Selecionar Arquivo do Computador
-              </label>
-            </div>
+                <input
+                  ref={fileInputRef}
+                  type="file"
+                  accept=".xlsx, .xls, .csv"
+                  onChange={handleFileChange}
+                  className="hidden"
+                  id="excel-file-input"
+                />
 
-            <div className="pt-4 border-t border-slate-100 text-left text-[11px] text-slate-600 space-y-2 bg-slate-50/60 p-3.5 rounded-xl">
-              <p className="font-semibold text-slate-800 flex items-center gap-1.5">
-                <Info className="w-4 h-4 text-blue-600" />
-                Dicas sobre o preenchimento da planilha:
-              </p>
-              <ul className="space-y-1 pl-4 list-disc text-slate-500">
-                <li>
-                  <strong>Múltiplos Condomínios:</strong> Preencha a coluna <code>Condomínio</code> com o nome ou ID de cada cliente. Se deixada em branco, o sistema usará o condomínio ativo (<strong>{activeCondominioNome}</strong>).
-                </li>
-                <li>
-                  <strong>Nomes Amigáveis:</strong> Nas colunas <code>Forma_de_Pagamento</code> e <code>Tipo_de_Documento</code>, use nomes normais como <em>Boleto</em>, <em>PIX</em>, <em>Transferência Bancária</em>, <em>Nota Fiscal</em>, <em>Imposto</em>, <em>Fatura</em>, etc.
-                </li>
-                <li>
-                  <strong>Múltiplas Apropriações / Contas (Agrupador_Despesa):</strong> Para lançar uma única despesa com várias contas categorias (ex: Guia com INSS, PIS e IRRF), preencha o <code>Agrupador_Despesa</code> com o mesmo identificador nas linhas dessa despesa (ex: <code>DESP-01</code> ou <code>1</code>).
-                </li>
-                <li>
-                  <strong>Despesas Individuais:</strong> Se o campo <code>Agrupador_Despesa</code> for deixado em branco, o sistema tratará cada linha da planilha rigorosamente como uma despesa individual e independente.
-                </li>
-              </ul>
+                <div className="max-w-lg mx-auto space-y-3.5">
+                  <div className="w-12 h-12 mx-auto rounded-xl bg-blue-50 border border-blue-200/80 flex items-center justify-center text-[#2563EB]">
+                    <UploadCloud className="w-6 h-6" />
+                  </div>
+
+                  <div>
+                    <h2 className="text-sm sm:text-base font-semibold text-slate-900">
+                      Arraste e solte sua planilha aqui ou clique para selecionar
+                    </h2>
+                    <p className="text-xs text-slate-500 mt-1">
+                      Formatos aceitos: <strong className="font-semibold text-slate-700">.xlsx</strong>,{' '}
+                      <strong className="font-semibold text-slate-700">.xls</strong> ou{' '}
+                      <strong className="font-semibold text-slate-700">.csv</strong>
+                    </p>
+                  </div>
+
+                  <div className="pt-1">
+                    <label
+                      htmlFor="excel-file-input"
+                      className="inline-flex items-center gap-2 px-4 py-2 bg-[#2563EB] hover:bg-blue-700 text-white rounded-lg text-xs font-semibold shadow-2xs cursor-pointer transition-colors"
+                    >
+                      <FileSpreadsheet className="w-4 h-4" />
+                      <span>Selecionar Arquivo do Computador</span>
+                    </label>
+                  </div>
+                </div>
+              </div>
+
+              <div className="text-left text-xs text-slate-600 space-y-2 bg-[#F8FAFC] border border-slate-200/80 p-4 rounded-xl">
+                <p className="font-semibold text-slate-800 flex items-center gap-1.5">
+                  <Info className="w-4 h-4 text-blue-600 shrink-0" />
+                  <span>Orientações para preenchimento da planilha</span>
+                </p>
+                <ul className="space-y-1.5 pl-4 list-disc text-[11px] text-slate-500 leading-relaxed">
+                  <li>
+                    <strong className="text-slate-700">Múltiplos Condomínios:</strong> Preencha a coluna{' '}
+                    <code className="px-1 py-0.5 rounded bg-slate-200/70 text-slate-800">Condomínio</code> com o nome ou ID de cada cliente. Se deixada em branco, será usado o condomínio ativo (<strong className="text-slate-700">{activeCondominioNome}</strong>).
+                  </li>
+                  <li>
+                    <strong className="text-slate-700">Nomes Amigáveis:</strong> Nas colunas{' '}
+                    <code className="px-1 py-0.5 rounded bg-slate-200/70 text-slate-800">Forma_de_Pagamento</code> e{' '}
+                    <code className="px-1 py-0.5 rounded bg-slate-200/70 text-slate-800">Tipo_de_Documento</code>, use nomes normais como <em>Boleto</em>, <em>PIX</em>, <em>Transferência Bancária</em>, <em>Nota Fiscal</em>, <em>Imposto</em> ou <em>Fatura</em>.
+                  </li>
+                  <li>
+                    <strong className="text-slate-700">Múltiplas Apropriações (Agrupador_Despesa):</strong> Para lançar uma única despesa com várias contas categorias (ex: Guia com INSS, PIS e IRRF), repita o mesmo identificador em{' '}
+                    <code className="px-1 py-0.5 rounded bg-slate-200/70 text-slate-800">Agrupador_Despesa</code> (ex: <code className="px-1 py-0.5 rounded bg-slate-200/70 text-slate-800">DESP-01</code>).
+                  </li>
+                  <li>
+                    <strong className="text-slate-700">Despesas Individuais:</strong> Se{' '}
+                    <code className="px-1 py-0.5 rounded bg-slate-200/70 text-slate-800">Agrupador_Despesa</code> ficar em branco, cada linha será lançada como uma despesa independente.
+                  </li>
+                </ul>
+              </div>
             </div>
-          </div>
-        </div>
-      )}
+          )}
 
       {/* Preview & Execution Table */}
       {items.length > 0 && (

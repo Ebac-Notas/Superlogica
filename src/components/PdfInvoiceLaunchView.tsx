@@ -54,6 +54,7 @@ import {
   recordSupplierAccountUsage,
   subscribeComplementoHistory,
 } from '../lib/complementoHistoryService';
+import { PageHeader, SoftBadge } from './ui/DesignSystem';
 import {
   CLASSIFICACOES_TRIBUTARIAS,
   NATUREZA_RENDIMENTO_PCC_PADRAO,
@@ -1315,125 +1316,147 @@ export const PdfInvoiceLaunchView: React.FC<PdfInvoiceLaunchViewProps> = ({
         }}
       />
 
-      {/* Barra Superior de Comando */}
-      <div className="bg-white border border-slate-200 rounded-xl px-4 py-3 flex flex-wrap items-center justify-between gap-3">
-        <div className="min-w-0">
-          <div className="flex items-center gap-2.5">
-            <h1 className="text-base font-semibold text-slate-900 tracking-tight">
-              Lançamento via PDF
-            </h1>
+      {/* Cabeçalho Padronizado */}
+      <PageHeader
+        icon={<FileText className="w-4 h-4 text-[#2563EB]" />}
+        title="Lançamento via PDF"
+        badge={
+          counts.total > 0 ? (
+            <SoftBadge variant="info" shape="rounded" className="tabular-nums">
+              {counts.lancados}/{counts.total} lançados
+              {counts.pendentes > 0 ? ` · ${counts.pendentes} pendentes` : ''}
+              {counts.pendencia > 0 ? ` · ${counts.pendencia} alertas` : ''}
+            </SoftBadge>
+          ) : (
+            <SoftBadge variant="info" shape="rounded">
+              NF & Boleto
+            </SoftBadge>
+          )
+        }
+        subtitle="Arraste notas fiscais, PDFs combinados (NF + boleto) e boletos avulsos juntos. A fila pareia boletos automaticamente e ordena por código do condomínio."
+        actions={
+          <>
             {counts.total > 0 && (
-              <span className="text-xs text-slate-500 font-mono tabular-nums">
-                {counts.lancados}/{counts.total} lançados
-                {counts.pendentes > 0 ? ` · ${counts.pendentes} pendentes` : ''}
-                {counts.pendencia > 0 ? ` · ${counts.pendencia} com pendência` : ''}
-              </span>
-            )}
-          </div>
-          <p className="text-xs text-slate-500 mt-0.5">
-            Arraste notas fiscais, PDFs combinados (NF + boleto) e boletos avulsos juntos. A fila pareia boletos automaticamente e ordena por código do condomínio.
-          </p>
-        </div>
-
-        <div className="flex items-center gap-2 flex-wrap">
-          {counts.total > 0 && (
-            <>
-              <button
-                type="button"
-                onClick={() => setQueueCollapsed((v) => !v)}
-                className="px-2.5 py-1.5 text-xs font-medium text-slate-700 bg-white hover:bg-slate-50 border border-slate-200 rounded-lg inline-flex items-center gap-1.5 cursor-pointer"
-              >
-                {queueCollapsed ? (
-                  <>
-                    <PanelLeftOpen className="w-3.5 h-3.5" />
-                    <span>Expandir fila</span>
-                  </>
-                ) : (
-                  <>
-                    <PanelLeftClose className="w-3.5 h-3.5" />
-                    <span>Recolher fila</span>
-                  </>
-                )}
-              </button>
-
-              {(counts.processando > 0 || isPaused) && (
+              <>
                 <button
                   type="button"
-                  onClick={() => setIsPaused((p) => !p)}
-                  className={`px-2.5 py-1.5 text-xs font-medium border rounded-lg inline-flex items-center gap-1.5 cursor-pointer ${
-                    isPaused
-                      ? 'bg-amber-50 border-amber-300 text-amber-800 hover:bg-amber-100'
-                      : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50'
-                  }`}
+                  onClick={() => setQueueCollapsed((v) => !v)}
+                  className="px-3 py-2 text-xs font-medium text-slate-700 bg-white hover:bg-slate-50 border border-slate-200 rounded-lg inline-flex items-center gap-1.5 cursor-pointer transition-colors"
                 >
-                  {isPaused ? (
+                  {queueCollapsed ? (
                     <>
-                      <Play className="w-3.5 h-3.5" />
-                      <span>Retomar leitura</span>
+                      <PanelLeftOpen className="w-3.5 h-3.5" />
+                      <span>Expandir fila</span>
                     </>
                   ) : (
                     <>
-                      <Pause className="w-3.5 h-3.5" />
-                      <span>Pausar leitura</span>
+                      <PanelLeftClose className="w-3.5 h-3.5" />
+                      <span>Recolher fila</span>
                     </>
                   )}
                 </button>
-              )}
 
-              {counts.lancados > 0 && (
+                {(counts.processando > 0 || isPaused) && (
+                  <button
+                    type="button"
+                    onClick={() => setIsPaused((p) => !p)}
+                    className={`px-3 py-2 text-xs font-medium border rounded-lg inline-flex items-center gap-1.5 cursor-pointer transition-colors ${
+                      isPaused
+                        ? 'bg-[#FFFBEB] border-amber-200 text-[#B45309] hover:bg-amber-100/70'
+                        : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50'
+                    }`}
+                  >
+                    {isPaused ? (
+                      <>
+                        <Play className="w-3.5 h-3.5" />
+                        <span>Retomar leitura</span>
+                      </>
+                    ) : (
+                      <>
+                        <Pause className="w-3.5 h-3.5" />
+                        <span>Pausar leitura</span>
+                      </>
+                    )}
+                  </button>
+                )}
+
+                {counts.lancados > 0 && (
+                  <button
+                    type="button"
+                    onClick={handleClearLaunched}
+                    className="px-3 py-2 text-xs font-medium text-slate-600 hover:text-slate-900 bg-white hover:bg-slate-50 border border-slate-200 rounded-lg cursor-pointer transition-colors"
+                  >
+                    Limpar lançados
+                  </button>
+                )}
+              </>
+            )}
+
+            <button
+              type="button"
+              onClick={() => fileInputRef.current?.click()}
+              className="px-3.5 py-2 text-xs font-semibold text-white bg-[#2563EB] hover:bg-blue-700 rounded-lg inline-flex items-center gap-1.5 cursor-pointer shadow-2xs transition-colors"
+            >
+              <Plus className="w-3.5 h-3.5" />
+              <span>Adicionar PDFs</span>
+            </button>
+          </>
+        }
+      />
+
+      {/* Estado Inicial (Fila Vazia): Área de Upload Padronizada */}
+      {queue.length === 0 ? (
+        <div className="bg-white border border-slate-200 rounded-xl p-5 sm:p-6 shadow-2xs">
+          <div
+            onDragOver={(e) => {
+              e.preventDefault();
+              setIsDragOver(true);
+            }}
+            onDragLeave={() => setIsDragOver(false)}
+            onDrop={handleDrop}
+            onClick={() => fileInputRef.current?.click()}
+            className={`border-2 border-dashed rounded-xl p-10 sm:p-14 text-center transition-colors cursor-pointer ${
+              isDragOver
+                ? 'border-blue-500 bg-blue-50/60'
+                : 'border-blue-200 bg-[#F8FAFC] hover:border-blue-400 hover:bg-blue-50/30'
+            }`}
+          >
+            <div className="max-w-xl mx-auto space-y-3.5">
+              <div className="w-12 h-12 rounded-xl bg-blue-50 border border-blue-200/80 flex items-center justify-center mx-auto text-[#2563EB]">
+                <Upload className="w-5 h-5" />
+              </div>
+
+              <div>
+                <h2 className="text-sm sm:text-base font-semibold text-slate-900">
+                  Arraste e solte os PDFs aqui ou clique para selecionar
+                </h2>
+                <p className="text-xs text-slate-500 mt-1.5 leading-relaxed">
+                  Aceita múltiplos arquivos PDF misturados: Notas Fiscais (1 ou várias páginas), PDFs combinados de NF + Boleto e Boletos separados. Cada PDF é lido individualmente, pareado ao respectivo boleto e ordenado pelo código do condomínio para revisão lado a lado.
+                </p>
+              </div>
+
+              <div className="pt-1">
                 <button
                   type="button"
-                  onClick={handleClearLaunched}
-                  className="px-2.5 py-1.5 text-xs font-medium text-slate-600 hover:text-slate-900 bg-white hover:bg-slate-50 border border-slate-200 rounded-lg cursor-pointer"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    fileInputRef.current?.click();
+                  }}
+                  className="inline-flex items-center gap-2 px-4 py-2 bg-[#2563EB] hover:bg-blue-700 text-white rounded-lg text-xs font-semibold shadow-2xs cursor-pointer transition-colors"
                 >
-                  Limpar lançados
+                  <Upload className="w-3.5 h-3.5" />
+                  <span>Selecionar Arquivos PDF</span>
                 </button>
-              )}
-            </>
-          )}
+              </div>
 
-          <button
-            type="button"
-            onClick={() => fileInputRef.current?.click()}
-            className="px-3.5 py-1.5 text-xs font-semibold text-white bg-blue-600 hover:bg-blue-700 rounded-lg inline-flex items-center gap-1.5 cursor-pointer"
-          >
-            <Plus className="w-3.5 h-3.5" />
-            <span>Adicionar PDFs</span>
-          </button>
-        </div>
-      </div>
-
-      {/* Estado Inicial (Fila Vazia): Área de Upload em Lote */}
-      {queue.length === 0 ? (
-        <div
-          onDragOver={(e) => {
-            e.preventDefault();
-            setIsDragOver(true);
-          }}
-          onDragLeave={() => setIsDragOver(false)}
-          onDrop={handleDrop}
-          onClick={() => fileInputRef.current?.click()}
-          className={`bg-white border-2 border-dashed rounded-xl p-12 text-center transition-colors cursor-pointer ${
-            isDragOver
-              ? 'border-blue-500 bg-blue-50/40'
-              : 'border-slate-300 hover:border-slate-400 hover:bg-slate-50/50'
-          }`}
-        >
-          <div className="w-12 h-12 rounded-xl bg-slate-100 border border-slate-200 flex items-center justify-center mx-auto mb-4 text-slate-600">
-            <Upload className="w-5 h-5" />
-          </div>
-          <h2 className="text-sm font-semibold text-slate-900">
-            Arraste e solte os PDFs aqui ou clique para selecionar
-          </h2>
-          <p className="text-xs text-slate-500 mt-1.5 max-w-xl mx-auto leading-relaxed">
-            Aceita múltiplos arquivos PDF misturados: Notas Fiscais (1 ou várias páginas), PDFs combinados de NF + Boleto e Boletos separados. Cada PDF é lido individualmente, pareado ao respectivo boleto e ordenado pelo código do condomínio para revisão lado a lado.
-          </p>
-          <div className="mt-5 flex flex-wrap items-center justify-center gap-x-4 gap-y-1 text-[11px] text-slate-500">
-            <span>Máx. 15 MB por PDF</span>
-            <span>·</span>
-            <span>ISS, PCC, INSS e IR identificados automaticamente</span>
-            <span>·</span>
-            <span>Multi-boletos roteados para Despesa Parcelada</span>
+              <div className="pt-3 flex flex-wrap items-center justify-center gap-x-3 gap-y-1 text-[11px] text-slate-500">
+                <span>Máx. 15 MB por PDF</span>
+                <span aria-hidden="true">·</span>
+                <span>ISS, PCC, INSS e IR identificados automaticamente</span>
+                <span aria-hidden="true">·</span>
+                <span>Multi-boletos roteados para Despesa Parcelada</span>
+              </div>
+            </div>
           </div>
         </div>
       ) : (

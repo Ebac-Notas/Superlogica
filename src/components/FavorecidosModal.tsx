@@ -195,12 +195,12 @@ export const FavorecidosModal: React.FC<FavorecidosModalProps> = ({
     }
   };
 
-  // Single consolidated fetch effect (immediate when search is empty, debounced while typing)
+  // Single consolidated fetch effect (immediate real-time sync when search is empty, debounced while typing)
   useEffect(() => {
     if (!isOpen || !sessionToken || showForm) return;
     if (!searchQuery.trim()) {
       lastAutoOpenedSearchDocRef.current = '';
-      loadFavorecidos('');
+      loadFavorecidos('', true);
       return;
     }
     const digitsOnly = searchQuery.replace(/\D/g, '');
@@ -480,8 +480,13 @@ export const FavorecidosModal: React.FC<FavorecidosModalProps> = ({
         }
       }
 
+      const validCondominioId =
+        resolvedCondominioId && resolvedCondominioId !== '-1' && resolvedCondominioId !== '0'
+          ? resolvedCondominioId
+          : '80';
+
       const formData: FavorecidoFormData = {
-        idCondominio: resolvedCondominioId || '80',
+        idCondominio: validCondominioId,
         idContato: editingFavorecido?.id,
         nome: formNome.trim(),
         fantasia: formFantasia.trim() || undefined,
@@ -547,16 +552,14 @@ export const FavorecidosModal: React.FC<FavorecidosModalProps> = ({
           type: 'sucesso',
           message: editingFavorecido
             ? 'Favorecido atualizado com sucesso na Superlógica!'
-            : 'Favorecido cadastrado com sucesso na Superlógica!',
+            : `Favorecido cadastrado com sucesso na Superlógica!${result.favorecido?.id ? ` (ID: ${result.favorecido.id})` : ''}`,
         });
         setShowForm(false);
-        const latestCatalog = getCachedFavorecidosCatalog();
-        if (latestCatalog.length > 0) {
-          setFavorecidos(latestCatalog);
-        }
         if (onSelectFavorecido && result.favorecido) {
           onSelectFavorecido(result.favorecido);
         }
+        // Recarrega em tempo real da API Superlógica preservando o feedback
+        void loadFavorecidos(searchQuery, true, true);
       } else {
         setFeedback({
           type: 'erro',

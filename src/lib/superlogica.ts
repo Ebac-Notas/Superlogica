@@ -1127,9 +1127,9 @@ export async function fetchContasAnaliticas(
     const planoTarget = (idPlano !== undefined && idPlano !== '') ? idPlano : '0';
     const baseCandidateQueries = [
       `acao=planocontas&idCondominio=${encodeURIComponent(idCondominio)}&comEstrutura=1&itensPorPagina=500`,
-      `acao=planocontas&idCondominio=${encodeURIComponent(idCondominio)}&itensPorPagina=500`,
+      `acao=planocontas/index&idCondominio=${encodeURIComponent(idCondominio)}&comEstrutura=1&itensPorPagina=500`,
       `acao=planocontas&idPlano=${encodeURIComponent(planoTarget)}&idCondominio=${encodeURIComponent(idCondominio)}&itensPorPagina=500`,
-      `acao=contas&idCondominio=${encodeURIComponent(idCondominio)}&itensPorPagina=500`,
+      `acao=contas&idPlano=${encodeURIComponent(planoTarget)}&idCondominio=${encodeURIComponent(idCondominio)}&itensPorPagina=500`,
       `acao=planocontas&itensPorPagina=500`,
     ];
 
@@ -1141,6 +1141,7 @@ export async function fetchContasAnaliticas(
       let page = 1;
       let hasMore = true;
       let accumulatedForQuery: any[] = [];
+      const seenPageKeys = new Set<string>();
       let lastDataForQuery: any = null;
 
       while (hasMore && page <= 10) {
@@ -1178,9 +1179,18 @@ export async function fetchContasAnaliticas(
 
           const extracted = extractAccountsList(data);
           if (extracted.length > 0) {
-            accumulatedForQuery.push(...extracted);
+            let addedOnThisPage = 0;
+            for (let i = 0; i < extracted.length; i++) {
+              const entry = extracted[i];
+              const entryKey = `${resolveAccountId(entry, i)}|${resolveAccountCode(entry, String(i))}|${resolveAccountName(entry)}`;
+              if (!seenPageKeys.has(entryKey)) {
+                seenPageKeys.add(entryKey);
+                accumulatedForQuery.push(entry);
+                addedOnThisPage++;
+              }
+            }
             lastDataForQuery = data;
-            if (extracted.length < 25) {
+            if (addedOnThisPage === 0 || extracted.length < 25) {
               hasMore = false;
             } else {
               page++;
@@ -7465,84 +7475,25 @@ function extractSuperlogicaStatusError(resJson: any): string | null {
   return null;
 }
 
-export function removeLocalFavorecido(matcher: { id?: string; nome?: string; cpfCnpj?: string }): void {
+export function removeLocalFavorecido(_matcher?: { id?: string; nome?: string; cpfCnpj?: string }): void {
   try {
-    const raw = localStorage.getItem(CUSTOM_FAVORECIDOS_KEY);
-    if (!raw) return;
-    const list: FavorecidoItem[] = JSON.parse(raw);
-    if (!Array.isArray(list) || list.length === 0) return;
-
-    const targetId = matcher.id ? String(matcher.id).trim() : '';
-    const targetNome = normalizeFavorecidoName(matcher.nome);
-    const targetDoc = normalizeFavorecidoDigits(matcher.cpfCnpj);
-
-    const cleaned = list.filter((item) => {
-      if (!item) return false;
-      if (isTempLocalFavorecidoId(item.id)) return false;
-      if (targetId && String(item.id).trim() === targetId) return false;
-      if (targetDoc.length >= 11 && normalizeFavorecidoDigits(item.cpfCnpj) === targetDoc) return false;
-      if (targetNome && normalizeFavorecidoName(item.nome) === targetNome) return false;
-      return true;
-    });
-
-    if (cleaned.length === 0) {
+    if (typeof localStorage !== 'undefined') {
       localStorage.removeItem(CUSTOM_FAVORECIDOS_KEY);
-    } else if (cleaned.length !== list.length) {
-      localStorage.setItem(CUSTOM_FAVORECIDOS_KEY, JSON.stringify(cleaned));
     }
   } catch {
     // ignore
   }
 }
 
-export function getLocalFavorecidos(idCondominio?: string): FavorecidoItem[] {
-  try {
-    const raw = localStorage.getItem(CUSTOM_FAVORECIDOS_KEY);
-    if (!raw) return [];
-    const parsed: FavorecidoItem[] = JSON.parse(raw);
-    if (!Array.isArray(parsed)) return [];
-
-    // Automatically purge legacy ghost entries that had fake Date.now() timestamp IDs
-    const validList = parsed.filter((f) => f && !isTempLocalFavorecidoId(f.id));
-    if (validList.length !== parsed.length) {
-      if (validList.length === 0) {
-        localStorage.removeItem(CUSTOM_FAVORECIDOS_KEY);
-      } else {
-        localStorage.setItem(CUSTOM_FAVORECIDOS_KEY, JSON.stringify(validList));
-      }
-    }
-
-    if (idCondominio && idCondominio !== '-1' && idCondominio !== '0') {
-      return validList.filter((f) => !f.idCondominio || f.idCondominio === idCondominio);
-    }
-    return validList;
-  } catch {
-    return [];
-  }
+export function getLocalFavorecidos(_idCondominio?: string): FavorecidoItem[] {
+  // Fornecedores são integrados exclusivamente à API Superlógica em tempo real (sem cache offline em localStorage)
+  removeLocalFavorecido();
+  return [];
 }
 
-export function saveLocalFavorecido(fav: FavorecidoItem): void {
-  try {
-    // Never persist temporary timestamp IDs to localStorage (prevents ghost duplicates)
-    if (isTempLocalFavorecidoId(fav.id)) return;
-    const list = getLocalFavorecidos();
-    const favDoc = normalizeFavorecidoDigits(fav.cpfCnpj);
-    const favNome = normalizeFavorecidoName(fav.nome);
-    const existingIndex = list.findIndex(
-      (f) =>
-        f.id === fav.id ||
-        (favDoc.length >= 11 && normalizeFavorecidoDigits(f.cpfCnpj) === favDoc) ||
-        (favNome && normalizeFavorecidoName(f.nome) === favNome)
-    );
-    if (existingIndex >= 0) {
-      list[existingIndex] = { ...list[existingIndex], ...fav };
-    } else {
-      list.unshift(fav);
-    }
-    localStorage.setItem(CUSTOM_FAVORECIDOS_KEY, JSON.stringify(list));
-  } catch {
-    // ignore
-  }
+export function saveLocalFavorecido(_fav: FavorecidoItem): void {
+  // Não grava fornecedores em localStorage; fonte de verdade é exclusivamente a API Superlógica
+  removeLocalFavorecido();
 }
 
 export function parseFavorecidosResponse(data: any): FavorecidoItem[] {
@@ -7802,39 +7753,42 @@ export function getCachedFavorecidosCatalog(): FavorecidoItem[] {
     globalFavorecidosCatalog && globalFavorecidosCatalog.length > 0
       ? globalFavorecidosCatalog
       : globalFavorecidosCatalogPartial;
-  const localExtras = getLocalFavorecidos();
-  if (localExtras.length === 0 && recentlyCreatedFavorecidos.length === 0) {
+  const confirmedRecent = recentlyCreatedFavorecidos.filter(
+    (item) => item && item.id && !isTempLocalFavorecidoId(item.id)
+  );
+  if (confirmedRecent.length === 0) {
     return base;
   }
-  return mergeFavorecidosUnique([base, localExtras, recentlyCreatedFavorecidos]);
+  return mergeFavorecidosUnique([base, confirmedRecent]);
 }
 
 export function upsertGlobalFavorecidosCatalog(items: FavorecidoItem[]): void {
   if (!items || items.length === 0) return;
-  const filtered = items.filter((item) => item && item.tipoContato !== '1' && item.nome && item.nome.trim());
-  if (filtered.length === 0) return;
+  // Somente aceita fornecedores confirmados com ID_CONTATO_CON real da API Superlógica
+  const validWithId = items.filter(
+    (item) =>
+      item &&
+      item.tipoContato !== '1' &&
+      item.nome &&
+      item.nome.trim() &&
+      item.id &&
+      !isTempLocalFavorecidoId(item.id)
+  );
+  if (validWithId.length === 0) return;
 
-  const validWithId = filtered.filter((item) => item.id && !isTempLocalFavorecidoId(item.id));
-  const pendingNoId = filtered.filter((item) => !item.id || isTempLocalFavorecidoId(item.id));
-
-  // Keep recently created items in-memory so subsequent full catalog reloads never drop them
-  // while Superlógica's paginated list is still catching up.
   recentlyCreatedFavorecidos = mergeFavorecidosUnique([
     recentlyCreatedFavorecidos,
     validWithId,
-    pendingNoId,
   ]);
 
-  if (validWithId.length > 0) {
-    if (globalFavorecidosCatalog) {
-      globalFavorecidosCatalog = mergeFavorecidosUnique([globalFavorecidosCatalog, validWithId]);
-    }
-    if (globalFavorecidosCatalogPartial.length > 0 || !globalFavorecidosCatalog) {
-      globalFavorecidosCatalogPartial = mergeFavorecidosUnique([
-        globalFavorecidosCatalogPartial,
-        validWithId,
-      ]);
-    }
+  if (globalFavorecidosCatalog) {
+    globalFavorecidosCatalog = mergeFavorecidosUnique([globalFavorecidosCatalog, validWithId]);
+  }
+  if (globalFavorecidosCatalogPartial.length > 0 || !globalFavorecidosCatalog) {
+    globalFavorecidosCatalogPartial = mergeFavorecidosUnique([
+      globalFavorecidosCatalogPartial,
+      validWithId,
+    ]);
   }
 
   notifyFavorecidosCatalogListeners();
@@ -8010,15 +7964,8 @@ export async function fetchFavorecidos(
   const isNumericDocSearch =
     isSearching && /^[\d.\-\/\s]+$/.test(searchTerm) && searchDigits.length >= 2;
   const apiSearchTerm = isNumericDocSearch ? searchDigits : searchTerm;
-  const cacheKey = `favorecidos_clean_${idCondominio || 'all'}_${apiSearchTerm}_${options?.page || 1}`;
 
-  if (!options?.forceRefresh && !isNumericDocSearch) {
-    const cached = getCached<FavorecidoItem[]>(cacheKey);
-    if (cached && cached.length > 0) {
-      return { favorecidos: cached, totalFound: cached.length };
-    }
-  }
-
+  // Consulta sempre em tempo real na API Superlógica (sem cache offline/sessionStorage)
   const baseUrl = getEdgeFunctionUrl();
   const headers = {
     'Content-Type': 'application/json',
@@ -8132,8 +8079,7 @@ export async function fetchFavorecidos(
     }
   }
 
-  // Merge any valid locally cached favorecidos, deduplicating by ID, CPF/CNPJ, and normalized name,
-  // and automatically pruning any local item already returned by Superlógica.
+  // Inclui fornecedores recém-confirmados com ID real da Superlógica caso a busca paginada ainda esteja indexando
   const apiDocs = new Set<string>();
   const apiNames = new Set<string>();
   combinedMap.forEach((item) => {
@@ -8143,35 +8089,16 @@ export async function fetchFavorecidos(
     if (n) apiNames.add(n);
   });
 
-  const localList = getLocalFavorecidos(idCondominio);
-  localList.forEach((item) => {
-    if (item.tipoContato === '1' || isTempLocalFavorecidoId(item.id)) return;
-    const itemDoc = normalizeFavorecidoDigits(item.cpfCnpj);
-    const itemName = normalizeFavorecidoName(item.nome);
-    const existsInApi =
-      combinedMap.has(item.id) ||
-      (itemDoc.length >= 11 && apiDocs.has(itemDoc)) ||
-      (itemName !== '' && apiNames.has(itemName));
-
-    if (existsInApi) {
-      removeLocalFavorecido({ id: item.id, nome: item.nome, cpfCnpj: item.cpfCnpj });
-    } else {
-      combinedMap.set(item.id, item);
-    }
-  });
-
-  // Also merge any recently created suppliers in memory (covers Superlógica search indexing lag)
   recentlyCreatedFavorecidos.forEach((item) => {
-    if (item.tipoContato === '1') return;
+    if (item.tipoContato === '1' || !item.id || isTempLocalFavorecidoId(item.id)) return;
     const itemDoc = normalizeFavorecidoDigits(item.cpfCnpj);
     const itemName = normalizeFavorecidoName(item.nome);
     const alreadyPresent =
-      (item.id && combinedMap.has(item.id)) ||
+      combinedMap.has(item.id) ||
       (itemDoc.length >= 11 && apiDocs.has(itemDoc)) ||
       (itemName !== '' && apiNames.has(itemName));
     if (!alreadyPresent) {
-      const key = item.id || (itemDoc.length >= 11 ? `doc:${itemDoc}` : `name:${itemName}`);
-      combinedMap.set(key, item);
+      combinedMap.set(item.id, item);
     }
   });
 
@@ -8207,10 +8134,6 @@ export async function fetchFavorecidos(
     });
   } else {
     finalFavorecidos.sort((a, b) => a.nome.localeCompare(b.nome));
-  }
-
-  if (finalFavorecidos.length > 0 && !isNumericDocSearch) {
-    setCached(cacheKey, finalFavorecidos);
   }
 
   return { favorecidos: finalFavorecidos, totalFound: finalFavorecidos.length };
@@ -8271,7 +8194,15 @@ export async function cadastrarFavorecido(
       body: JSON.stringify(payload),
     });
 
-    const resJson = await res.json().catch(() => ({}));
+    const rawText = await res.text().catch(() => '');
+    let resJson: any = {};
+    if (rawText.trim()) {
+      try {
+        resJson = JSON.parse(rawText);
+      } catch {
+        resJson = { rawText: rawText.trim() };
+      }
+    }
     const slError = extractSuperlogicaStatusError(resJson);
 
     if (!res.ok || slError) {
@@ -8281,16 +8212,19 @@ export async function cadastrarFavorecido(
         resJson?.message ||
         resJson?.error ||
         resJson?.description ||
-        'Erro ao cadastrar favorecido na Superlógica';
+        (typeof resJson?.rawText === 'string' && resJson.rawText.length > 0
+          ? resJson.rawText.slice(0, 200)
+          : `Erro HTTP ${res.status} ao cadastrar favorecido na Superlógica`);
       return { success: false, error: msg, data: resJson };
     }
 
     // Extract real Superlógica contact ID (unwrapping array & nested .data objects)
     let realId = extractFavorecidoIdFromResponse(resJson);
 
-    // Clear only favorecidos search caches (avoid wiping unrelated despesas/planos caches)
-    removeLocalFavorecido({ nome: cleanNome, cpfCnpj: cleanCpfCnpj });
+    // Limpa caches antigos de busca/catálogo e garante que nada fique salvo offline
+    removeLocalFavorecido();
     clearFavorecidosSearchCache();
+    globalFavorecidosCatalogTimestamp = 0;
 
     const cpfDigits = normalizeFavorecidoDigits(cleanCpfCnpj);
     const targetNome = normalizeFavorecidoName(cleanNome);
@@ -8325,32 +8259,48 @@ export async function cadastrarFavorecido(
       }
     };
 
-    // If Superlógica returned 200 OK with an empty body (per API docs), query the real ID immediately
+    // Se a Superlógica retornou 200 OK com corpo vazio (conforme doc oficial), confirma o ID real na API em tempo real
     let matchedFromApi: FavorecidoItem | undefined;
     if (!realId) {
-      try {
-        const primaryTerm = cpfDigits.length >= 11 ? cpfDigits : cleanNome;
-        matchedFromApi = await lookupCreatedFavorecidoByTerm(primaryTerm);
-        // Fallback: Superlógica sometimes indexes by Razão Social faster than raw CNPJ digits
-        if (!matchedFromApi && cpfDigits.length >= 11 && cleanNome) {
-          matchedFromApi = await lookupCreatedFavorecidoByTerm(cleanNome);
+      const searchTerms = Array.from(
+        new Set([cpfDigits.length >= 11 ? cpfDigits : '', cleanNome].filter(Boolean))
+      );
+      const retryDelays = [0, 700];
+      for (const delayMs of retryDelays) {
+        if (delayMs > 0) {
+          await new Promise((r) => setTimeout(r, delayMs));
         }
-        if (matchedFromApi && !isTempLocalFavorecidoId(matchedFromApi.id)) {
-          realId = matchedFromApi.id;
+        for (const term of searchTerms) {
+          const found = await lookupCreatedFavorecidoByTerm(term);
+          if (found && !isTempLocalFavorecidoId(found.id)) {
+            matchedFromApi = found;
+            realId = found.id;
+            break;
+          }
         }
-      } catch (lookupErr) {
-        console.warn('[cadastrarFavorecido] Falha ao recuperar ID real após cadastro:', lookupErr);
+        if (realId) break;
       }
+    }
+
+    // Não permite falso positivo sem ID real confirmado pela API Superlógica
+    if (!realId || isTempLocalFavorecidoId(realId)) {
+      return {
+        success: false,
+        error:
+          'A API da Superlógica não confirmou a gravação do fornecedor (ID_CONTATO_CON não retornado). Verifique os dados informados e se a Edge Function está atualizada no Supabase.',
+        data: resJson,
+      };
     }
 
     const createdFav: FavorecidoItem = matchedFromApi
       ? {
           ...matchedFromApi,
+          id: realId,
           cpfCnpj: matchedFromApi.cpfCnpj || cleanCpfCnpj || undefined,
           formaPagamentoId: matchedFromApi.formaPagamentoId || data.formaPagamentoId,
         }
       : {
-          id: realId || '',
+          id: realId,
           idCondominio: data.idCondominio,
           nome: cleanNome,
           fantasia: data.fantasia?.trim() || undefined,
@@ -8380,38 +8330,7 @@ export async function cadastrarFavorecido(
           tipoChavePix: data.tipoChavePix,
         };
 
-    // Persist immediately to local cache + global in-memory catalog so the supplier is
-    // recognized at 0ms in Fornecedor fields across the entire app.
-    if (createdFav.id && !isTempLocalFavorecidoId(createdFav.id)) {
-      saveLocalFavorecido(createdFav);
-      upsertGlobalFavorecidosCatalog([createdFav]);
-    } else {
-      upsertGlobalFavorecidosCatalog([createdFav]);
-      // Non-blocking background ID recovery if Superlógica had indexing lag on the first lookup
-      const bgTerms = [cpfDigits.length >= 11 ? cpfDigits : '', cleanNome].filter(Boolean);
-      if (bgTerms.length > 0) {
-        (async () => {
-          for (const waitMs of [1200, 3500]) {
-            await new Promise((r) => setTimeout(r, waitMs));
-            for (const term of bgTerms) {
-              const found = await lookupCreatedFavorecidoByTerm(term);
-              if (found && !isTempLocalFavorecidoId(found.id)) {
-                const upgraded: FavorecidoItem = {
-                  ...createdFav,
-                  ...found,
-                  id: found.id,
-                  cpfCnpj: found.cpfCnpj || createdFav.cpfCnpj,
-                  formaPagamentoId: found.formaPagamentoId || createdFav.formaPagamentoId,
-                };
-                saveLocalFavorecido(upgraded);
-                upsertGlobalFavorecidosCatalog([upgraded]);
-                return;
-              }
-            }
-          }
-        })();
-      }
-    }
+    upsertGlobalFavorecidosCatalog([createdFav]);
 
     return { success: true, data: resJson, favorecido: createdFav };
   } catch (err: any) {
@@ -8656,14 +8575,22 @@ export async function editarFavorecido(
       body: JSON.stringify(payload),
     });
 
-    const resJson = await res.json().catch(() => ({}));
+    const rawText = await res.text().catch(() => '');
+    let resJson: any = {};
+    if (rawText.trim()) {
+      try {
+        resJson = JSON.parse(rawText);
+      } catch {
+        resJson = { rawText: rawText.trim() };
+      }
+    }
     const slError = extractSuperlogicaStatusError(resJson);
 
     if (res.ok && !slError) {
-      removeLocalFavorecido({ id: updatedFav.id, nome: updatedFav.nome, cpfCnpj: updatedFav.cpfCnpj });
-      saveLocalFavorecido(updatedFav);
-      upsertGlobalFavorecidosCatalog([updatedFav]);
+      removeLocalFavorecido();
+      globalFavorecidosCatalogTimestamp = 0;
       clearFavorecidosSearchCache();
+      upsertGlobalFavorecidosCatalog([updatedFav]);
       return { success: true, data: resJson, favorecido: updatedFav };
     } else {
       const msg =
@@ -8671,7 +8598,9 @@ export async function editarFavorecido(
         resJson?.msg ||
         resJson?.message ||
         resJson?.error ||
-        'Erro ao editar favorecido na Superlógica';
+        (typeof resJson?.rawText === 'string' && resJson.rawText.length > 0
+          ? resJson.rawText.slice(0, 200)
+          : `Erro HTTP ${res.status} ao editar favorecido na Superlógica`);
       return { success: false, error: msg, data: resJson };
     }
   } catch (err: any) {

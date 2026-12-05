@@ -105,6 +105,7 @@ const ALLOWED_GEMINI_MODELS = new Set([
 const ALLOWED_SUPERLOGICA_CONTROLLERS = new Set([
   "condominios",
   "condominio",
+  "planocontas",
   "planosdecontas",
   "planodecontas",
   "despesas",
@@ -446,17 +447,41 @@ serve(async (req: Request) => {
           break;
         }
 
-        // 3. Listar Contas Analíticas / Plano de Contas
+        // 3. Listar Contas Analíticas / Plano de Contas (Controller oficial: planocontas)
+        case "planocontas":
+        case "planocontas/index":
+        case "planocontas/get":
         case "contas":
         case "planodecontas":
+        case "planodecontas/get":
         case "contasanaliticas": {
-          const params = new URLSearchParams({
-            id: idPlano,
-            idPlano: idPlano,
-            idCondominio: idParam,
-            comContasInativas: url.searchParams.get("comContasInativas") || "0",
-          });
-          targetUrl = `${SUPERLOGICA_BASE_URL}/planodecontas/get?${params.toString()}`;
+          const params = new URLSearchParams();
+          const condoId =
+            url.searchParams.get("idCondominio") ||
+            url.searchParams.get("ID_CONDOMINIO_COND") ||
+            (idParam !== "-1" ? idParam : "");
+          if (condoId && condoId !== "-1" && condoId !== "0") {
+            params.set("idCondominio", condoId);
+          }
+          const explicitIdPlano = url.searchParams.get("idPlano") || url.searchParams.get("id");
+          if (explicitIdPlano && explicitIdPlano !== "-1") {
+            params.set("id", explicitIdPlano);
+            params.set("idPlano", explicitIdPlano);
+          }
+          if (url.searchParams.get("comEstrutura")) {
+            params.set("comEstrutura", url.searchParams.get("comEstrutura")!);
+          }
+          params.set("comContasInativas", url.searchParams.get("comContasInativas") || "0");
+          params.set("itensPorPagina", url.searchParams.get("itensPorPagina") || "500");
+          params.set("pagina", pagina);
+          if (pesquisa) {
+            params.set("pesquisa", pesquisa);
+          }
+          const endpoint =
+            acao === "planocontas/index" || acao === "planocontas/get" || acao === "planodecontas/get"
+              ? acao
+              : "planocontas";
+          targetUrl = `${SUPERLOGICA_BASE_URL}/${endpoint}?${params.toString()}`;
           break;
         }
 
@@ -824,7 +849,7 @@ serve(async (req: Request) => {
       }
 
       switch (bodyAcao) {
-        // Criar Favorecido / Fornecedor
+        // Criar Favorecido / Fornecedor (Documentação Oficial: POST /v2/condor/fornecedores/)
         case "cadastrar_favorecido":
         case "criar_favorecido":
         case "cadastrar_fornecedor":
@@ -843,7 +868,10 @@ serve(async (req: Request) => {
           targetUrl = `${SUPERLOGICA_BASE_URL}/fornecedores/?${postParams.toString()}`;
           fetchOptions = {
             method: "POST",
-            headers: superlogicaHeaders,
+            headers: {
+              ...superlogicaHeaders,
+              "Content-Type": "application/x-www-form-urlencoded",
+            },
             body: postParams.toString(),
           };
           break;
@@ -1176,6 +1204,72 @@ serve(async (req: Request) => {
           }
         } catch (e: any) {
           console.warn(`[superlogica-proxy] Despesas fallback error for ${baseUrlCandidate}:`, e.message);
+        }
+      }
+    }
+
+    // Se a busca do plano de contas retornou vazio ou erro (>=400), tentar endpoints oficiais alternativos
+    const isPlanoContasQuery =
+      method === "GET" &&
+      [
+        "planocontas",
+        "planocontas/index",
+        "planocontas/get",
+        "contas",
+        "planodecontas",
+        "planodecontas/get",
+        "contasanaliticas",
+      ].includes(acao);
+    const isPlanoEmptyOrError =
+      response.status >= 400 ||
+      (Array.isArray(responseData) && responseData.length === 0) ||
+      (typeof responseData === "object" &&
+        responseData !== null &&
+        !Array.isArray(responseData) &&
+        (String(responseData.status || "").startsWith("4") ||
+          String(responseData.status || "").startsWith("5") ||
+          (Array.isArray(responseData.data) && responseData.data.length === 0))) ||
+      (typeof responseData === "string" &&
+        (responseData.trim() === "" || responseData.includes("Não encontrado")));
+
+    if (isPlanoContasQuery && isPlanoEmptyOrError) {
+      const qsIndex = targetUrl.indexOf("?");
+      const qs = qsIndex >= 0 ? targetUrl.slice(qsIndex) : "";
+      const planoFallbacks = [
+        `${SUPERLOGICA_BASE_URL}/planocontas${qs}`,
+        `${SUPERLOGICA_BASE_URL}/planocontas/index${qs}`,
+        `${SUPERLOGICA_BASE_URL}/planocontas/get${qs}`,
+        `${SUPERLOGICA_BASE_URL}/planodecontas/get${qs}`,
+      ];
+      for (const fallbackUrl of planoFallbacks) {
+        if (fallbackUrl === targetUrl) continue;
+        try {
+          console.log(`[superlogica-proxy] PlanoContas fallback -> GET ${fallbackUrl}`);
+          const fbRes = await fetch(fallbackUrl, { method: "GET", headers: superlogicaHeaders });
+          const fbText = await fbRes.text();
+          let fbData: any;
+          try {
+            fbData = JSON.parse(fbText);
+          } catch {
+            fbData = fbText;
+          }
+          const hasValidArray = Array.isArray(fbData) && fbData.length > 0;
+          const hasValidObject =
+            typeof fbData === "object" &&
+            fbData !== null &&
+            !Array.isArray(fbData) &&
+            !String(fbData.status || "").startsWith("4") &&
+            !String(fbData.status || "").startsWith("5") &&
+            ((Array.isArray(fbData.data) && fbData.data.length > 0) ||
+              (Array.isArray(fbData.contas) && fbData.contas.length > 0) ||
+              Object.keys(fbData).length > 0);
+          if (fbRes.ok && (hasValidArray || hasValidObject)) {
+            response = fbRes;
+            responseData = fbData;
+            break;
+          }
+        } catch (e: any) {
+          console.warn(`[superlogica-proxy] PlanoContas fallback falhou para ${fallbackUrl}:`, e.message);
         }
       }
     }

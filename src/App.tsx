@@ -298,8 +298,18 @@ export default function App() {
   const loadContasData = useCallback(async () => {
     const token = sessionTokenRef.current;
     if (!token) return;
+    const activeCondo = condominiosRef.current.find(
+      (c) => String(c.id) === String(selectedCondominioId)
+    );
+    const condoPlanoId = String(
+      activeCondo?.raw?.id_planoconta_plc ??
+        activeCondo?.raw?.ID_PLANOCONTA_PLC ??
+        activeCondo?.raw?.id_planodecontas_plc ??
+        activeCondo?.raw?.ID_PLANODECONTAS_PLC ??
+        '0'
+    ).trim() || '0';
     try {
-      const res = await fetchContasAnaliticas(token, '0', selectedCondominioId);
+      const res = await fetchContasAnaliticas(token, condoPlanoId, selectedCondominioId, true);
       if (res.contas) {
         setContas(res.contas);
       } else {
@@ -555,7 +565,7 @@ export default function App() {
   };
 
   return (
-    <div className="min-h-screen bg-slate-100/70 text-slate-900 flex flex-col antialiased">
+    <div className="min-h-screen bg-[#F8FAFC] text-slate-900 flex flex-col antialiased font-sans">
       {/* Sidebar Drawer Menu */}
       <SidebarDrawer
         isOpen={isSidebarOpen}
@@ -596,21 +606,21 @@ export default function App() {
 
       {/* Abas superiores de navegação fluida: Geral | Despesas | Recorrentes a Lançar */}
       {isExpensesWorkspace && (
-        <div className="bg-slate-200/65 border-b border-slate-200/90">
+        <div className="bg-slate-100/80 border-b border-slate-200">
           <div
             role="tablist"
             aria-label="Visualização de despesas"
-            className="max-w-6xl mx-auto px-2 sm:px-6 pt-2 flex items-end gap-1"
+            className="max-w-7xl mx-auto px-4 sm:px-6 pt-2 flex items-end gap-1"
           >
             <button
               type="button"
               role="tab"
               aria-selected={activeView === 'expenses_overview'}
               onClick={() => setActiveView('expenses_overview')}
-              className={`px-4 py-2 text-xs sm:text-sm font-semibold rounded-t-xl border border-b-0 transition-colors cursor-pointer whitespace-nowrap ${
+              className={`px-4 py-2 text-xs sm:text-sm font-medium rounded-t-xl border-x border-t transition-colors cursor-pointer whitespace-nowrap relative ${
                 activeView === 'expenses_overview'
-                  ? 'bg-slate-100 text-slate-900 border-slate-300/90 -mb-px pb-[9px]'
-                  : 'bg-white/60 text-slate-600 border-transparent hover:bg-white/90 hover:text-slate-900'
+                  ? 'bg-white text-slate-900 font-semibold border-slate-200 -mb-px pb-[9px] after:content-[""] after:absolute after:bottom-0 after:left-3 after:right-3 after:h-[2px] after:bg-blue-600 after:rounded-full'
+                  : 'bg-transparent text-slate-600 border-transparent hover:bg-white/70 hover:text-slate-900'
               }`}
             >
               Geral
@@ -625,12 +635,12 @@ export default function App() {
                 activeView === 'list_recorrentes'
               }
               onClick={() => setActiveView('list_all')}
-              className={`px-4 py-2 text-xs sm:text-sm font-semibold rounded-t-xl border border-b-0 transition-colors cursor-pointer whitespace-nowrap ${
+              className={`px-4 py-2 text-xs sm:text-sm font-medium rounded-t-xl border-x border-t transition-colors cursor-pointer whitespace-nowrap relative ${
                 activeView === 'list_all' ||
                 activeView === 'list_avulsas' ||
                 activeView === 'list_recorrentes'
-                  ? 'bg-slate-100 text-slate-900 border-slate-300/90 -mb-px pb-[9px]'
-                  : 'bg-white/60 text-slate-600 border-transparent hover:bg-white/90 hover:text-slate-900'
+                  ? 'bg-white text-slate-900 font-semibold border-slate-200 -mb-px pb-[9px] after:content-[""] after:absolute after:bottom-0 after:left-3 after:right-3 after:h-[2px] after:bg-blue-600 after:rounded-full'
+                  : 'bg-transparent text-slate-600 border-transparent hover:bg-white/70 hover:text-slate-900'
               }`}
             >
               Despesas
@@ -641,18 +651,18 @@ export default function App() {
               role="tab"
               aria-selected={activeView === 'pending_recurrent'}
               onClick={() => setActiveView('pending_recurrent')}
-              className={`px-4 py-2 text-xs sm:text-sm font-semibold rounded-t-xl border border-b-0 transition-colors cursor-pointer whitespace-nowrap inline-flex items-center gap-2 ${
+              className={`px-4 py-2 text-xs sm:text-sm font-medium rounded-t-xl border-x border-t transition-colors cursor-pointer whitespace-nowrap inline-flex items-center gap-2 relative ${
                 activeView === 'pending_recurrent'
-                  ? 'bg-slate-100 text-slate-900 border-slate-300/90 -mb-px pb-[9px]'
-                  : 'bg-white/60 text-slate-600 border-transparent hover:bg-white/90 hover:text-slate-900'
+                  ? 'bg-white text-slate-900 font-semibold border-slate-200 -mb-px pb-[9px] after:content-[""] after:absolute after:bottom-0 after:left-3 after:right-3 after:h-[2px] after:bg-blue-600 after:rounded-full'
+                  : 'bg-transparent text-slate-600 border-transparent hover:bg-white/70 hover:text-slate-900'
               }`}
             >
               <span>Recorrentes a Lançar</span>
               <span
-                className={`inline-flex items-center justify-center min-w-[20px] h-5 px-1.5 rounded-md text-[11px] font-bold tabular-nums ${
+                className={`inline-flex items-center justify-center min-w-[20px] h-5 px-1.5 rounded-full text-[11px] font-semibold tabular-nums ${
                   countPendingRecurrent > 0
                     ? 'bg-amber-400 text-amber-950'
-                    : 'bg-amber-100 text-amber-800 border border-amber-300/70'
+                    : 'bg-amber-100 text-amber-800 border border-amber-200'
                 }`}
               >
                 {countPendingRecurrent}
@@ -664,8 +674,8 @@ export default function App() {
 
       {/* Main Content Area */}
       <main
-        className={`flex-1 w-full mx-auto px-2 sm:px-6 py-4 sm:py-6 ${
-          activeView === 'pdf_launch' ? 'max-w-[1560px]' : 'max-w-6xl'
+        className={`flex-1 w-full mx-auto px-4 sm:px-6 py-5 sm:py-6 ${
+          activeView === 'pdf_launch' ? 'max-w-[1560px]' : 'max-w-7xl'
         }`}
       >
         {activeView === 'debug_proxy' ? (

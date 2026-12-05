@@ -41,6 +41,13 @@ import {
   normalizeSearchText,
 } from '../lib/stringUtils';
 import { LiquidarDespesaModal } from './LiquidarDespesaModal';
+import {
+  PageHeader,
+  StatusSidebar,
+  SoftBadge,
+  EmptyState,
+  SemanticStatus,
+} from './ui/DesignSystem';
 
 interface DailyLiquidationViewProps {
   sessionToken: string;
@@ -1336,28 +1343,19 @@ export const DailyLiquidationView: React.FC<DailyLiquidationViewProps> = ({
   const isTodaySelected = selectedDate === todayIso;
 
   return (
-    <div className="space-y-4">
-      {/* Cabeçalho Operacional */}
-      <section className="bg-white border border-slate-200 rounded-xl p-4 sm:p-5">
-        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
-          <div className="min-w-0">
-            <div className="flex items-center gap-2.5">
-              <div className="w-9 h-9 rounded-lg bg-slate-900 text-white flex items-center justify-center shrink-0">
-                <CalendarCheck2 className="w-4 h-4" />
-              </div>
-              <div className="min-w-0">
-                <h1 className="text-base sm:text-lg font-bold text-slate-900 tracking-tight truncate">
-                  Liquidação Diária
-                </h1>
-                <p className="text-xs text-slate-500">
-                  Despesas pendentes ordenadas por condomínio para conferência e baixa na Superlógica
-                </p>
-              </div>
-            </div>
-          </div>
-
-          {/* Controles do Topo: Seletor de Data + Atalho Hoje + Atualizar */}
-          <div className="flex flex-wrap items-center gap-2">
+    <div className="space-y-4 animate-in fade-in duration-150">
+      {/* Cabeçalho Padronizado */}
+      <PageHeader
+        icon={<CalendarCheck2 className="w-4 h-4 text-blue-600" />}
+        title="Liquidação Diária"
+        badge={
+          <SoftBadge variant="info" shape="rounded">
+            Em Lote
+          </SoftBadge>
+        }
+        subtitle="Despesas pendentes ordenadas por condomínio para conferência e baixa na Superlógica."
+        actions={
+          <>
             <div className="inline-flex items-center bg-slate-50 border border-slate-200 rounded-lg p-0.5 text-xs">
               <button
                 type="button"
@@ -1400,14 +1398,13 @@ export const DailyLiquidationView: React.FC<DailyLiquidationViewProps> = ({
               </button>
             )}
 
-            {/* Alternador: Somente do dia vs Incluir atrasadas */}
-            <div className="inline-flex items-center bg-slate-100 p-0.5 rounded-lg border border-slate-200/70">
+            <div className="inline-flex items-center bg-slate-100 p-0.5 rounded-lg border border-slate-200/80">
               <button
                 type="button"
                 onClick={() => setIncludeOverdue(false)}
-                className={`px-2.5 py-1.5 text-xs font-semibold rounded-md transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                className={`px-2.5 py-1.5 text-xs font-medium rounded-md transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
                   !includeOverdue
-                    ? 'bg-white text-slate-900 shadow-2xs'
+                    ? 'bg-white text-slate-900 font-semibold shadow-2xs'
                     : 'text-slate-600 hover:text-slate-900'
                 }`}
               >
@@ -1416,9 +1413,9 @@ export const DailyLiquidationView: React.FC<DailyLiquidationViewProps> = ({
               <button
                 type="button"
                 onClick={() => setIncludeOverdue(true)}
-                className={`px-2.5 py-1.5 text-xs font-semibold rounded-md transition-colors inline-flex items-center gap-1 cursor-pointer whitespace-nowrap shrink-0 ${
+                className={`px-2.5 py-1.5 text-xs font-medium rounded-md transition-colors inline-flex items-center gap-1 cursor-pointer whitespace-nowrap shrink-0 ${
                   includeOverdue
-                    ? 'bg-white text-rose-700 shadow-2xs'
+                    ? 'bg-white text-rose-700 font-semibold shadow-2xs'
                     : 'text-slate-600 hover:text-slate-900'
                 }`}
               >
@@ -1461,50 +1458,49 @@ export const DailyLiquidationView: React.FC<DailyLiquidationViewProps> = ({
               <ListChecks className="w-3.5 h-3.5" />
               <span>Marcação em Lote</span>
             </button>
-          </div>
-        </div>
+          </>
+        }
+        footer={
+          <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500">
+            <div className="flex flex-wrap items-center gap-x-2 gap-y-1 tabular-nums">
+              <span className="font-semibold text-slate-800">
+                {formatIsoToBr(selectedDate)}
+                {formatDateWeekday(selectedDate) ? ` (${formatDateWeekday(selectedDate)})` : ''}
+              </span>
+              <span aria-hidden="true">·</span>
+              <span>
+                <strong className="font-semibold text-slate-800">{summaryStats.total}</strong>{' '}
+                {summaryStats.total === 1 ? 'despesa pendente' : 'despesas pendentes'}
+              </span>
+              <span aria-hidden="true">·</span>
+              <span>
+                <strong className="font-semibold text-slate-800">{summaryStats.condominios}</strong>{' '}
+                {summaryStats.condominios === 1 ? 'condomínio' : 'condomínios'}
+              </span>
+              <span aria-hidden="true">·</span>
+              <span>
+                Total:{' '}
+                <strong className="font-semibold text-slate-900 tabular-nums">
+                  {formatCurrency(summaryStats.valorTotal)}
+                </strong>
+              </span>
+              {includeOverdue && summaryStats.atrasadas > 0 && (
+                <>
+                  <span aria-hidden="true">·</span>
+                  <span className="font-semibold text-[#B91C1C]">
+                    {summaryStats.atrasadas} em atraso
+                  </span>
+                </>
+              )}
+            </div>
 
-        {/* Linha de Resumo Compacto (sem pílulas estáticas, separadores tipográficos ·) */}
-        <div className="mt-3.5 pt-3 border-t border-slate-100 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500">
-          <div className="flex flex-wrap items-center gap-x-2 gap-y-1 tabular-nums">
-            <span className="font-semibold text-slate-800">
-              {formatIsoToBr(selectedDate)}
-              {formatDateWeekday(selectedDate) ? ` (${formatDateWeekday(selectedDate)})` : ''}
-            </span>
-            <span aria-hidden="true">·</span>
-            <span>
-              <strong className="font-semibold text-slate-800">{summaryStats.total}</strong>{' '}
-              {summaryStats.total === 1 ? 'despesa pendente' : 'despesas pendentes'}
-            </span>
-            <span aria-hidden="true">·</span>
-            <span>
-              <strong className="font-semibold text-slate-800">{summaryStats.condominios}</strong>{' '}
-              {summaryStats.condominios === 1 ? 'condomínio' : 'condomínios'}
-            </span>
-            <span aria-hidden="true">·</span>
-            <span>
-              Total:{' '}
-              <strong className="font-mono font-semibold text-slate-900">
-                {formatCurrency(summaryStats.valorTotal)}
-              </strong>
-            </span>
-            {includeOverdue && summaryStats.atrasadas > 0 && (
-              <>
-                <span aria-hidden="true">·</span>
-                <span className="font-semibold text-rose-700">
-                  {summaryStats.atrasadas}{' '}
-                  {summaryStats.atrasadas === 1 ? 'em atraso' : 'em atraso'}
-                </span>
-              </>
-            )}
+            <div className="inline-flex items-center gap-1.5 text-[11px] text-slate-500">
+              <ShieldCheck className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+              <span>Pré-verificação por condomínio, ID e status pendente antes de cada baixa</span>
+            </div>
           </div>
-
-          <div className="inline-flex items-center gap-1.5 text-[11px] text-slate-500">
-            <ShieldCheck className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
-            <span>Pré-verificação por condomínio, ID e status pendente antes de cada baixa</span>
-          </div>
-        </div>
-      </section>
+        }
+      />
 
       {/* Barra de Filtros */}
       <section className="bg-white border border-slate-200 rounded-xl p-3.5 sm:p-4">
@@ -1692,26 +1688,25 @@ export const DailyLiquidationView: React.FC<DailyLiquidationViewProps> = ({
         </section>
       )}
 
-      {/* Área Principal de Dados */}
-      <section className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+      {/* Área Principal de Dados — Data Grid Híbrido */}
+      <section className="bg-white border border-slate-200 rounded-xl shadow-2xs overflow-hidden">
         {/* Estado de Erro */}
         {apiError && !loading && (
-          <div className="p-8 text-center space-y-3">
-            <AlertTriangle className="w-8 h-8 text-rose-500 mx-auto" />
-            <div>
-              <p className="text-sm font-semibold text-slate-900">
-                Não foi possível carregar as despesas pendentes
-              </p>
-              <p className="text-xs text-slate-500 mt-1">{apiError}</p>
-            </div>
-            <button
-              type="button"
-              onClick={() => loadData(true)}
-              className="px-4 py-2 text-xs font-semibold rounded-lg bg-slate-900 hover:bg-slate-800 text-white cursor-pointer"
-            >
-              Tentar novamente
-            </button>
-          </div>
+          <EmptyState
+            tone="danger"
+            icon={<AlertTriangle className="w-5 h-5" />}
+            title="Não foi possível carregar as despesas pendentes"
+            description={apiError}
+            actions={
+              <button
+                type="button"
+                onClick={() => loadData(true)}
+                className="px-4 py-2 text-xs font-semibold rounded-lg bg-[#0F172A] hover:bg-slate-800 text-white cursor-pointer"
+              >
+                Tentar novamente
+              </button>
+            }
+          />
         )}
 
         {/* Estado de Carregamento com Progresso Real + Skeletons */}
@@ -1764,67 +1759,66 @@ export const DailyLiquidationView: React.FC<DailyLiquidationViewProps> = ({
 
         {/* Estado Vazio */}
         {!loading && !apiError && displayedItems.length === 0 && (
-          <div className="p-10 text-center space-y-3">
-            <CheckCircle2 className="w-8 h-8 text-emerald-500 mx-auto" />
-            <div>
-              <p className="text-sm font-semibold text-slate-900">
-                Nenhuma despesa pendente encontrada
-              </p>
-              <p className="text-xs text-slate-500 max-w-md mx-auto mt-1">
-                {hasActiveFilters
-                  ? 'Nenhum lançamento pendente corresponde aos filtros aplicados nesta data.'
-                  : omitEncargos && encargosCount > 0
-                  ? `Os ${encargosCount} lançamentos pendentes desta data são encargos (GDF / Ministério da Fazenda) e estão ocultos pelo filtro.`
-                  : includeOverdue
-                  ? `Não há despesas pendentes com vencimento até ${formatIsoToBr(
-                      selectedDate
-                    )} nos últimos 90 dias.`
-                  : `Não há despesas pendentes com vencimento em ${formatIsoToBr(selectedDate)}.`}
-              </p>
-            </div>
-            <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
-              {hasActiveFilters && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setSearchQuery('');
-                    setFilterCondominioId('');
-                    setFilterFormaPagamento('');
-                  }}
-                  className="px-3.5 py-1.5 text-xs font-semibold rounded-lg border border-slate-200 text-slate-700 hover:bg-slate-50 cursor-pointer"
-                >
-                  Limpar filtros
-                </button>
-              )}
-              {omitEncargos && encargosCount > 0 && (
-                <button
-                  type="button"
-                  onClick={() => setOmitEncargos(false)}
-                  className="px-3.5 py-1.5 text-xs font-semibold rounded-lg border border-slate-200 text-slate-700 hover:bg-slate-50 cursor-pointer"
-                >
-                  Mostrar encargos ({encargosCount})
-                </button>
-              )}
-              {!includeOverdue && !hasActiveFilters && (
-                <button
-                  type="button"
-                  onClick={() => setIncludeOverdue(true)}
-                  className="px-3.5 py-1.5 text-xs font-semibold rounded-lg border border-slate-200 text-slate-700 hover:bg-slate-50 cursor-pointer"
-                >
-                  Incluir despesas atrasadas
-                </button>
-              )}
-            </div>
-          </div>
+          <EmptyState
+            tone="success"
+            icon={<CheckCircle2 className="w-5 h-5" />}
+            title="Nenhuma despesa pendente encontrada"
+            description={
+              hasActiveFilters
+                ? 'Nenhum lançamento pendente corresponde aos filtros aplicados nesta data.'
+                : omitEncargos && encargosCount > 0
+                ? `Os ${encargosCount} lançamentos pendentes desta data são encargos (GDF / Ministério da Fazenda) e estão ocultos pelo filtro.`
+                : includeOverdue
+                ? `Não há despesas pendentes com vencimento até ${formatIsoToBr(
+                    selectedDate
+                  )} nos últimos 90 dias.`
+                : `Não há despesas pendentes com vencimento em ${formatIsoToBr(selectedDate)}.`
+            }
+            actions={
+              <>
+                {hasActiveFilters && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSearchQuery('');
+                      setFilterCondominioId('');
+                      setFilterFormaPagamento('');
+                    }}
+                    className="px-3.5 py-2 text-xs font-semibold rounded-lg border border-slate-200 bg-white text-slate-700 hover:bg-slate-50 cursor-pointer"
+                  >
+                    Limpar filtros
+                  </button>
+                )}
+                {omitEncargos && encargosCount > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => setOmitEncargos(false)}
+                    className="px-3.5 py-2 text-xs font-semibold rounded-lg border border-slate-200 bg-white text-slate-700 hover:bg-slate-50 cursor-pointer"
+                  >
+                    Mostrar encargos ({encargosCount})
+                  </button>
+                )}
+                {!includeOverdue && !hasActiveFilters && (
+                  <button
+                    type="button"
+                    onClick={() => setIncludeOverdue(true)}
+                    className="px-3.5 py-2 text-xs font-semibold rounded-lg border border-slate-200 bg-white text-slate-700 hover:bg-slate-50 cursor-pointer"
+                  >
+                    Incluir despesas atrasadas
+                  </button>
+                )}
+              </>
+            }
+          />
         )}
 
-        {/* Lista Ordenada por Condomínio com Subtotais */}
+        {/* Lista Ordenada por Condomínio — Data Grid Híbrido Unificado */}
         {!loading && !apiError && displayedItems.length > 0 && (
           <div className="overflow-x-auto">
             <table className="w-full text-left border-collapse">
               <thead>
-                <tr className="bg-slate-50 border-b border-slate-200 text-[11px] font-semibold text-slate-500">
-                  <th className="py-2.5 pl-4 pr-2 w-10">
+                <tr className="bg-slate-50/90 border-b border-slate-200 text-xs font-medium text-slate-500">
+                  <th className="py-3 pl-4 pr-2 w-10">
                     <IndeterminateCheckbox
                       checked={allVisibleSelected}
                       indeterminate={someVisibleSelected}
@@ -1833,198 +1827,217 @@ export const DailyLiquidationView: React.FC<DailyLiquidationViewProps> = ({
                       ariaLabel="Selecionar todas as despesas pendentes visíveis"
                     />
                   </th>
-                  <th className="py-2.5 px-3">Fornecedor & Descrição</th>
-                  <th className="py-2.5 px-3 whitespace-nowrap">Vencimento</th>
-                  <th className="py-2.5 px-3 whitespace-nowrap">Forma & Conta</th>
-                  <th className="py-2.5 px-3 text-right whitespace-nowrap">Valor</th>
-                  <th className="py-2.5 pl-3 pr-4 text-right whitespace-nowrap">Ação</th>
+                  <th className="py-3 px-3">Fornecedor & Descrição</th>
+                  <th className="py-3 px-3 text-right whitespace-nowrap">Valor</th>
+                  <th className="py-3 px-3 whitespace-nowrap">Vencimento</th>
+                  <th className="py-3 px-3 whitespace-nowrap">Forma & Conta</th>
+                  <th className="py-3 pl-3 pr-4 text-right whitespace-nowrap">Ação</th>
                 </tr>
               </thead>
               <tbody className="text-xs">
                 {condoGroups.map((group) => (
-                    <React.Fragment key={group.idCondominio}>
-                      {/* Cabeçalho do Condomínio destacado, limpo e sem caixa/subtotal */}
-                      <tr className="bg-slate-200/85 border-y border-slate-300/80">
-                        <td colSpan={6} className="px-4 py-2 align-middle">
-                          <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
-                            <span className="font-mono tabular-nums text-[11px] font-semibold text-slate-600">
-                              #{group.idCondominio}
-                            </span>
-                            <span className="text-xs font-bold text-slate-900">
-                              {group.condominioNome}
-                            </span>
-                            <span className="text-slate-400" aria-hidden="true">
-                              ·
-                            </span>
-                            <span className="text-[11px] font-medium text-slate-600 tabular-nums">
-                              {group.items.length}{' '}
-                              {group.items.length === 1 ? 'pendente' : 'pendentes'}
-                            </span>
-                            {group.atrasadasCount > 0 && (
-                              <>
-                                <span className="text-slate-400" aria-hidden="true">
-                                  ·
-                                </span>
-                                <span className="text-[11px] font-semibold text-rose-700 tabular-nums">
-                                  {group.atrasadasCount} em atraso
-                                </span>
-                              </>
+                  <React.Fragment key={group.idCondominio}>
+                    {/* Cabeçalho do Condomínio */}
+                    <tr className="bg-slate-100/90 border-y border-slate-200">
+                      <td colSpan={6} className="px-4 py-2 align-middle">
+                        <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
+                          <span className="tabular-nums text-[11px] font-semibold text-slate-500">
+                            #{group.idCondominio}
+                          </span>
+                          <span className="text-xs font-semibold text-slate-900">
+                            {group.condominioNome}
+                          </span>
+                          <span className="text-slate-400" aria-hidden="true">
+                            ·
+                          </span>
+                          <span className="text-[11px] font-medium text-slate-600 tabular-nums">
+                            {group.items.length}{' '}
+                            {group.items.length === 1 ? 'pendente' : 'pendentes'}
+                          </span>
+                          {group.atrasadasCount > 0 && (
+                            <>
+                              <span className="text-slate-400" aria-hidden="true">
+                                ·
+                              </span>
+                              <span className="text-[11px] font-semibold text-[#B91C1C] tabular-nums">
+                                {group.atrasadasCount} em atraso
+                              </span>
+                            </>
+                          )}
+                        </div>
+                      </td>
+                    </tr>
+
+                    {/* Linhas de Despesas Pendentes do Condomínio */}
+                    {group.items.map((item) => {
+                      const isChecked = selectedUids.has(item.uid);
+                      const formaLabel = getFormaPagamentoNome(item.formaPagamento).replace(
+                        /^\d+\s*-\s*/,
+                        ''
+                      );
+                      const semanticStatus: SemanticStatus = item.isAtrasada
+                        ? 'atrasada'
+                        : 'pendente';
+
+                      return (
+                        <tr
+                          key={item.uid}
+                          className={`border-b-2 border-slate-200 last:border-b-0 transition-colors ${
+                            isChecked
+                              ? 'bg-blue-50/45'
+                              : 'bg-white even:bg-slate-50/50 hover:bg-blue-50/25'
+                          }`}
+                        >
+                          {/* Checkbox + Barra Lateral 4px */}
+                          <td className="relative py-3 pl-4 pr-2 align-middle">
+                            <StatusSidebar status={semanticStatus} />
+                            {item.canLiquidate ? (
+                              <input
+                                type="checkbox"
+                                checked={isChecked}
+                                onChange={() => toggleItemSelection(item)}
+                                aria-label={`Selecionar ${item.fornecedor} (${formatCurrency(
+                                  item.valor
+                                )})`}
+                                className="w-4 h-4 rounded border-slate-300 text-blue-600 focus:ring-2 focus:ring-blue-500/40 cursor-pointer"
+                              />
+                            ) : (
+                              <span title={item.blockedReason}>
+                                <Lock className="w-3.5 h-3.5 text-slate-400" />
+                              </span>
                             )}
-                          </div>
-                        </td>
-                      </tr>
+                          </td>
 
-                      {/* Linhas de Despesas Pendentes do Condomínio */}
-                      {group.items.map((item) => {
-                        const isChecked = selectedUids.has(item.uid);
-                        const formaLabel = getFormaPagamentoNome(item.formaPagamento).replace(
-                          /^\d+\s*-\s*/,
-                          ''
-                        );
-
-                        return (
-                          <tr
-                            key={item.uid}
-                            className={`border-b border-slate-100 transition-colors ${
-                              isChecked ? 'bg-blue-50/50' : 'hover:bg-slate-50/70'
-                            }`}
-                          >
-                            <td className="py-2.5 pl-4 pr-2 align-middle">
-                              {item.canLiquidate ? (
-                                <input
-                                  type="checkbox"
-                                  checked={isChecked}
-                                  onChange={() => toggleItemSelection(item)}
-                                  aria-label={`Selecionar ${item.fornecedor} (${formatCurrency(
-                                    item.valor
-                                  )})`}
-                                  className="w-4 h-4 rounded border-slate-300 text-blue-600 focus:ring-2 focus:ring-blue-500/40 cursor-pointer"
-                                />
-                              ) : (
-                                <span title={item.blockedReason}>
-                                  <Lock className="w-3.5 h-3.5 text-slate-400" />
-                                </span>
-                              )}
-                            </td>
-
-                            <td className="py-2.5 px-3 align-middle">
-                              <div className="font-semibold text-slate-900 truncate max-w-[340px]">
+                          {/* Fornecedor & Descrição */}
+                          <td className="py-3 px-3 align-middle min-w-[240px]">
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <span className="text-[13px] sm:text-sm font-semibold text-slate-900 truncate max-w-[340px]">
                                 {item.fornecedor}
-                              </div>
-                              <div className="text-[11px] text-slate-500 mt-0.5 flex flex-wrap items-center gap-x-1.5 gap-y-0.5">
-                                <span className="truncate max-w-[260px]">
-                                  {item.descricaoConta || item.contaContabil || 'Sem categoria'}
-                                </span>
-                                {item.despesa?.numParcela && (
-                                  <span className="px-1.5 py-0.5 rounded text-[10px] font-semibold bg-violet-50 text-violet-700 border border-violet-200">
-                                    {item.despesa.numParcela}
-                                  </span>
-                                )}
-                                {item.descricao &&
-                                  item.descricao !== item.descricaoConta &&
-                                  item.descricao !== item.fornecedor && (
-                                    <>
-                                      <span aria-hidden="true">·</span>
-                                      <span className="truncate max-w-[220px] text-slate-400">
-                                        {item.descricao}
-                                      </span>
-                                    </>
-                                  )}
-                              </div>
-                              <div className="text-[11px] text-slate-400 tabular-nums mt-0.5 flex flex-wrap items-center gap-x-1.5">
-                                {item.idDespesa && <span>Despesa #{item.idDespesa}</span>}
-                                {item.idParcela && (
-                                  <>
-                                    {item.idDespesa && <span aria-hidden="true">·</span>}
-                                    <span>Parc. #{item.idParcela}</span>
-                                  </>
-                                )}
-                                {item.numeroDocumento && (
+                              </span>
+                              {item.despesa?.numParcela && (
+                                <SoftBadge
+                                  variant="purple"
+                                  shape="rounded"
+                                  className="text-[11px] px-1.5 py-0"
+                                >
+                                  {item.despesa.numParcela}
+                                </SoftBadge>
+                              )}
+                            </div>
+                            <div className="text-xs text-slate-500 mt-0.5 flex flex-wrap items-center gap-x-1.5 gap-y-0.5">
+                              <span className="truncate max-w-[260px]">
+                                {item.descricaoConta || item.contaContabil || 'Sem categoria'}
+                              </span>
+                              {item.descricao &&
+                                item.descricao !== item.descricaoConta &&
+                                item.descricao !== item.fornecedor && (
                                   <>
                                     <span aria-hidden="true">·</span>
-                                    <span>Doc. {item.numeroDocumento}</span>
+                                    <span className="truncate max-w-[220px] text-slate-400">
+                                      {item.descricao}
+                                    </span>
                                   </>
                                 )}
-                              </div>
-                            </td>
+                            </div>
+                            <div className="text-[11px] text-slate-400 tabular-nums mt-0.5 flex flex-wrap items-center gap-x-1.5">
+                              {item.idDespesa && <span>Despesa #{item.idDespesa}</span>}
+                              {item.idParcela && (
+                                <>
+                                  {item.idDespesa && <span aria-hidden="true">·</span>}
+                                  <span>Parc. #{item.idParcela}</span>
+                                </>
+                              )}
+                              {item.numeroDocumento && (
+                                <>
+                                  <span aria-hidden="true">·</span>
+                                  <span>Doc: {item.numeroDocumento}</span>
+                                </>
+                              )}
+                            </div>
+                          </td>
 
-                            <td className="py-2.5 px-3 align-middle whitespace-nowrap tabular-nums">
-                              <div
-                                className={`font-medium ${
-                                  item.isAtrasada ? 'text-rose-700' : 'text-slate-700'
-                                }`}
+                          {/* VALOR — Centralizado ao lado do Fornecedor */}
+                          <td className="py-3 px-3 align-middle text-right text-[14px] tabular-nums font-semibold text-slate-900 whitespace-nowrap">
+                            {formatCurrency(item.valor)}
+                          </td>
+
+                          {/* Vencimento */}
+                          <td className="py-3 px-3 align-middle whitespace-nowrap tabular-nums">
+                            <div
+                              className={`text-xs font-medium ${
+                                item.isAtrasada ? 'text-[#B91C1C]' : 'text-slate-600'
+                              }`}
+                            >
+                              {formatIsoToBr(item.vencimento)}
+                            </div>
+                            {item.isAtrasada && item.diasAtraso > 0 && (
+                              <div className="text-[11px] text-[#B91C1C] mt-0.5">
+                                Atrasada há {item.diasAtraso}d
+                              </div>
+                            )}
+                          </td>
+
+                          {/* Forma & Conta */}
+                          <td className="py-3 px-3 align-middle">
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <span className="text-xs text-slate-700 font-medium whitespace-nowrap">
+                                {formaLabel}
+                              </span>
+                              {(() => {
+                                const grupo = resolveGrupoSaldo(
+                                  item.despesa?.grupoSaldo ||
+                                    item.despesa?.idGrupoSaldo ||
+                                    item.despesa?.apropriacoes?.[0]?.grupoSaldo ||
+                                    item.despesa?.apropriacoes?.[0]?.idGrupoSaldo
+                                );
+                                const badgeStyle =
+                                  grupo.id === '3'
+                                    ? 'bg-[#ECFDF5] text-[#047857] border-emerald-200 font-medium'
+                                    : grupo.id === '2'
+                                      ? 'bg-[#FEF2F2] text-[#B91C1C] border-rose-200 font-medium'
+                                      : 'bg-slate-100 text-slate-600 border-slate-200 font-medium';
+                                return (
+                                  <span
+                                    className={`inline-flex items-center px-1.5 py-0.5 rounded text-[10px] border whitespace-nowrap ${badgeStyle}`}
+                                  >
+                                    {grupo.label}
+                                  </span>
+                                );
+                              })()}
+                            </div>
+                            <div className="text-[11px] text-slate-500 truncate max-w-[190px] mt-0.5">
+                              {item.descricaoContaBancaria ||
+                                (item.idContaBancaria
+                                  ? `Conta #${item.idContaBancaria}`
+                                  : 'Conta Principal')}
+                            </div>
+                          </td>
+
+                          {/* Ação (Extrema Direita) */}
+                          <td className="py-3 pl-3 pr-4 align-middle text-right whitespace-nowrap">
+                            {item.canLiquidate ? (
+                              <button
+                                type="button"
+                                onClick={() => setSingleModalItem(item)}
+                                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg bg-[#2563EB] hover:bg-blue-700 text-white shadow-2xs transition-colors cursor-pointer whitespace-nowrap shrink-0"
                               >
-                                {formatIsoToBr(item.vencimento)}
-                              </div>
-                              {item.isAtrasada && (
-                                <div className="text-[11px] font-medium text-rose-600">
-                                  Atrasada há {item.diasAtraso}d
-                                </div>
-                              )}
-                            </td>
-
-                            <td className="py-2.5 px-3 align-middle">
-                              <div className="flex flex-wrap items-center gap-1.5">
-                                <span className="text-slate-700 font-medium whitespace-nowrap">
-                                  {formaLabel}
-                                </span>
-                                {(() => {
-                                  const grupo = resolveGrupoSaldo(
-                                    item.despesa?.grupoSaldo ||
-                                      item.despesa?.idGrupoSaldo ||
-                                      item.despesa?.apropriacoes?.[0]?.grupoSaldo ||
-                                      item.despesa?.apropriacoes?.[0]?.idGrupoSaldo
-                                  );
-                                  const badgeStyle =
-                                    grupo.id === '3'
-                                      ? 'bg-emerald-100/80 text-emerald-800 border-emerald-200 font-semibold'
-                                      : grupo.id === '2'
-                                        ? 'bg-rose-100/80 text-rose-800 border-rose-200 font-semibold'
-                                        : 'bg-slate-100/70 text-slate-500 border-slate-200/80 font-medium';
-                                  return (
-                                    <span
-                                      className={`inline-flex items-center px-1.5 py-0.5 rounded text-[10px] border whitespace-nowrap ${badgeStyle}`}
-                                    >
-                                      {grupo.label}
-                                    </span>
-                                  );
-                                })()}
-                              </div>
-                              <div className="text-[11px] text-slate-400 truncate max-w-[190px] mt-0.5">
-                                {item.descricaoContaBancaria ||
-                                  (item.idContaBancaria
-                                    ? `Conta #${item.idContaBancaria}`
-                                    : 'Conta Principal')}
-                              </div>
-                            </td>
-
-                            <td className="py-2.5 px-3 align-middle text-right font-mono tabular-nums font-semibold text-slate-900 whitespace-nowrap">
-                              {formatCurrency(item.valor)}
-                            </td>
-
-                            <td className="py-2.5 pl-3 pr-4 align-middle text-right whitespace-nowrap">
-                              {item.canLiquidate ? (
-                                <button
-                                  type="button"
-                                  onClick={() => setSingleModalItem(item)}
-                                  className="px-3 py-1.5 text-[11px] font-semibold rounded-md bg-blue-600 hover:bg-blue-700 text-white transition-colors cursor-pointer whitespace-nowrap shrink-0"
-                                >
-                                  Liquidar
-                                </button>
-                              ) : (
-                                <span
-                                  className="text-[11px] text-slate-400 inline-flex items-center gap-1"
-                                  title={item.blockedReason}
-                                >
-                                  <Lock className="w-3 h-3" />
-                                  <span>Bloqueado</span>
-                                </span>
-                              )}
-                            </td>
-                          </tr>
-                        );
-                      })}
-                    </React.Fragment>
+                                <CheckCircle2 className="w-3.5 h-3.5" />
+                                <span>Liquidar</span>
+                              </button>
+                            ) : (
+                              <span
+                                className="text-xs text-slate-400 inline-flex items-center gap-1"
+                                title={item.blockedReason}
+                              >
+                                <Lock className="w-3.5 h-3.5" />
+                                <span>Bloqueado</span>
+                              </span>
+                            )}
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </React.Fragment>
                 ))}
               </tbody>
             </table>

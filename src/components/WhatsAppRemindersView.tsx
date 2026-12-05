@@ -31,6 +31,12 @@ import {
   getFormaPagamentoNome
 } from '../types';
 import { fetchDespesasRecorrentesNaoLancadas } from '../lib/superlogica';
+import {
+  PageHeader,
+  SoftBadge,
+  StatusSidebar,
+  EmptyState,
+} from './ui/DesignSystem';
 
 interface WhatsAppRemindersViewProps {
   sessionToken: string;
@@ -556,36 +562,27 @@ ${autor}`;
   }, [selectedFormasPag]);
 
   return (
-    <div className="space-y-5 animate-in fade-in duration-150">
-      {/* ============================================================ */}
-      {/* HEADER BANNER: Título, Descrição e Ação Rápida */}
-      {/* ============================================================ */}
-      <div className="bg-gradient-to-r from-emerald-600 via-teal-700 to-emerald-800 rounded-3xl p-5 sm:p-7 text-white shadow-lg relative overflow-hidden">
-        <div className="absolute right-0 top-0 bottom-0 w-96 bg-white/5 skew-x-12 pointer-events-none transform translate-x-20" />
-        <div className="relative z-10 flex flex-col md:flex-row md:items-center md:justify-between gap-4">
-          <div className="space-y-1.5">
-            <div className="inline-flex items-center gap-2 px-3 py-1 bg-white/15 backdrop-blur-md rounded-full text-xs font-bold text-emerald-100 border border-white/20">
-              <MessageSquare className="w-3.5 h-3.5 text-emerald-300" />
-              <span>Comunicação com Síndicos e Gestores</span>
-            </div>
-            <h1 className="text-xl sm:text-2xl font-black tracking-tight text-white flex items-center gap-2.5">
-              <span>Lembretes de Pendências via WhatsApp</span>
-            </h1>
-            <p className="text-xs sm:text-sm text-emerald-100/90 max-w-2xl font-medium">
-              Envie lembretes diretos e padronizados aos síndicos com as despesas recorrentes a vencer. Clique no nome de qualquer despesa para incluí-la ou removê-la do lembrete.
-            </p>
-          </div>
-
-          {/* Quick Refresh & Recurrent navigation */}
-          <div className="flex items-center gap-2 self-start md:self-center">
+    <div className="space-y-4 animate-in fade-in duration-150">
+      {/* Cabeçalho Padronizado (sem banner verde sólido) */}
+      <PageHeader
+        icon={<MessageSquare className="w-4 h-4 text-[#059669]" />}
+        title="Lembretes de Pendências via WhatsApp"
+        badge={
+          <SoftBadge variant="success" dot>
+            Comunicação
+          </SoftBadge>
+        }
+        subtitle="Envie lembretes diretos e padronizados aos síndicos com as despesas recorrentes a vencer. Clique no nome de qualquer despesa para incluí-la ou removê-la do lembrete."
+        actions={
+          <>
             {onNavigateToRecurrent && (
               <button
                 type="button"
                 onClick={onNavigateToRecurrent}
-                className="px-3.5 py-2 rounded-xl bg-white/15 hover:bg-white/25 backdrop-blur-sm text-white text-xs font-bold transition-all border border-white/20 cursor-pointer flex items-center gap-1.5 shadow-xs"
+                className="px-3.5 py-2 rounded-lg bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold transition-colors border border-slate-200 cursor-pointer inline-flex items-center gap-1.5 shadow-2xs"
               >
                 <span>Ver Recorrentes</span>
-                <ArrowRight className="w-3.5 h-3.5" />
+                <ArrowRight className="w-3.5 h-3.5 text-slate-400" />
               </button>
             )}
 
@@ -593,24 +590,25 @@ ${autor}`;
               type="button"
               onClick={loadRecorrentesData}
               disabled={loading}
-              className="p-2.5 rounded-xl bg-white/15 hover:bg-white/25 backdrop-blur-sm text-white text-xs font-bold transition-all border border-white/20 cursor-pointer disabled:opacity-50"
+              className="px-3 py-2 rounded-lg bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold transition-colors border border-slate-200 cursor-pointer inline-flex items-center gap-1.5 disabled:opacity-50 shadow-2xs"
               title="Atualizar lista de despesas da Superlógica"
             >
-              <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin' : ''}`} />
+              <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
+              <span>Atualizar</span>
             </button>
-          </div>
-        </div>
-      </div>
+          </>
+        }
+      />
 
       {/* ============================================================ */}
       {/* FILTER & SENDER CONFIGURATION BAR */}
       {/* ============================================================ */}
-      <div className="bg-white border border-slate-200 rounded-2xl p-4 sm:p-5 shadow-xs space-y-4">
+      <div className="bg-white border border-slate-200 rounded-xl p-4 sm:p-5 shadow-2xs space-y-4">
         <div className="grid grid-cols-1 md:grid-cols-12 gap-3.5 items-end">
           {/* 1. Autor da Mensagem (Salvo no navegador) */}
           <div className="md:col-span-4">
-            <label className="block text-[11px] font-bold text-slate-600 uppercase tracking-wider mb-1 flex items-center gap-1.5">
-              <User className="w-3.5 h-3.5 text-emerald-600" />
+            <label className="block text-xs font-semibold text-slate-700 mb-1.5 flex items-center gap-1.5">
+              <User className="w-3.5 h-3.5 text-slate-400" />
               <span>Autor da Mensagem (Assinatura)</span>
             </label>
             <div className="relative">
@@ -619,10 +617,10 @@ ${autor}`;
                 value={senderName}
                 onChange={(e) => handleSenderNameChange(e.target.value)}
                 placeholder="Ex: Vinícius / EBAC Administração"
-                className="w-full text-xs font-semibold text-slate-800 bg-slate-50 border border-slate-300 rounded-xl px-3 py-2 focus:ring-2 focus:ring-emerald-500 focus:bg-white focus:outline-none placeholder:text-slate-400"
+                className="w-full text-xs font-medium text-slate-800 bg-slate-50 border border-slate-200 rounded-lg px-3 py-2 focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 focus:bg-white focus:outline-none placeholder:text-slate-400 transition-colors"
               />
             </div>
-            <p className="text-[10px] text-slate-400 mt-1 font-medium">
+            <p className="text-[11px] text-slate-400 mt-1">
               Salvo automaticamente no navegador para os próximos acessos.
             </p>
           </div>
@@ -870,40 +868,48 @@ ${autor}`;
       {/* CONDOCARD LIST: Agrupado por Código de 3 dígitos do Condomínio */}
       {/* ============================================================ */}
       {loading ? (
-        <div className="bg-white border border-slate-200 rounded-2xl p-12 text-center shadow-xs">
-          <RefreshCw className="w-8 h-8 text-emerald-600 animate-spin mx-auto mb-3" />
-          <h3 className="text-sm font-bold text-slate-800">Carregando despesas da Superlógica...</h3>
-          <p className="text-xs text-slate-500 mt-1">
-            Consultando despesas recorrentes programadas em todos os condomínios ativos.
-          </p>
+        <div className="bg-white border border-slate-200 rounded-xl shadow-2xs">
+          <EmptyState
+            loading
+            title="Carregando despesas da Superlógica..."
+            description="Consultando despesas recorrentes programadas em todos os condomínios ativos."
+          />
         </div>
       ) : apiError ? (
-        <div className="bg-rose-50 border border-rose-200 rounded-2xl p-6 text-center shadow-xs">
-          <AlertCircle className="w-8 h-8 text-rose-600 mx-auto mb-2" />
-          <h3 className="text-sm font-bold text-rose-900">Erro ao carregar despesas</h3>
-          <p className="text-xs text-rose-700 mt-1">{apiError}</p>
-          <button
-            type="button"
-            onClick={loadRecorrentesData}
-            className="mt-3 px-4 py-2 bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold rounded-xl cursor-pointer"
-          >
-            Tentar Novamente
-          </button>
+        <div className="bg-white border border-rose-200 rounded-xl shadow-2xs">
+          <EmptyState
+            tone="danger"
+            icon={<AlertCircle className="w-5 h-5" />}
+            title="Erro ao carregar despesas"
+            description={apiError}
+            actions={
+              <button
+                type="button"
+                onClick={loadRecorrentesData}
+                className="px-4 py-2 bg-rose-600 hover:bg-rose-700 text-white text-xs font-semibold rounded-lg cursor-pointer transition-colors"
+              >
+                Tentar Novamente
+              </button>
+            }
+          />
         </div>
       ) : groupedCondominios.length === 0 ? (
-        <div className="bg-white border border-slate-200 rounded-2xl p-12 text-center shadow-xs">
-          <div className="w-12 h-12 rounded-full bg-emerald-50 text-emerald-600 flex items-center justify-center mx-auto mb-3">
-            <CheckCircle2 className="w-7 h-7" />
-          </div>
-          <h3 className="text-base font-bold text-slate-900">
-            Nenhuma pendência encontrada para o período!
-          </h3>
-          <p className="text-xs text-slate-500 max-w-md mx-auto mt-1">
-            Não há despesas recorrentes pendentes de recebimento entre <strong>{formatBrDate(appliedStartDate)}</strong> e <strong>{formatBrDate(appliedEndDate)}</strong> com as formas de pagamento selecionadas.
-          </p>
+        <div className="bg-white border border-slate-200 rounded-xl shadow-2xs">
+          <EmptyState
+            tone="success"
+            icon={<CheckCircle2 className="w-5 h-5" />}
+            title="Nenhuma pendência encontrada para o período"
+            description={
+              <>
+                Não há despesas recorrentes pendentes de recebimento entre{' '}
+                <strong className="text-slate-700">{formatBrDate(appliedStartDate)}</strong> e{' '}
+                <strong className="text-slate-700">{formatBrDate(appliedEndDate)}</strong> com as formas de pagamento selecionadas.
+              </>
+            }
+          />
         </div>
       ) : (
-        <div className="space-y-3.5">
+        <div className="space-y-3">
           {groupedCondominios.map((grp) => {
             const isCopied = copiedCondKey === grp.groupKey;
             const hasActiveExpenses = grp.activeDespesas.length > 0;
@@ -912,21 +918,22 @@ ${autor}`;
             return (
               <div
                 key={grp.groupKey}
-                className="bg-white border border-slate-200/90 rounded-2xl p-4 sm:p-5 shadow-xs hover:border-emerald-300 transition-all"
+                className="relative overflow-hidden bg-white border border-slate-200 rounded-xl pl-5 pr-4 py-4 sm:pl-6 sm:pr-5 sm:py-5 shadow-2xs hover:border-slate-300 transition-colors"
               >
+                <StatusSidebar status={hasActiveExpenses ? 'liquidada' : 'a_vencer'} />
                 <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
                   {/* Condominium Information & Badges (Sorted by 3-digit code) */}
                   <div className="space-y-2.5 min-w-0 flex-1">
                     <div className="flex flex-wrap items-center gap-2">
-                      <span className="text-xs font-black text-emerald-950 bg-emerald-100 px-2.5 py-0.5 rounded-lg border border-emerald-300">
+                      <SoftBadge variant="success" shape="rounded" className="font-semibold tabular-nums">
                         {grp.condCode}
-                      </span>
-                      <h3 className="text-sm sm:text-base font-bold text-slate-900 truncate">
+                      </SoftBadge>
+                      <h3 className="text-sm sm:text-[15px] font-semibold text-slate-900 truncate">
                         {grp.condCleanName}
                       </h3>
-                      <span className="text-[11px] font-bold text-slate-500 bg-slate-100 px-2 py-0.5 rounded-md border border-slate-200">
+                      <SoftBadge variant="neutral" shape="rounded" className="text-[11px] tabular-nums">
                         {grp.activeDespesas.length} de {grp.allDespesas.length} pendências ativas
-                      </span>
+                      </SoftBadge>
                     </div>
 
                     {/* Interactive Clickable Expenses List: Click to Exclude / Include */}
