@@ -1,0 +1,1250 @@
+// ============================================================================
+// UPLOAD EDGE FUNCTIONS - SUPERLOGICA PROXY (SUPABASE)
+// ============================================================================
+// Para atualizar a Edge Function no Supabase Dashboard:
+// 1. Acesse seu painel do Supabase > Edge Functions > superlogica-proxy
+// 2. Cole este código completo no editor ou execute no terminal:
+//    npx supabase functions deploy superlogica-proxy
+// ============================================================================
+
+import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
+
+// CORS dinâmico com lista de origens permitidas (sem wildcard "*" em API autenticada)
+// Opcionalmente configure ALLOWED_ORIGINS nos Secrets (ex: "https://seuusuario.github.io,https://meudominio.com.br")
+const CONFIGURED_ALLOWED_ORIGINS = (Deno.env.get("ALLOWED_ORIGINS") || "")
+  .split(",")
+  .map((o) => o.trim().replace(/\/+$/, ""))
+  .filter(Boolean);
+
+function isAllowedOrigin(origin: string | null): boolean {
+  if (!origin) return false;
+  const cleanOrigin = origin.trim().replace(/\/+$/, "");
+  if (CONFIGURED_ALLOWED_ORIGINS.length > 0) {
+    return CONFIGURED_ALLOWED_ORIGINS.includes(cleanOrigin);
+  }
+  try {
+    const parsed = new URL(cleanOrigin);
+    const host = parsed.hostname.toLowerCase();
+    if (
+      (parsed.protocol === "http:" || parsed.protocol === "https:") &&
+      (host === "localhost" || host === "127.0.0.1")
+    ) {
+      return true;
+    }
+    if (
+      parsed.protocol === "https:" &&
+      (host.endsWith(".github.io") || host.endsWith(".run.app"))
+    ) {
+      return true;
+    }
+    return false;
+  } catch {
+    return false;
+  }
+}
+
+function buildCorsHeaders(req: Request): Record<string, string> {
+  const origin = req.headers.get("origin");
+  const headers: Record<string, string> = {
+    "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type",
+    "Access-Control-Allow-Methods": "GET, POST, PUT, DELETE, OPTIONS",
+    "Vary": "Origin",
+  };
+  if (origin && isAllowedOrigin(origin)) {
+    headers["Access-Control-Allow-Origin"] = origin;
+  }
+  return headers;
+}
+
+// Retrieve credentials strictly from Supabase Environment Secrets (sem tokens hardcoded)
+// Configure em: Supabase Dashboard > Edge Functions > Secrets:
+// - SUPERLOGICA_APP_TOKEN (obrigatório)
+// - SUPERLOGICA_ACCESS_TOKEN (obrigatório)
+// - GEMINI_API_KEY (chave do Google AI Studio para extração de Notas Fiscais/Boletos em PDF)
+// - GEMINI_MODEL (opcional; padrão: gemini-3.1-flash-lite)
+// - ALLOWED_USER_EMAILS (opcional; lista separada por vírgula de e-mails individuais autorizados, ex: seuemail@gmail.com)
+// - ALLOWED_DOMAINS (opcional; lista separada por vírgula de domínios autorizados, ex: ebac.com.br ou @ebac.com.br)
+// - ALLOWED_ORIGINS (opcional; lista separada por vírgula de origens permitidas, ex: https://usuario.github.io)
+const SUPERLOGICA_BASE_URL = (Deno.env.get("SUPERLOGICA_BASE_URL") || "https://api.superlogica.net/v2/condor").replace(/\/+$/, "");
+const APP_TOKEN = (Deno.env.get("SUPERLOGICA_APP_TOKEN") || "").trim();
+const ACCESS_TOKEN = (Deno.env.get("SUPERLOGICA_ACCESS_TOKEN") || "").trim();
+const GEMINI_API_KEY = (Deno.env.get("GEMINI_API_KEY") || "").trim();
+const GEMINI_DEFAULT_MODEL = (Deno.env.get("GEMINI_MODEL") || "gemini-3.1-flash-lite").trim();
+const SUPABASE_URL = (Deno.env.get("SUPABASE_URL") || "").trim().replace(/\/+$/, "");
+const SUPABASE_ANON_KEY = (Deno.env.get("SUPABASE_ANON_KEY") || "").trim();
+const ALLOWED_USER_EMAILS = (Deno.env.get("ALLOWED_USER_EMAILS") || "")
+  .split(",")
+  .map((e) => e.trim().toLowerCase())
+  .filter(Boolean);
+const ALLOWED_DOMAINS = (Deno.env.get("ALLOWED_DOMAINS") || "")
+  .split(",")
+  .map((d) => d.trim().toLowerCase().replace(/^@+/, ""))
+  .filter(Boolean);
+
+function isEmailAuthorized(email: string): boolean {
+  if (ALLOWED_USER_EMAILS.length === 0 && ALLOWED_DOMAINS.length === 0) {
+    return true;
+  }
+  const normalized = email.trim().toLowerCase();
+  if (!normalized) return false;
+  if (ALLOWED_USER_EMAILS.includes(normalized)) {
+    return true;
+  }
+  const parts = normalized.split("@");
+  if (parts.length === 2 && parts[0] && parts[1]) {
+    return ALLOWED_DOMAINS.includes(parts[1]);
+  }
+  return false;
+}
+
+const ALLOWED_GEMINI_MODELS = new Set([
+  "gemini-3.1-flash-lite",
+  "gemini-4-hydrogen",
+]);
+
+const ALLOWED_SUPERLOGICA_CONTROLLERS = new Set([
+  "condominios",
+  "condominio",
+  "planosdecontas",
+  "planodecontas",
+  "despesas",
+  "fornecedores",
+  "contabancos",
+  "impostos",
+  "caixa",
+  "cobranca",
+]);
+
+function isSafeSuperlogicaActionPath(rawAction: string): boolean {
+  const clean = String(rawAction || "").trim();
+  if (!clean || clean.length > 80) return false;
+  if (clean.includes("..") || clean.includes("://") || clean.includes("@") || clean.startsWith("/")) {
+    return false;
+  }
+  if (!/^[a-zA-Z0-9_-]+(?:\/[a-zA-Z0-9_-]+)?$/.test(clean)) {
+    return false;
+  }
+  const controller = clean.split("/")[0].toLowerCase();
+  return ALLOWED_SUPERLOGICA_CONTROLLERS.has(controller);
+}
+
+async function verifyAuthenticatedUser(
+  req: Request
+): Promise<{ ok: true; userId: string; email: string } | { ok: false; status: number; error: string }> {
+  const authHeader = req.headers.get("authorization") || "";
+  const match = authHeader.match(/^Bearer\s+(.+)$/i);
+  const token = match ? match[1].trim() : "";
+
+  if (!token) {
+    return { ok: false, status: 401, error: "Autenticação obrigatória: token de sessão ausente." };
+  }
+  if (!SUPABASE_URL || !SUPABASE_ANON_KEY) {
+    return { ok: false, status: 500, error: "Configuração de autenticação Supabase ausente no ambiente da Edge Function." };
+  }
+  // Rejeita explicitamente tentativas de usar a chave pública anon como se fosse sessão de usuário
+  if (token === SUPABASE_ANON_KEY || token.startsWith("sb_publishable_")) {
+    return { ok: false, status: 401, error: "Sessão de usuário obrigatória. Faça login para acessar o sistema." };
+  }
+
+  try {
+    const authRes = await fetch(`${SUPABASE_URL}/auth/v1/user`, {
+      method: "GET",
+      headers: {
+        Authorization: `Bearer ${token}`,
+        apikey: SUPABASE_ANON_KEY,
+      },
+    });
+    if (!authRes.ok) {
+      return { ok: false, status: 401, error: "Sessão inválida ou expirada. Faça login novamente." };
+    }
+    const userData = await authRes.json();
+    const userId = String(userData?.id || "").trim();
+    const email = String(userData?.email || "").trim().toLowerCase();
+    if (!userId) {
+      return { ok: false, status: 401, error: "Usuário não autenticado." };
+    }
+    if (!isEmailAuthorized(email)) {
+      return { ok: false, status: 403, error: "Usuário autenticado não possui permissão para acessar esta API." };
+    }
+    return { ok: true, userId, email };
+  } catch {
+    return { ok: false, status: 502, error: "Não foi possível validar a sessão no serviço de autenticação." };
+  }
+}
+
+const MAX_PDF_BYTES = 15 * 1024 * 1024; // 15 MB
+
+const PDF_EXTRACTION_SYSTEM_INSTRUCTION = `Você é um especialista contábil e fiscal em administradoras de condomínios no Brasil.
+Analise cuidadosamente TODAS as páginas do PDF enviado (pode ser uma Nota Fiscal de Serviços NFS-e, NF-e/DANFE, Fatura, Recibo, Boleto bancário isolado, ou um único PDF contendo Nota Fiscal + 1 ou mais Boletos).
+
+REGRAS CRÍTICAS DE EXTRAÇÃO:
+1. Classifique "tipoArquivo":
+   - "nf_com_boleto": quando o PDF contiver tanto a Nota Fiscal/Fatura/Recibo quanto 1 ou mais boletos bancários/fichas de compensação.
+   - "nota_fiscal": quando o PDF contiver apenas Nota Fiscal, DANFE, Fatura ou Recibo (sem ficha de compensação de boleto).
+   - "boleto": quando o PDF contiver apenas 1 ou mais boletos bancários / guias de cobrança sem o corpo fiscal da nota.
+   - "outro": se o documento não for nota fiscal nem boleto.
+2. Tomador vs. Emissor (NÃO CONFUNDA):
+   - "tomador": é o CONDOMÍNIO (Tomador do Serviço / Destinatário / Pagador / Sacado). Extraia o CNPJ com 14 dígitos e a razão social.
+   - "emissor": é o FORNECEDOR (Prestador de Serviços / Emitente / Beneficiário / Cedente). Extraia CPF ou CNPJ (11 ou 14 dígitos), razão social, nome fantasia e UF.
+3. Datas: sempre no formato ISO YYYY-MM-DD. Se não constar explicitamente no documento, retorne string vazia "". NUNCA invente data de vencimento se a nota fiscal não informar.
+4. Valores numéricos: sempre números decimais com ponto (ex: 1234.56). Use 0 quando ausente.
+   - "valorBruto": valor total bruto dos serviços/produtos ANTES de descontar retenções de impostos.
+   - "valorLiquido": valor líquido efetivamente a pagar ao fornecedor (se não vier explícito, calcule valorBruto menos os impostos efetivamente retidos).
+5. Impostos Retidos (4 tributos):
+   - "iss": ISS / ISSQN. Só marque retido=true se o ISS for RETIDO PELO TOMADOR (deduzido do valor líquido). Se o imposto for devido pelo prestador ("ISS Retido: Não"), marque retido=false e valor=0.
+   - "pcc": PIS + COFINS + CSLL (CSRF 4,65%). Se PIS, COFINS e CSLL aparecerem em campos separados na nota, SOME os valores deles em "pcc.valor" e as alíquotas em "pcc.aliquota", marcando retido=true se retidos/deduzidos.
+   - "inss": INSS / Retenção Previdenciária (ex: 11%).
+   - "ir": IR / IRRF / Imposto de Renda Retido na Fonte (ex: 1,5% ou 1%).
+   Leia também o campo "Discriminação dos Serviços" / "Outras Informações" / "Observações", pois muitas prefeituras destacam retenções apenas no texto livre.
+6. Boletos: extraia TODOS os boletos/duplicatas presentes no PDF em "boletos[]".
+   - "linhaDigitavel": extraia somente os dígitos (47 dígitos para boleto bancário ou 48 dígitos para guia/convênio). Confira cada bloco com máxima atenção.
+   - "numeroDocumentoRef": número do documento / nº da NF / duplicata impresso no boleto (ajuda a vincular boleto avulso à sua NF).
+   - "parcelaLabel": ex: "1/2", "2/3" se constar no boleto, ou "".`;
+
+const PDF_EXTRACTION_RESPONSE_SCHEMA = {
+  type: "OBJECT",
+  properties: {
+    tipoArquivo: {
+      type: "STRING",
+      enum: ["nota_fiscal", "boleto", "nf_com_boleto", "outro"],
+    },
+    confianca: { type: "NUMBER" },
+    resumoAlerta: { type: "STRING" },
+    tomador: {
+      type: "OBJECT",
+      properties: {
+        cnpj: { type: "STRING" },
+        razaoSocial: { type: "STRING" },
+      },
+      required: ["cnpj", "razaoSocial"],
+    },
+    emissor: {
+      type: "OBJECT",
+      properties: {
+        cpfCnpj: { type: "STRING" },
+        razaoSocial: { type: "STRING" },
+        nomeFantasia: { type: "STRING" },
+        uf: { type: "STRING" },
+      },
+      required: ["cpfCnpj", "razaoSocial", "nomeFantasia", "uf"],
+    },
+    documento: {
+      type: "OBJECT",
+      properties: {
+        tipoDocumento: { type: "STRING" },
+        numero: { type: "STRING" },
+        serie: { type: "STRING" },
+        dataEmissao: { type: "STRING" },
+        dataVencimentoNota: { type: "STRING" },
+        descricaoServicos: { type: "STRING" },
+        valorBruto: { type: "NUMBER" },
+        valorLiquido: { type: "NUMBER" },
+      },
+      required: [
+        "tipoDocumento",
+        "numero",
+        "serie",
+        "dataEmissao",
+        "dataVencimentoNota",
+        "descricaoServicos",
+        "valorBruto",
+        "valorLiquido",
+      ],
+    },
+    impostos: {
+      type: "OBJECT",
+      properties: {
+        iss: {
+          type: "OBJECT",
+          properties: {
+            valor: { type: "NUMBER" },
+            aliquota: { type: "NUMBER" },
+            retido: { type: "BOOLEAN" },
+          },
+          required: ["valor", "aliquota", "retido"],
+        },
+        pcc: {
+          type: "OBJECT",
+          properties: {
+            valor: { type: "NUMBER" },
+            aliquota: { type: "NUMBER" },
+            retido: { type: "BOOLEAN" },
+          },
+          required: ["valor", "aliquota", "retido"],
+        },
+        inss: {
+          type: "OBJECT",
+          properties: {
+            valor: { type: "NUMBER" },
+            aliquota: { type: "NUMBER" },
+            retido: { type: "BOOLEAN" },
+          },
+          required: ["valor", "aliquota", "retido"],
+        },
+        ir: {
+          type: "OBJECT",
+          properties: {
+            valor: { type: "NUMBER" },
+            aliquota: { type: "NUMBER" },
+            retido: { type: "BOOLEAN" },
+          },
+          required: ["valor", "aliquota", "retido"],
+        },
+      },
+      required: ["iss", "pcc", "inss", "ir"],
+    },
+    boletos: {
+      type: "ARRAY",
+      items: {
+        type: "OBJECT",
+        properties: {
+          vencimento: { type: "STRING" },
+          valor: { type: "NUMBER" },
+          linhaDigitavel: { type: "STRING" },
+          nossoNumero: { type: "STRING" },
+          numeroDocumentoRef: { type: "STRING" },
+          parcelaLabel: { type: "STRING" },
+        },
+        required: [
+          "vencimento",
+          "valor",
+          "linhaDigitavel",
+          "nossoNumero",
+          "numeroDocumentoRef",
+          "parcelaLabel",
+        ],
+      },
+    },
+  },
+  required: [
+    "tipoArquivo",
+    "confianca",
+    "resumoAlerta",
+    "tomador",
+    "emissor",
+    "documento",
+    "impostos",
+    "boletos",
+  ],
+};
+
+function validateBase64PdfPayload(base64Input: string): { ok: true; cleanBase64: string } | { ok: false; error: string } {
+  if (typeof base64Input !== "string" || !base64Input.trim()) {
+    return { ok: false, error: "Arquivo PDF em base64 não informado." };
+  }
+  const cleanBase64 = base64Input.replace(/^data:application\/pdf;base64,/i, "").replace(/\s+/g, "");
+  if (!cleanBase64 || !/^[A-Za-z0-9+/=]+$/.test(cleanBase64)) {
+    return { ok: false, error: "Conteúdo base64 do PDF inválido." };
+  }
+  const estimatedBytes = Math.floor((cleanBase64.length * 3) / 4);
+  if (estimatedBytes > MAX_PDF_BYTES) {
+    return { ok: false, error: "Arquivo PDF excede o limite máximo de 15 MB." };
+  }
+  // Valida assinatura mágica "%PDF-" nos primeiros bytes decodificados
+  try {
+    const headerSample = atob(cleanBase64.slice(0, 16));
+    if (!headerSample.startsWith("%PDF-")) {
+      return { ok: false, error: "Arquivo inválido: assinatura binária %PDF- não encontrada." };
+    }
+  } catch {
+    return { ok: false, error: "Não foi possível decodificar o cabeçalho do arquivo PDF." };
+  }
+  return { ok: true, cleanBase64 };
+}
+
+serve(async (req: Request) => {
+  const corsHeaders = buildCorsHeaders(req);
+
+  // Handle CORS preflight
+  if (req.method === "OPTIONS") {
+    return new Response("ok", { headers: corsHeaders });
+  }
+
+  // Exige usuário autenticado no Supabase Auth em TODAS as rotas
+  const authCheck = await verifyAuthenticatedUser(req);
+  if ("error" in authCheck) {
+    return new Response(
+      JSON.stringify({ error: authCheck.error, code: authCheck.status === 403 ? "FORBIDDEN" : "UNAUTHORIZED" }),
+      {
+        status: authCheck.status,
+        headers: {
+          ...corsHeaders,
+          "Content-Type": "application/json",
+        },
+      }
+    );
+  }
+
+  try {
+    const url = new URL(req.url);
+    const method = req.method;
+
+    // Optional query parameter overrides or defaults
+    const acao = url.searchParams.get("acao") || "condominios";
+    const idParam = url.searchParams.get("id") || url.searchParams.get("idCondominio") || "-1";
+    const idPlano = url.searchParams.get("idPlano") || url.searchParams.get("id") || "0";
+    const pesquisa = url.searchParams.get("pesquisa") || "";
+    const pagina = url.searchParams.get("pagina") || "1";
+    const itensPorPagina = url.searchParams.get("itensPorPagina") || "50";
+
+    // Request headers for Superlógica API (somente via Secrets do servidor)
+    const superlogicaHeaders = {
+      "Content-Type": "application/json",
+      "app_token": APP_TOKEN,
+      "access_token": ACCESS_TOKEN,
+    };
+
+    let targetUrl = "";
+    let fetchOptions: RequestInit = {
+      method,
+      headers: superlogicaHeaders,
+    };
+
+    if (method === "GET") {
+      switch (acao) {
+        // 1. Listar ou Consultar Condomínios
+        case "condominios":
+        case "condominios/get":
+        case "condominios/index":
+        case "condominio": {
+          const comDadosDasContas = url.searchParams.get("comDadosDasContasEReceitas") || url.searchParams.get("comDadosDasContas");
+          const params = new URLSearchParams({
+            id: idParam || "-1",
+            somenteCondominiosAtivos: url.searchParams.get("somenteCondominiosAtivos") || "1",
+            ignorarCondominioModelo: url.searchParams.get("ignorarCondominioModelo") || "1",
+            apenasColunasPrincipais: url.searchParams.get("apenasColunasPrincipais") || (comDadosDasContas ? "0" : "1"),
+            apenasDadosDoPlanoDeContas: url.searchParams.get("apenasDadosDoPlanoDeContas") || "0",
+            comDataFechamento: url.searchParams.get("comDataFechamento") || "1",
+            itensPorPagina: itensPorPagina,
+            pagina: pagina,
+          });
+
+          if (comDadosDasContas) {
+            params.set("comDadosDasContasEReceitas", "1");
+          }
+          if (url.searchParams.get("comContas")) {
+            params.set("comContas", "1");
+          }
+
+          if (pesquisa) {
+            params.set("pesquisa", pesquisa);
+          }
+
+          const endpoint = acao.includes("/") ? acao : "condominios/get";
+          targetUrl = `${SUPERLOGICA_BASE_URL}/${endpoint}?${params.toString()}`;
+          break;
+        }
+
+        // 2. Listar Planos de Contas
+        case "planos":
+        case "planosdecontas":
+        case "planosdecontas/get": {
+          const params = new URLSearchParams({
+            idCondominio: idParam,
+          });
+          targetUrl = `${SUPERLOGICA_BASE_URL}/planosdecontas/get?${params.toString()}`;
+          break;
+        }
+
+        // 3. Listar Contas Analíticas / Plano de Contas
+        case "contas":
+        case "planodecontas":
+        case "contasanaliticas": {
+          const params = new URLSearchParams({
+            id: idPlano,
+            idPlano: idPlano,
+            idCondominio: idParam,
+            comContasInativas: url.searchParams.get("comContasInativas") || "0",
+          });
+          targetUrl = `${SUPERLOGICA_BASE_URL}/planodecontas/get?${params.toString()}`;
+          break;
+        }
+
+        // 4. Listar Despesas (Com suporte completo a comStatus=todas/pendentes/liquidadas, parcelas, liquidadas e filtros de data)
+        case "despesas":
+        case "despesas/index":
+        case "despesas/get": {
+          const comStatusParam = url.searchParams.get("comStatus") || (url.searchParams.get("somentePendentes") === "1" ? "pendentes" : "todas");
+          const params = new URLSearchParams({
+            comStatus: comStatusParam,
+            comParcelas: url.searchParams.get("comParcelas") || "1",
+            itensPorPagina: itensPorPagina,
+            pagina: pagina,
+          });
+
+          // Definir idCondominio apenas se for um identificador válido
+          const condoId = url.searchParams.get("idCondominio") || url.searchParams.get("IDCONDOMINIO") || (idParam !== "-1" ? idParam : "");
+          if (condoId && condoId !== "-1" && condoId !== "0") {
+            params.set("idCondominio", condoId);
+          }
+
+          // Se for buscar despesa específica por ID da despesa
+          const idDespesa = url.searchParams.get("idDespesa") || url.searchParams.get("IDDESPESA");
+          if (idDespesa) {
+            params.set("id", idDespesa);
+          }
+
+          if (comStatusParam === "pendentes") {
+            params.set("somentePendentes", "1");
+          }
+          if (url.searchParams.get("filtrarpor")) {
+            params.set("filtrarpor", url.searchParams.get("filtrarpor")!);
+          }
+          if (url.searchParams.get("dtInicio")) {
+            params.set("dtInicio", url.searchParams.get("dtInicio")!);
+          }
+          if (url.searchParams.get("dtFim")) {
+            params.set("dtFim", url.searchParams.get("dtFim")!);
+          }
+          if (url.searchParams.get("pesquisa")) {
+            params.set("pesquisa", url.searchParams.get("pesquisa")!);
+          }
+          // Encaminhar parâmetros de categoria CONTAS[X]
+          for (const [k, v] of url.searchParams.entries()) {
+            if (k.startsWith("CONTAS")) {
+              params.set(k, v);
+            }
+          }
+          targetUrl = `${SUPERLOGICA_BASE_URL}/despesas/index?${params.toString()}`;
+          break;
+        }
+
+        // 4.1 Despesas recorrentes não lançadas
+        case "despesasrecorrente":
+        case "despesas/despesasrecorrente": {
+          const params = new URLSearchParams({
+            itensPorPagina: itensPorPagina,
+            pagina: pagina,
+          });
+          const condoId = url.searchParams.get("idCondominio") || url.searchParams.get("IDCONDOMINIO") || (idParam !== "-1" ? idParam : "");
+          if (condoId && condoId !== "-1" && condoId !== "0") {
+            params.set("idCondominio", condoId);
+          }
+          if (url.searchParams.get("dtInicio")) {
+            params.set("dtInicio", url.searchParams.get("dtInicio")!);
+          }
+          if (url.searchParams.get("dtFim")) {
+            params.set("dtFim", url.searchParams.get("dtFim")!);
+          }
+          targetUrl = `${SUPERLOGICA_BASE_URL}/despesas/despesasrecorrente?${params.toString()}`;
+          break;
+        }
+
+        // 5. Listar Fornecedores / Favorecidos
+        case "fornecedores":
+        case "fornecedores/get":
+        case "fornecedores/index":
+        case "favorecidos": {
+          const params = new URLSearchParams({
+            contatosDoTipo: "fornecedores",
+            itensPorPagina: String(Math.min(Number(itensPorPagina) || 50, 100)),
+            pagina: pagina,
+          });
+          const condoId = url.searchParams.get("ID_CONDOMINIO_COND") || url.searchParams.get("idCondominio") || url.searchParams.get("IDCONDOMINIO") || (idParam !== "-1" ? idParam : "");
+          // Quando houver termo de busca ou busca global, não restringe por condomínio para buscar em toda a base
+          const buscarGlobal = url.searchParams.get("buscarGlobal") === "1" || url.searchParams.get("global") === "1";
+          if (condoId && condoId !== "-1" && condoId !== "0" && !pesquisa && !buscarGlobal) {
+            params.set("ID_CONDOMINIO_COND", condoId);
+          }
+          if (pesquisa) {
+            params.set("pesquisa", pesquisa);
+          }
+          const idContato = url.searchParams.get("ID_CONTATO_CON") || url.searchParams.get("idContato") || url.searchParams.get("id");
+          if (idContato && idContato !== "-1" && idContato !== "0") {
+            params.set("ID_CONTATO_CON", idContato);
+          }
+          if (url.searchParams.get("apenasColunasPrincipais")) {
+            params.set("apenasColunasPrincipais", url.searchParams.get("apenasColunasPrincipais")!);
+          }
+          targetUrl = `${SUPERLOGICA_BASE_URL}/fornecedores/index?${params.toString()}`;
+          break;
+        }
+
+        // 6. Listar Contas Bancárias (Endpoint oficial: contabancos/index)
+        case "contabancos":
+        case "contabancos/index":
+        case "contasbancarias":
+        case "contasbancarias/index":
+        case "contasbancarias/get":
+        case "contasbanco": {
+          const condoId = url.searchParams.get("idCondominio") || url.searchParams.get("ID_CONDOMINIO_COND") || url.searchParams.get("IDCONDOMINIO") || (idParam !== "-1" ? idParam : "");
+          const params = new URLSearchParams();
+          if (condoId && condoId !== "-1" && condoId !== "0") {
+            params.set("idCondominio", condoId);
+          }
+          params.set("exibirDadosAgencia", url.searchParams.get("exibirDadosAgencia") || "1");
+          params.set("exibirContasFechadas", url.searchParams.get("exibirContasFechadas") || "1");
+          params.set("exibirDadosBanco", url.searchParams.get("exibirDadosBanco") || "1");
+          params.set("exibirContasAtivas", url.searchParams.get("exibirContasAtivas") || "1");
+
+          targetUrl = `${SUPERLOGICA_BASE_URL}/contabancos/index?${params.toString()}`;
+          break;
+        }
+
+        // 7. Listar Impostos (Endpoint oficial: impostos)
+        case "impostos":
+        case "impostos/index":
+        case "impostos/get": {
+          const params = new URLSearchParams();
+          if (pesquisa) params.set("pesquisa", pesquisa);
+          const qs = params.toString();
+          targetUrl = `${SUPERLOGICA_BASE_URL}/impostos${qs ? `?${qs}` : ""}`;
+          break;
+        }
+
+        // 8. Listar Movimentações Bancárias / Caixa (Endpoint oficial: caixa)
+        case "caixa":
+        case "caixa/index":
+        case "extrato":
+        case "extrato/index": {
+          const params = new URLSearchParams(url.searchParams);
+          params.delete("acao");
+          const condoId = url.searchParams.get("idCondominio") || url.searchParams.get("ID_CONDOMINIO_COND") || (idParam !== "-1" ? idParam : "");
+          if (condoId && condoId !== "-1") {
+            params.set("idCondominio", condoId);
+          }
+          if (!params.has("tipoFiltroData")) {
+            params.set("tipoFiltroData", "periodo");
+          }
+          if (!params.has("semSaldoInicial")) {
+            params.set("semSaldoInicial", "0");
+          }
+          targetUrl = `${SUPERLOGICA_BASE_URL}/caixa?${params.toString()}`;
+          break;
+        }
+
+        // 9. Listar Cobranças / Receitas (Endpoint oficial: cobranca/index ou receitas/index)
+        case "cobranca":
+        case "cobranca/index":
+        case "cobrancas":
+        case "cobrancas/index": {
+          const params = new URLSearchParams(url.searchParams);
+          params.delete("acao");
+          const condoId = url.searchParams.get("idCondominio") || url.searchParams.get("ID_CONDOMINIO_COND") || (idParam !== "-1" ? idParam : "");
+          if (condoId && condoId !== "-1") {
+            params.set("idCondominio", condoId);
+          }
+          targetUrl = `${SUPERLOGICA_BASE_URL}/cobranca/index?${params.toString()}`;
+          break;
+        }
+
+        // Fallback validado por allowlist estrita para GET
+        default: {
+          if (!isSafeSuperlogicaActionPath(acao)) {
+            return new Response(
+              JSON.stringify({ error: "Ação não permitida pelo proxy Superlógica.", code: "INVALID_ACTION" }),
+              {
+                status: 400,
+                headers: { ...corsHeaders, "Content-Type": "application/json" },
+              }
+            );
+          }
+          const params = new URLSearchParams(url.searchParams);
+          params.delete("acao");
+          targetUrl = `${SUPERLOGICA_BASE_URL}/${acao}?${params.toString()}`;
+          break;
+        }
+      }
+    } else if (method === "POST" || method === "PUT" || method === "DELETE") {
+      let bodyData: any = {};
+      try {
+        bodyData = await req.json();
+      } catch {
+        bodyData = {};
+      }
+
+      const bodyAcao = bodyData.acao || acao;
+
+      // Extração estruturada de Nota Fiscal / Boleto em PDF via Google Gemini API (Secret no Supabase)
+      if (bodyAcao === "extrair_nf_pdf") {
+        if (!GEMINI_API_KEY) {
+          return new Response(
+            JSON.stringify({
+              error: "GEMINI_API_KEY não configurada nos Secrets da Edge Function no Supabase.",
+              code: "GEMINI_KEY_NOT_CONFIGURED_IN_SUPABASE",
+            }),
+            {
+              status: 503,
+              headers: { ...corsHeaders, "Content-Type": "application/json" },
+            }
+          );
+        }
+
+        const mimeType = String(bodyData.mimeType || "application/pdf").trim().toLowerCase();
+        if (mimeType !== "application/pdf") {
+          return new Response(
+            JSON.stringify({ error: "Apenas arquivos application/pdf são aceitos." }),
+            {
+              status: 400,
+              headers: { ...corsHeaders, "Content-Type": "application/json" },
+            }
+          );
+        }
+
+        const validation = validateBase64PdfPayload(String(bodyData.pdfBase64 || ""));
+        if ("error" in validation) {
+          return new Response(
+            JSON.stringify({ error: validation.error }),
+            {
+              status: 400,
+              headers: { ...corsHeaders, "Content-Type": "application/json" },
+            }
+          );
+        }
+
+        const mode = bodyData.mode === "high_precision" ? "high_precision" : "standard";
+        const resolvedModel =
+          mode === "high_precision"
+            ? "gemini-4-hydrogen"
+            : ALLOWED_GEMINI_MODELS.has(GEMINI_DEFAULT_MODEL)
+              ? GEMINI_DEFAULT_MODEL
+              : "gemini-3.1-flash-lite";
+        const thinkingLevel = resolvedModel === "gemini-4-hydrogen" ? "MEDIUM" : "HIGH";
+        const fileNameHint = String(bodyData.fileName || "documento.pdf").slice(0, 180);
+
+        const geminiEndpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(resolvedModel)}:generateContent`;
+        const geminiRes = await fetch(geminiEndpoint, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "x-goog-api-key": GEMINI_API_KEY,
+            "User-Agent": "aistudio-build",
+          },
+          body: JSON.stringify({
+            systemInstruction: {
+              parts: [{ text: PDF_EXTRACTION_SYSTEM_INSTRUCTION }],
+            },
+            contents: [
+              {
+                role: "user",
+                parts: [
+                  {
+                    inlineData: {
+                      mimeType: "application/pdf",
+                      data: validation.cleanBase64,
+                    },
+                  },
+                  {
+                    text: `Extraia todos os dados fiscais, retenções de impostos (ISS, PCC/PIS-COFINS-CSLL, INSS e IR) e boletos deste arquivo PDF ("${fileNameHint}") seguindo rigorosamente o schema JSON.`,
+                  },
+                ],
+              },
+            ],
+            generationConfig: {
+              responseMimeType: "application/json",
+              responseSchema: PDF_EXTRACTION_RESPONSE_SCHEMA,
+              thinkingConfig: {
+                thinkingLevel,
+              },
+            },
+          }),
+        });
+
+        const geminiText = await geminiRes.text();
+        let geminiJson: any = null;
+        try {
+          geminiJson = JSON.parse(geminiText);
+        } catch {
+          geminiJson = null;
+        }
+
+        if (!geminiRes.ok) {
+          const upstreamMsg =
+            geminiJson?.error?.message ||
+            geminiText.slice(0, 300) ||
+            `Erro HTTP ${geminiRes.status} na Gemini API`;
+          const code =
+            geminiRes.status === 429
+              ? "RATE_LIMIT"
+              : geminiRes.status === 401 || geminiRes.status === 403
+                ? "API_KEY_INVALID"
+                : "GEMINI_UPSTREAM_ERROR";
+          return new Response(
+            JSON.stringify({
+              error: upstreamMsg,
+              code,
+              model: resolvedModel,
+            }),
+            {
+              status: geminiRes.status,
+              headers: { ...corsHeaders, "Content-Type": "application/json" },
+            }
+          );
+        }
+
+        const rawOutputText =
+          geminiJson?.candidates?.[0]?.content?.parts
+            ?.map((p: any) => (typeof p?.text === "string" ? p.text : ""))
+            .join("")
+            .trim() || "";
+
+        if (!rawOutputText) {
+          return new Response(
+            JSON.stringify({
+              error: "A API Gemini não retornou conteúdo estruturado para este PDF.",
+              code: "EMPTY_GEMINI_RESPONSE",
+              model: resolvedModel,
+            }),
+            {
+              status: 502,
+              headers: { ...corsHeaders, "Content-Type": "application/json" },
+            }
+          );
+        }
+
+        let extractedData: any;
+        try {
+          extractedData = JSON.parse(rawOutputText);
+        } catch {
+          return new Response(
+            JSON.stringify({
+              error: "Resposta JSON inválida retornada pela API Gemini.",
+              code: "INVALID_GEMINI_JSON",
+              model: resolvedModel,
+            }),
+            {
+              status: 502,
+              headers: { ...corsHeaders, "Content-Type": "application/json" },
+            }
+          );
+        }
+
+        return new Response(
+          JSON.stringify({
+            success: true,
+            source: "supabase_edge",
+            model: resolvedModel,
+            data: extractedData,
+          }),
+          {
+            status: 200,
+            headers: { ...corsHeaders, "Content-Type": "application/json" },
+          }
+        );
+      }
+
+      switch (bodyAcao) {
+        // Criar Favorecido / Fornecedor
+        case "cadastrar_favorecido":
+        case "criar_favorecido":
+        case "cadastrar_fornecedor":
+        case "criar_fornecedor":
+        case "fornecedores/post": {
+          delete bodyData.acao;
+          const postParams = new URLSearchParams();
+          if (bodyData.ID_TIPOCONTATO_TCON === undefined) {
+            bodyData.ID_TIPOCONTATO_TCON = "0";
+          }
+          for (const [key, val] of Object.entries(bodyData)) {
+            if (val !== undefined && val !== null) {
+              postParams.set(key, String(val));
+            }
+          }
+          targetUrl = `${SUPERLOGICA_BASE_URL}/fornecedores/?${postParams.toString()}`;
+          fetchOptions = {
+            method: "POST",
+            headers: superlogicaHeaders,
+            body: postParams.toString(),
+          };
+          break;
+        }
+
+        // Editar Favorecido / Fornecedor
+        case "editar_favorecido":
+        case "editar_fornecedor":
+        case "fornecedores/put": {
+          delete bodyData.acao;
+          const putParams = new URLSearchParams();
+          for (const [key, val] of Object.entries(bodyData)) {
+            if (val !== undefined && val !== null) {
+              putParams.set(key, String(val));
+            }
+          }
+          targetUrl = `${SUPERLOGICA_BASE_URL}/fornecedores/`;
+          fetchOptions = {
+            method: "PUT",
+            headers: {
+              ...superlogicaHeaders,
+              "Content-Type": "application/x-www-form-urlencoded",
+            },
+            body: putParams.toString(),
+          };
+          break;
+        }
+
+        // Criar Despesa
+        case "cadastrar_despesa":
+        case "criar_despesa":
+        case "despesas":
+        case "despesas/":
+        case "despesas/post": {
+          delete bodyData.acao;
+          const payloadToSend = bodyData.despesa ? { ...bodyData.despesa, ...bodyData } : bodyData;
+          delete payloadToSend.despesa;
+
+          // Official endpoint: POST https://api.superlogica.net/v2/condor/despesas
+          targetUrl = `${SUPERLOGICA_BASE_URL}/despesas`;
+
+          const postParams = new URLSearchParams();
+          for (const [key, val] of Object.entries(payloadToSend)) {
+            if (val !== undefined && val !== null) {
+              if (typeof val === "object" && !Array.isArray(val)) {
+                for (const [subK, subV] of Object.entries(val as Record<string, any>)) {
+                  if (subV !== undefined && subV !== null) {
+                    postParams.append(`${key}[${subK}]`, String(subV));
+                  }
+                }
+              } else if (Array.isArray(val)) {
+                val.forEach((item, idx) => {
+                  if (typeof item === "object" && item !== null) {
+                    for (const [subK, subV] of Object.entries(item as Record<string, any>)) {
+                      if (subV !== undefined && subV !== null) {
+                        postParams.append(`${key}[${idx}][${subK}]`, String(subV));
+                      }
+                    }
+                  } else if (item !== undefined && item !== null) {
+                    postParams.append(`${key}[${idx}]`, String(item));
+                  }
+                });
+              } else {
+                postParams.append(key, String(val));
+              }
+            }
+          }
+
+          fetchOptions = {
+            method: "POST",
+            headers: {
+              ...superlogicaHeaders,
+              "Content-Type": "application/x-www-form-urlencoded",
+            },
+            body: postParams.toString(),
+          };
+          break;
+        }
+
+        // Editar Despesa (PUT /despesas/index atualiza in-place; /despesas/put duplica na Superlógica)
+        case "editar_despesa":
+        case "despesas/put": {
+          delete bodyData.acao;
+          targetUrl = `${SUPERLOGICA_BASE_URL}/despesas/index`;
+          fetchOptions = {
+            method: "PUT",
+            headers: superlogicaHeaders,
+            body: JSON.stringify(bodyData),
+          };
+          break;
+        }
+
+        // Excluir Despesa
+        case "excluir_despesa":
+        case "despesas/delete": {
+          delete bodyData.acao;
+          const delParams = new URLSearchParams();
+          for (const [key, val] of Object.entries(bodyData)) {
+            if (val !== undefined && val !== null) {
+              delParams.set(key, String(val));
+            }
+          }
+          targetUrl = `${SUPERLOGICA_BASE_URL}/despesas/delete`;
+          fetchOptions = {
+            method: "PUT", // Superlógica documenta PUT para exclusão
+            headers: {
+              ...superlogicaHeaders,
+              "Content-Type": "application/x-www-form-urlencoded",
+            },
+            body: delParams.toString(),
+          };
+          break;
+        }
+
+        // Estornar Despesa
+        case "estornar_despesa":
+        case "despesas/estornar": {
+          delete bodyData.acao;
+          const estParams = new URLSearchParams();
+          for (const [key, val] of Object.entries(bodyData)) {
+            if (val !== undefined && val !== null) {
+              estParams.set(key, String(val));
+            }
+          }
+          targetUrl = `${SUPERLOGICA_BASE_URL}/despesas/estornar`;
+          fetchOptions = {
+            method: "PUT", // Documentação costuma usar PUT
+            headers: {
+              ...superlogicaHeaders,
+              "Content-Type": "application/x-www-form-urlencoded",
+            },
+            body: estParams.toString(),
+          };
+          break;
+        }
+
+        // Liquidar Despesa (com trava estrita de Condomínio + ID da Despesa/Parcela + bloqueio de liquidação global)
+        case "liquidar_despesa":
+        case "liquidar":
+        case "despesas/liquidar":
+        case "despesas/baixar": {
+          delete bodyData.acao;
+
+          const idCondoStr = String(bodyData.ID_CONDOMINIO_COND ?? "").trim();
+          const idDespStr = String(bodyData.ID_DESPESA_DES ?? "").trim();
+          const idParcStr = String(bodyData.ID_PARCELA_PDES ?? "").trim();
+          const dtLiqStr = String(bodyData.DT_LIQUIDACAO_PDES ?? "").trim();
+
+          const validCondo = /^\d+$/.test(idCondoStr) && Number(idCondoStr) > 0;
+          const validDesp = /^\d+$/.test(idDespStr) && Number(idDespStr) > 0;
+          const validParc = /^\d+$/.test(idParcStr) && Number(idParcStr) > 0;
+
+          if (!validCondo || (!validDesp && !validParc) || !dtLiqStr) {
+            return new Response(
+              JSON.stringify({
+                error:
+                  "Liquidação bloqueada por segurança: ID_CONDOMINIO_COND válido, ID_PARCELA_PDES ou ID_DESPESA_DES válido e DT_LIQUIDACAO_PDES são obrigatórios.",
+                details: { idCondoStr, idDespStr, idParcStr, dtLiqStr },
+              }),
+              {
+                status: 400,
+                headers: {
+                  ...corsHeaders,
+                  "Content-Type": "application/json",
+                },
+              }
+            );
+          }
+
+          // Allowlist estrita para liquidação pontual (CHECK_LIQUIDAR_TODOS_CH sempre forçado para "0")
+          const liqParams = new URLSearchParams();
+          liqParams.set("ID_CONDOMINIO_COND", idCondoStr);
+          if (validDesp) liqParams.set("ID_DESPESA_DES", idDespStr);
+          if (validParc) liqParams.set("ID_PARCELA_PDES", idParcStr);
+          liqParams.set("CHECK_LIQUIDAR_TODOS_CH", "0");
+          liqParams.set("DT_LIQUIDACAO_PDES", dtLiqStr);
+
+          const allowedOptionalFields = [
+            "VL_PAGO",
+            "VL_DESCONTO_PDES",
+            "VL_MULTA_PDES",
+            "VL_JUROS_PDES",
+            "ID_FORMA_PAG",
+            "ID_CONTABANCO_CB",
+            "NM_NUMERO_CH",
+            "FL_EMITIR_RECIBO",
+          ];
+          for (const field of allowedOptionalFields) {
+            const val = bodyData[field];
+            if (val !== undefined && val !== null && String(val).trim() !== "") {
+              liqParams.set(field, String(val).trim());
+            }
+          }
+
+          targetUrl = `${SUPERLOGICA_BASE_URL}/despesas/liquidar`;
+          fetchOptions = {
+            method: "PUT",
+            headers: {
+              ...superlogicaHeaders,
+              "Content-Type": "application/x-www-form-urlencoded",
+            },
+            body: liqParams.toString(),
+          };
+          break;
+        }
+
+        // Alterar Tipo de Recorrência da Despesa (com trava estrita de ID + Condomínio)
+        case "despesas/postrecorrente":
+        case "despesas/putrecorrente": {
+          delete bodyData.acao;
+
+          const idCondoStr = String(bodyData.ID_CONDOMINIO_COND ?? "").trim();
+          const idDespStr = String(bodyData.ID_DESPESA_DES ?? "").trim();
+          const flRecStr = String(bodyData.FL_RECORRENTE_DES ?? "").trim();
+
+          const validCondo = /^\d+$/.test(idCondoStr) && Number(idCondoStr) > 0;
+          const validDesp = /^\d+$/.test(idDespStr) && Number(idDespStr) > 0;
+          const validFlRec = ["-1", "0", "1", "2", "3"].includes(flRecStr);
+
+          if (!validCondo || !validDesp || !validFlRec) {
+            return new Response(
+              JSON.stringify({
+                error: "Disparo bloqueado por segurança: ID_CONDOMINIO_COND, ID_DESPESA_DES e FL_RECORRENTE_DES válidos são obrigatórios.",
+                details: { idCondoStr, idDespStr, flRecStr },
+              }),
+              {
+                status: 400,
+                headers: {
+                  ...corsHeaders,
+                  "Content-Type": "application/json",
+                },
+              }
+            );
+          }
+
+          // Payload cirúrgico estritamente isolado (nunca inclui campos de liquidação ou exclusão)
+          const safeRecPayload: Record<string, string> = {
+            ID_CONDOMINIO_COND: idCondoStr,
+            ID_DESPESA_DES: idDespStr,
+            FL_RECORRENTE_DES: flRecStr,
+            FL_RECORRENTEMANUAL_DES: "1",
+          };
+          const idParcStr = String(bodyData.ID_PARCELA_PDES ?? "").trim();
+          if (/^\d+$/.test(idParcStr) && Number(idParcStr) > 0) {
+            safeRecPayload.ID_PARCELA_PDES = idParcStr;
+          }
+
+          targetUrl = `${SUPERLOGICA_BASE_URL}/${bodyAcao}`;
+          fetchOptions = {
+            method: "PUT",
+            headers: superlogicaHeaders,
+            body: JSON.stringify(safeRecPayload),
+          };
+          break;
+        }
+
+        // Fallback validado por allowlist estrita
+        default: {
+          if (!isSafeSuperlogicaActionPath(String(bodyAcao || ""))) {
+            return new Response(
+              JSON.stringify({ error: "Ação não permitida pelo proxy Superlógica.", code: "INVALID_ACTION" }),
+              {
+                status: 400,
+                headers: { ...corsHeaders, "Content-Type": "application/json" },
+              }
+            );
+          }
+          delete bodyData.acao;
+          targetUrl = `${SUPERLOGICA_BASE_URL}/${bodyAcao}`;
+          fetchOptions = {
+            method: method,
+            headers: superlogicaHeaders,
+            body: JSON.stringify(bodyData),
+          };
+          break;
+        }
+      }
+    }
+
+    if (!APP_TOKEN || !ACCESS_TOKEN) {
+      return new Response(
+        JSON.stringify({
+          error: "SUPERLOGICA_APP_TOKEN e SUPERLOGICA_ACCESS_TOKEN não configurados nos Secrets da Edge Function no Supabase.",
+          code: "SUPERLOGICA_TOKENS_MISSING",
+        }),
+        {
+          status: 503,
+          headers: { ...corsHeaders, "Content-Type": "application/json" },
+        }
+      );
+    }
+
+    console.log(`[superlogica-proxy] Request -> ${fetchOptions.method} ${targetUrl}`);
+
+    let response = await fetch(targetUrl, fetchOptions);
+    let responseText = await response.text();
+
+    let responseData: any;
+    try {
+      responseData = JSON.parse(responseText);
+    } catch {
+      responseData = responseText;
+    }
+
+    // Se a criação de despesa retornou 404 em /despesas, tentar variações de endpoints suportados pela Superlógica
+    const isDespesaPost = method === "POST" && (targetUrl.includes("/despesas"));
+    if (isDespesaPost && (response.status >= 400 || (typeof responseData === "object" && responseData?.status?.toString().startsWith("4")) || (typeof responseData === "string" && responseData.includes("Não encontrado")))) {
+      const altUrls = [
+        `${SUPERLOGICA_BASE_URL}/despesas/`,
+        `${SUPERLOGICA_BASE_URL}/despesas`,
+        `${SUPERLOGICA_BASE_URL}/despesas/post`,
+        `${SUPERLOGICA_BASE_URL}/despesas/index`,
+      ];
+      for (const baseUrlCandidate of altUrls) {
+        if (targetUrl.startsWith(baseUrlCandidate) && !targetUrl.includes("?")) continue;
+        try {
+          // Test with body payload
+          const candidateRes = await fetch(baseUrlCandidate, fetchOptions);
+          const candidateText = await candidateRes.text();
+          let candidateData: any;
+          try {
+            candidateData = JSON.parse(candidateText);
+          } catch {
+            candidateData = candidateText;
+          }
+          if (candidateRes.ok && !(typeof candidateData === "string" && candidateData.includes("Não encontrado"))) {
+            response = candidateRes;
+            responseData = candidateData;
+            break;
+          }
+        } catch (e: any) {
+          console.warn(`[superlogica-proxy] Despesas fallback error for ${baseUrlCandidate}:`, e.message);
+        }
+      }
+    }
+
+    // Se a busca por fornecedores retornou vazio ou 404, tentar endpoints alternativos específicos de fornecedores
+    const isFornecedoresQuery = method === "GET" && ["fornecedores", "fornecedores/get", "fornecedores/index", "favorecidos"].includes(acao);
+    const isEmptyList = Array.isArray(responseData) && responseData.length === 0;
+    
+    if (isFornecedoresQuery && (isEmptyList || response.status >= 400)) {
+      const fallbackUrls = [
+        `${SUPERLOGICA_BASE_URL}/fornecedores/index?contatosDoTipo=fornecedores&itensPorPagina=50&pagina=${pagina}${pesquisa ? `&pesquisa=${encodeURIComponent(pesquisa)}` : ""}`,
+        `${SUPERLOGICA_BASE_URL}/fornecedores/get?contatosDoTipo=fornecedores&itensPorPagina=50&pagina=${pagina}${pesquisa ? `&pesquisa=${encodeURIComponent(pesquisa)}` : ""}`,
+        `${SUPERLOGICA_BASE_URL}/fornecedores?contatosDoTipo=fornecedores&itensPorPagina=50&pagina=${pagina}${pesquisa ? `&pesquisa=${encodeURIComponent(pesquisa)}` : ""}`,
+      ];
+
+      for (const fallbackUrl of fallbackUrls) {
+        if (fallbackUrl === targetUrl) continue;
+        try {
+          console.log(`[superlogica-proxy] Fornecedores fallback -> GET ${fallbackUrl}`);
+          const fbRes = await fetch(fallbackUrl, { method: "GET", headers: superlogicaHeaders });
+          if (fbRes.ok) {
+            const fbText = await fbRes.text();
+            let fbData: any;
+            try {
+              fbData = JSON.parse(fbText);
+            } catch {
+              fbData = fbText;
+            }
+
+            if (Array.isArray(fbData) && fbData.length > 0) {
+              response = fbRes;
+              responseData = fbData;
+              break;
+            } else if (typeof fbData === "object" && fbData !== null && Object.keys(fbData).length > 0 && !fbData.status?.toString().startsWith("4")) {
+              response = fbRes;
+              responseData = fbData;
+              break;
+            }
+          }
+        } catch (e: any) {
+          console.warn(`[superlogica-proxy] Fallback falhou para ${fallbackUrl}:`, e.message);
+        }
+      }
+    }
+
+    return new Response(
+      typeof responseData === "string" ? responseData : JSON.stringify(responseData),
+      {
+        status: response.status,
+        headers: {
+          ...corsHeaders,
+          "Content-Type": "application/json",
+        },
+      }
+    );
+  } catch (error: any) {
+    console.error("[superlogica-proxy] Error:", error.message);
+    return new Response(
+      JSON.stringify({
+        error: "Falha na execução do proxy Superlógica",
+        details: error.message,
+      }),
+      {
+        status: 500,
+        headers: {
+          ...corsHeaders,
+          "Content-Type": "application/json",
+        },
+      }
+    );
+  }
+});

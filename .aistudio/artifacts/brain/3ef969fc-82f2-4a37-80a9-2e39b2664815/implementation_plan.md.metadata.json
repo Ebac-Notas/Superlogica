@@ -1,0 +1,6 @@
+{
+  "summary": "Plano revisado com estratégia otimizada para o plano Free (50+ notas/dia): modelo principal gemini-3.1-flash-lite com ThinkingLevel.HIGH (maior cota diária no plano gratuito), reprocessamento sob demanda com gemini-4-hydrogen para PDFs complexos/escaneados, e GEMINI_API_KEY + GEMINI_MODEL (opcional) nos Secrets do Supabase.",
+  "updatedAt": "2026-12-05T15:46:49.515352243Z",
+  "requestFeedback": true,
+  "userFacing": true
+}

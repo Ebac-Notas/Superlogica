@@ -1,0 +1,6 @@
+{
+  "summary":  "Plano revisado de integração autônoma e silenciosa entre Superlógica Despesas e Gestão Fiscal via Edge Function server-side, com fila de fallback para indisponibilidade, identificação automática de UF em 3 níveis com campo obrigatório de Código de Serviço para outros municípios, zero alertas na interface do Superlógica e especificação completa da nova tabela/seção de Pendências e Verificações para implementação no projeto Gestão Fiscal.",
+  "updatedAt":  "2026-11-29T21:17:00.588171441Z",
+  "requestFeedback":  true,
+  "userFacing":  true
+}

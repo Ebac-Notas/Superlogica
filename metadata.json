@@ -1,0 +1,6 @@
+{
+  "name": "Superlógica Despesas",
+  "description": "Sistema de gestão, lançamento, alteração e exclusão de despesas avulsas e recorrentes com seleção de condomínio e integração Superlógica.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

@@ -1,0 +1,567 @@
+import React, { useState, useMemo, useEffect, useRef, useCallback } from 'react';
+import { CondominioItem, ContaBancariaItem } from '../types';
+import { fetchContasBancarias } from '../lib/superlogica';
+import {
+  Building2,
+  ChevronDown,
+  Check,
+  Search,
+  AlertCircle,
+  X,
+  Menu,
+  Landmark,
+  RefreshCw,
+  Loader2,
+  Copy,
+} from 'lucide-react';
+import { filterAndSortCondominios } from '../lib/stringUtils';
+
+interface CondominioHeaderProps {
+  condominios: CondominioItem[];
+  selectedId: string;
+  sessionToken?: string;
+  onSelect: (id: string) => void;
+  onRefresh?: () => void;
+  onSearchLive?: (query: string) => Promise<void>;
+  onAddCustom?: (item: CondominioItem) => void;
+  onOpenApiTest?: () => void;
+  onOpenSidebar?: () => void;
+  loading?: boolean;
+  searchingLive?: boolean;
+}
+
+const isContaEncerrada = (conta: ContaBancariaItem): boolean => {
+  const raw = conta.raw;
+  if (!raw) return false;
+  const flFechada = String(raw.fl_fechada_cb ?? raw.FL_FECHADA_CB ?? raw.fl_encerrada_cb ?? '0').trim();
+  const dtFechamento = String(raw.dt_fechamento_cb ?? raw.DT_FECHAMENTO_CB ?? '').trim();
+  return flFechada === '1' || (dtFechamento !== '' && dtFechamento !== '0000-00-00' && dtFechamento !== '00/00/0000');
+};
+
+const formatSaldoBRL = (val: number) =>
+  new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' }).format(
+    Number.isFinite(val) ? val : 0
+  );
+
+export const CondominioHeader: React.FC<CondominioHeaderProps> = ({
+  condominios,
+  selectedId,
+  sessionToken,
+  onSelect,
+  onOpenSidebar,
+}) => {
+  const [isOpen, setIsOpen] = useState(false);
+  const [search, setSearch] = useState('');
+  const [highlightedIndex, setHighlightedIndex] = useState(0);
+  const searchInputRef = useRef<HTMLInputElement>(null);
+  const listContainerRef = useRef<HTMLDivElement>(null);
+
+  // Estado das Contas Bancárias do condomínio ativo
+  const [isBankOpen, setIsBankOpen] = useState(false);
+  const [contasBancarias, setContasBancarias] = useState<ContaBancariaItem[]>([]);
+  const [loadingContas, setLoadingContas] = useState(false);
+  const [contasError, setContasError] = useState<string | null>(null);
+  const [copiedAccountKey, setCopiedAccountKey] = useState<string | null>(null);
+
+  const safeCondominios = condominios || [];
+
+  const activeCondominio = useMemo(() => {
+    return safeCondominios.find((c) => String(c.id) === String(selectedId)) || safeCondominios[0] || null;
+  }, [safeCondominios, selectedId]);
+
+  const activeCondominioId = activeCondominio ? String(activeCondominio.id) : String(selectedId || '');
+
+  const loadContasBancarias = useCallback(
+    async (forceRefresh = false) => {
+      if (!sessionToken || !activeCondominioId || activeCondominioId === '-1') {
+        setContasBancarias([]);
+        setContasError(null);
+        return;
+      }
+
+      setLoadingContas(true);
+      setContasError(null);
+      try {
+        const res = await fetchContasBancarias(sessionToken, activeCondominioId, forceRefresh);
+        const sorted = [...(res.contasBancarias || [])].sort((a, b) => {
+          const aClosed = isContaEncerrada(a) ? 1 : 0;
+          const bClosed = isContaEncerrada(b) ? 1 : 0;
+          if (aClosed !== bClosed) return aClosed - bClosed;
+          const aPrin = a.principal ? 0 : 1;
+          const bPrin = b.principal ? 0 : 1;
+          if (aPrin !== bPrin) return aPrin - bPrin;
+          return (a.descricao || '').localeCompare(b.descricao || '', 'pt-BR');
+        });
+        setContasBancarias(sorted);
+        if (res.error && sorted.length === 0) {
+          setContasError(res.error);
+        }
+      } catch (err: any) {
+        setContasBancarias([]);
+        setContasError(err?.message || 'Erro ao consultar contas bancárias.');
+      } finally {
+        setLoadingContas(false);
+      }
+    },
+    [sessionToken, activeCondominioId]
+  );
+
+  // Carrega automaticamente ao trocar de condomínio
+  useEffect(() => {
+    setIsBankOpen(false);
+    void loadContasBancarias(false);
+  }, [loadContasBancarias]);
+
+  // Fecha dropdown de contas bancárias com Escape
+  useEffect(() => {
+    if (!isBankOpen) return;
+    const onEsc = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setIsBankOpen(false);
+    };
+    window.addEventListener('keydown', onEsc);
+    return () => window.removeEventListener('keydown', onEsc);
+  }, [isBankOpen]);
+
+  const handleCopyAccount = (key: string, text: string) => {
+    if (!text) return;
+    navigator.clipboard?.writeText(text).then(() => {
+      setCopiedAccountKey(key);
+      setTimeout(() => setCopiedAccountKey((prev) => (prev === key ? null : prev)), 1800);
+    });
+  };
+
+  const activeContasCount = useMemo(
+    () => contasBancarias.filter((c) => !isContaEncerrada(c)).length,
+    [contasBancarias]
+  );
+
+  const filtered = useMemo(() => {
+    return filterAndSortCondominios(safeCondominios, search);
+  }, [safeCondominios, search]);
+
+  useEffect(() => {
+    setHighlightedIndex(0);
+  }, [search, isOpen]);
+
+  useEffect(() => {
+    if (isOpen) {
+      setTimeout(() => {
+        searchInputRef.current?.focus();
+      }, 50);
+    }
+  }, [isOpen]);
+
+  // Scroll active item into view
+  useEffect(() => {
+    if (listContainerRef.current) {
+      const activeEl = listContainerRef.current.children[highlightedIndex] as HTMLElement;
+      if (activeEl) {
+        activeEl.scrollIntoView({ block: 'nearest' });
+      }
+    }
+  }, [highlightedIndex]);
+
+  const handleSelectCondominio = (id: string) => {
+    onSelect(id);
+    setIsOpen(false);
+    setSearch('');
+  };
+
+  const handleKeyDown = (e: React.KeyboardEvent) => {
+    if (!isOpen || filtered.length === 0) return;
+
+    if (e.key === 'ArrowDown') {
+      e.preventDefault();
+      setHighlightedIndex((prev) => (prev + 1) % filtered.length);
+    } else if (e.key === 'ArrowUp') {
+      e.preventDefault();
+      setHighlightedIndex((prev) => (prev - 1 + filtered.length) % filtered.length);
+    } else if (e.key === 'Enter') {
+      e.preventDefault();
+      const target = filtered[highlightedIndex] || filtered[0];
+      if (target) {
+        handleSelectCondominio(target.id);
+      }
+    } else if (e.key === 'Tab') {
+      const target = filtered[highlightedIndex] || filtered[0];
+      if (target) {
+        handleSelectCondominio(target.id);
+      }
+    } else if (e.key === 'Escape') {
+      setIsOpen(false);
+    }
+  };
+
+  return (
+    <div className="bg-slate-900 border-b border-slate-800 text-white shadow-md relative z-30">
+      <div className="max-w-6xl mx-auto px-4 sm:px-6 py-2.5">
+        <div className="flex items-center justify-between gap-3">
+          <div className="flex items-center gap-2 min-w-0">
+            {/* Top-left menu hamburger button */}
+            {onOpenSidebar && (
+              <button
+                type="button"
+                id="btn-open-sidebar-header"
+                onClick={onOpenSidebar}
+                className="p-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 hover:text-white border border-slate-700/80 transition-all cursor-pointer shadow-xs flex items-center gap-1.5 text-xs font-semibold shrink-0"
+                title="Abrir Menu Lateral"
+              >
+                <Menu className="w-5 h-5 text-blue-400" />
+                <span className="hidden sm:inline">Menu</span>
+              </button>
+            )}
+
+            {/* Active Condominium Info with Quick Selector Trigger */}
+            <div className="relative min-w-0">
+              <button
+                type="button"
+                id="btn-select-condominio-header"
+                onClick={() => {
+                  setIsBankOpen(false);
+                  setIsOpen(!isOpen);
+                }}
+                className="flex items-center gap-3 text-left p-1.5 sm:p-2 rounded-xl hover:bg-slate-800/80 transition-all group cursor-pointer border border-transparent hover:border-slate-700/60 max-w-full"
+              >
+                <div className="w-9 h-9 sm:w-10 sm:h-10 rounded-xl bg-blue-600/20 border border-blue-500/30 flex items-center justify-center text-blue-400 group-hover:bg-blue-600 group-hover:text-white transition-all shrink-0">
+                  <Building2 className="w-5 h-5" />
+                </div>
+
+                <div className="min-w-0">
+                  <div className="flex items-center gap-2">
+                    <span className="text-[10px] sm:text-[11px] uppercase tracking-wider font-semibold text-blue-400">
+                      Condomínio Ativo
+                    </span>
+                    {activeCondominio && (
+                      <span className="px-1.5 sm:px-2 py-0.5 rounded text-[10px] sm:text-[11px] font-mono font-semibold bg-blue-950/80 text-blue-300 border border-blue-700/40">
+                        ID: {activeCondominio.id}
+                      </span>
+                    )}
+                  </div>
+
+                  <div className="flex items-center gap-1.5 sm:gap-2 mt-0.5">
+                    <h2 className="text-xs sm:text-base font-bold text-slate-100 truncate max-w-[160px] sm:max-w-md">
+                      {activeCondominio ? activeCondominio.nome : 'Selecione um condomínio...'}
+                    </h2>
+                    <ChevronDown
+                      className={`w-3.5 h-3.5 sm:w-4 sm:h-4 text-slate-400 transition-transform shrink-0 ${
+                        isOpen ? 'rotate-180' : ''
+                      }`}
+                    />
+                  </div>
+                </div>
+              </button>
+
+              {/* Clean Dropdown Modal */}
+              {isOpen && (
+                <>
+                  <div
+                    className="fixed inset-0 z-40 bg-black/20 backdrop-blur-[1px]"
+                    onClick={() => setIsOpen(false)}
+                  />
+                  <div className="absolute left-0 top-full mt-2 w-[92vw] sm:w-[560px] md:w-[620px] bg-white text-slate-900 rounded-2xl shadow-2xl border border-slate-200 z-50 overflow-hidden animate-in fade-in zoom-in-95 duration-100">
+                    {/* Header */}
+                    <div className="px-4 py-3 border-b border-slate-100 bg-slate-50 flex items-center justify-between">
+                      <div className="flex items-center gap-2">
+                        <Building2 className="w-4 h-4 text-blue-600" />
+                        <span className="text-xs font-bold text-slate-800">
+                          Trocar Condomínio ({filtered.length} encontrados)
+                        </span>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setIsOpen(false)}
+                        className="p-1 text-slate-400 hover:text-slate-700 rounded-lg hover:bg-slate-200/50 cursor-pointer transition-colors"
+                      >
+                        <X className="w-4 h-4" />
+                      </button>
+                    </div>
+
+                    {/* Clean Search Input */}
+                    <div className="p-3 border-b border-slate-100 bg-white">
+                      <div className="relative">
+                        <Search className="w-4 h-4 text-slate-400 absolute left-3 top-2.5 pointer-events-none" />
+                        <input
+                          ref={searchInputRef}
+                          type="text"
+                          value={search}
+                          onChange={(e) => setSearch(e.target.value)}
+                          onKeyDown={handleKeyDown}
+                          placeholder="Digite para pesquisar..."
+                          className="w-full pl-9 pr-4 py-2 text-xs sm:text-sm bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-600 focus:bg-white text-slate-900 transition-all"
+                        />
+                      </div>
+                    </div>
+
+                    {/* Single-Line Clean Condominium List */}
+                    <div
+                      ref={listContainerRef}
+                      className="max-h-80 overflow-y-auto divide-y divide-slate-100"
+                    >
+                      {filtered.length === 0 ? (
+                        <div className="p-6 text-center text-xs text-slate-500 space-y-2">
+                          <AlertCircle className="w-6 h-6 text-slate-400 mx-auto" />
+                          <p className="font-semibold text-slate-700">
+                            Nenhum condomínio encontrado para &quot;{search}&quot;.
+                          </p>
+                        </div>
+                      ) : (
+                        filtered.map((cond, index) => {
+                          const isSelected = String(cond.id) === String(selectedId);
+                          const isHighlighted = index === highlightedIndex;
+                          const codigoDisplay = (cond as any).codigo || cond.id;
+
+                          return (
+                            <button
+                              key={cond.id}
+                              type="button"
+                              onClick={() => handleSelectCondominio(cond.id)}
+                              onMouseEnter={() => setHighlightedIndex(index)}
+                              className={`w-full text-left px-3.5 py-2.5 text-xs transition-colors flex items-center justify-between gap-3 cursor-pointer ${
+                                isHighlighted
+                                  ? 'bg-blue-50/90 text-blue-900'
+                                  : isSelected
+                                  ? 'bg-slate-50 text-slate-900 font-medium'
+                                  : 'text-slate-700 hover:bg-slate-50'
+                              }`}
+                            >
+                              {/* Left: Code + Name */}
+                              <div className="flex items-center gap-2 min-w-0 flex-1 truncate">
+                                <span className="font-mono text-slate-500 font-semibold text-[11px] shrink-0">
+                                  {codigoDisplay}
+                                </span>
+                                <span className="text-slate-300 shrink-0">###</span>
+                                <span className="font-medium text-slate-900 truncate">
+                                  {cond.nome}
+                                </span>
+                              </div>
+
+                              {/* Right: CNPJ (small) and ID */}
+                              <div className="flex items-center gap-2 shrink-0 text-[11px]">
+                                {cond.cnpj && (
+                                  <span className="text-[10px] text-slate-400 font-mono hidden sm:inline">
+                                    CNPJ: {cond.cnpj}
+                                  </span>
+                                )}
+                                <span className="px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 font-mono font-bold text-[10px]">
+                                  ID: {cond.id}
+                                </span>
+                                {isSelected && (
+                                  <Check className="w-3.5 h-3.5 text-blue-600 shrink-0" />
+                                )}
+                              </div>
+                            </button>
+                          );
+                        })
+                      )}
+                    </div>
+                  </div>
+                </>
+              )}
+            </div>
+          </div>
+
+          {/* Top-right Contas Bancárias expandable button */}
+          <div className="relative shrink-0">
+            <button
+              type="button"
+              id="btn-contas-bancarias-header"
+              onClick={() => {
+                setIsOpen(false);
+                const nextOpen = !isBankOpen;
+                setIsBankOpen(nextOpen);
+                if (nextOpen && contasBancarias.length === 0 && !loadingContas) {
+                  void loadContasBancarias(false);
+                }
+              }}
+              className={`px-3 py-2 rounded-xl border transition-all cursor-pointer shadow-xs flex items-center gap-2 text-xs font-semibold ${
+                isBankOpen
+                  ? 'bg-slate-700 text-white border-blue-500/60'
+                  : 'bg-slate-800 hover:bg-slate-700 text-slate-200 hover:text-white border-slate-700/80'
+              }`}
+              title="Consultar contas bancárias do condomínio ativo"
+            >
+              <Landmark className="w-4 h-4 text-blue-400 shrink-0" />
+              <span className="hidden sm:inline">Contas Bancárias</span>
+              {loadingContas ? (
+                <Loader2 className="w-3.5 h-3.5 text-blue-300 animate-spin shrink-0" />
+              ) : contasBancarias.length > 0 ? (
+                <span className="px-1.5 py-0.5 rounded-md text-[10px] font-mono font-bold bg-slate-900/70 text-blue-300 border border-slate-700">
+                  {activeContasCount > 0 ? activeContasCount : contasBancarias.length}
+                </span>
+              ) : null}
+              <ChevronDown
+                className={`w-3.5 h-3.5 text-slate-400 transition-transform shrink-0 ${
+                  isBankOpen ? 'rotate-180' : ''
+                }`}
+              />
+            </button>
+
+            {isBankOpen && (
+              <>
+                <div
+                  className="fixed inset-0 z-40 bg-black/20 backdrop-blur-[1px]"
+                  onClick={() => setIsBankOpen(false)}
+                />
+                <div className="absolute right-0 top-full mt-2 w-[92vw] sm:w-[420px] bg-white text-slate-900 rounded-2xl shadow-2xl border border-slate-200 z-50 overflow-hidden animate-in fade-in zoom-in-95 duration-100">
+                  {/* Dropdown Header */}
+                  <div className="px-4 py-3 border-b border-slate-100 bg-slate-50 flex items-center justify-between gap-2">
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-2">
+                        <Landmark className="w-4 h-4 text-blue-600 shrink-0" />
+                        <span className="text-xs font-bold text-slate-800">
+                          Contas Bancárias
+                        </span>
+                        {contasBancarias.length > 0 && (
+                          <span className="px-1.5 py-0.5 rounded bg-blue-50 text-blue-700 border border-blue-200 text-[10px] font-mono font-bold">
+                            {contasBancarias.length}
+                          </span>
+                        )}
+                      </div>
+                      {activeCondominio && (
+                        <p className="text-[11px] text-slate-500 truncate mt-0.5">
+                          {activeCondominio.nome}
+                        </p>
+                      )}
+                    </div>
+
+                    <div className="flex items-center gap-1 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => void loadContasBancarias(true)}
+                        disabled={loadingContas}
+                        className="p-1.5 text-slate-400 hover:text-blue-600 rounded-lg hover:bg-slate-200/60 cursor-pointer transition-colors disabled:opacity-50"
+                        title="Atualizar contas bancárias"
+                      >
+                        <RefreshCw className={`w-3.5 h-3.5 ${loadingContas ? 'animate-spin' : ''}`} />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setIsBankOpen(false)}
+                        className="p-1.5 text-slate-400 hover:text-slate-700 rounded-lg hover:bg-slate-200/60 cursor-pointer transition-colors"
+                        title="Fechar"
+                      >
+                        <X className="w-4 h-4" />
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* Dropdown Body */}
+                  <div className="max-h-96 overflow-y-auto divide-y divide-slate-100">
+                    {loadingContas && contasBancarias.length === 0 ? (
+                      <div className="p-6 text-center text-xs text-slate-500 flex flex-col items-center gap-2">
+                        <Loader2 className="w-5 h-5 text-blue-600 animate-spin" />
+                        <span>Carregando contas bancárias...</span>
+                      </div>
+                    ) : contasError && contasBancarias.length === 0 ? (
+                      <div className="p-6 text-center text-xs text-slate-500 space-y-2">
+                        <AlertCircle className="w-5 h-5 text-amber-500 mx-auto" />
+                        <p className="font-medium text-slate-700">{contasError}</p>
+                      </div>
+                    ) : contasBancarias.length === 0 ? (
+                      <div className="p-6 text-center text-xs text-slate-500 space-y-1.5">
+                        <Landmark className="w-5 h-5 text-slate-300 mx-auto" />
+                        <p className="font-medium text-slate-700">
+                          Nenhuma conta bancária encontrada para este condomínio.
+                        </p>
+                      </div>
+                    ) : (
+                      contasBancarias.map((conta) => {
+                        const encerrada = isContaEncerrada(conta);
+                        const hasApiSaldo =
+                          conta.raw &&
+                          (conta.raw.vl_saldo_cb !== undefined ||
+                            conta.raw.VL_SALDO_CB !== undefined ||
+                            conta.raw.saldo !== undefined);
+                        const copyPayload = [
+                          conta.nomeBanco ? `${conta.nomeBanco}` : null,
+                          conta.agencia ? `Ag: ${conta.agencia}` : null,
+                          conta.conta ? `CC: ${conta.conta}` : null,
+                        ]
+                          .filter(Boolean)
+                          .join(' | ');
+
+                        return (
+                          <div
+                            key={conta.id}
+                            className={`px-4 py-3 transition-colors ${
+                              encerrada ? 'bg-slate-50/70 opacity-75' : 'hover:bg-slate-50/80'
+                            }`}
+                          >
+                            <div className="flex items-start justify-between gap-2">
+                              <div className="min-w-0 space-y-1">
+                                <div className="flex flex-wrap items-center gap-1.5">
+                                  <span className="text-xs font-bold text-slate-900 truncate">
+                                    {conta.descricao || `Conta #${conta.id}`}
+                                  </span>
+                                  {conta.principal && !encerrada && (
+                                    <span className="px-1.5 py-0.5 rounded text-[10px] font-semibold bg-emerald-50 text-emerald-700 border border-emerald-200">
+                                      Principal
+                                    </span>
+                                  )}
+                                  {encerrada && (
+                                    <span className="px-1.5 py-0.5 rounded text-[10px] font-semibold bg-slate-200/80 text-slate-600 border border-slate-300">
+                                      Encerrada
+                                    </span>
+                                  )}
+                                </div>
+
+                                {(conta.nomeBanco || conta.idBanco) && (
+                                  <div className="text-[11px] font-medium text-slate-600">
+                                    {conta.nomeBanco || `Banco #${conta.idBanco}`}
+                                    {conta.nomeBanco && conta.idBanco && !conta.nomeBanco.includes(conta.idBanco)
+                                      ? ` (${conta.idBanco})`
+                                      : ''}
+                                  </div>
+                                )}
+
+                                <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] font-mono text-slate-600 pt-0.5">
+                                  <span>
+                                    <span className="text-slate-400 font-sans">Ag:</span>{' '}
+                                    <strong className="text-slate-800">{conta.agencia || '—'}</strong>
+                                  </span>
+                                  <span>
+                                    <span className="text-slate-400 font-sans">Conta:</span>{' '}
+                                    <strong className="text-slate-800">{conta.conta || '—'}</strong>
+                                  </span>
+                                  <span className="text-[10px] text-slate-400">
+                                    ID #{conta.id}
+                                  </span>
+                                </div>
+                              </div>
+
+                              <div className="flex flex-col items-end gap-1.5 shrink-0">
+                                {copyPayload && (
+                                  <button
+                                    type="button"
+                                    onClick={() => handleCopyAccount(conta.id, copyPayload)}
+                                    className="p-1.5 rounded-lg text-slate-400 hover:text-blue-600 hover:bg-blue-50 transition-colors cursor-pointer"
+                                    title="Copiar dados da conta"
+                                  >
+                                    {copiedAccountKey === conta.id ? (
+                                      <Check className="w-3.5 h-3.5 text-emerald-600" />
+                                    ) : (
+                                      <Copy className="w-3.5 h-3.5" />
+                                    )}
+                                  </button>
+                                )}
+                                {hasApiSaldo && conta.saldo !== undefined && (
+                                  <span className="text-[11px] font-mono font-semibold text-slate-700">
+                                    {formatSaldoBRL(conta.saldo)}
+                                  </span>
+                                )}
+                              </div>
+                            </div>
+                          </div>
+                        );
+                      })
+                    )}
+                  </div>
+                </div>
+              </>
+            )}
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+};

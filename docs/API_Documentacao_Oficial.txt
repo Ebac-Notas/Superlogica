@@ -1,0 +1,3507 @@
+API Condomínios
+O que é necessário para consumi-la?
+Antes de tudo, é necessário ter acesso ao sistema. Se você não tem e quer fazer um teste, você consegue fazer um trial indo em https://www.superlogica.com/condominios/ e escolher lá embaixo o botão "Experimente grátis" no plano Enterprise I ou acima .
+
+Para acessar a API do Superlógica Condomínios é necessário criar um aplicativo dentro do sistema ERP indo em Todos os usuários (canto superior direito) / API (Integração com outros sistemas) / Aplicativos / Novo App Token.
+
+OBS: Lembrando que o token vai herdar os acessos do usuário que criou o token
+
+Após criar um aplicativo, você obterá o app_token e o access_token.
+Com esses tokens, é possível fazer uma requisição HTTP para a API do sistema de condomínios utilizando a URL neste padrão:
+
+https://api.superlogica.net/v2/condor/CONTROLLER/ACTION
+
+Formatos básicos
+Cabeçalhos (Headers)
+Os cabeçalhos de todas as requisições devem possuir estes campos e valores:
+
+Content-Type: application/json
+OU para alguns casos:
+Content-Type application/x-www-form-urlencoded
+
+app_token: O que foi dado pela aplicação (obtido pelo passo anterior)
+
+access_token: O que foi dado pela aplicação (obtido pelo passo anterior)
+
+Data
+MM/DD/AAAA
+
+Atente-se ao case sensitive no envio dos parâmetros. Alguns endpoints só funcionarão corretamente com eles enviados do jeito que foi descrito.
+
+POST
+Nova conta num plano de contas
+https://api.superlogica.net/v2/condor/planocontas/putconta
+HEADERS
+Content-Type
+application/x-www-form-urlencoded
+
+app_token
+AWUFqSZuXSBc
+
+access_token
+rZXk9Vz9wcMN
+
+Body
+urlencoded
+ST_CONTA_CONT
+1.6
+
+Índice da natureza da conta
+
+ST_DESCRICAO_CONT
+Reembolso
+
+Descrição da nova conta
+
+FL_NATUREZA_CONT
+1
+
+Natureza da conta
+
+ID_PLANOCONTA_PLC
+9
+
+ID do plano de contas
+
+Example Request
+Nova conta num plano de contas
+View More
+javascript
+var myHeaders = new Headers();
+myHeaders.append("Content-Type", "application/x-www-form-urlencoded");
+myHeaders.append("app_token", "AWUFqSZuXSBc");
+myHeaders.append("access_token", "rZXk9Vz9wcMN");
+
+var urlencoded = new URLSearchParams();
+urlencoded.append("ST_CONTA_CONT", "1.6");
+urlencoded.append("ST_DESCRICAO_CONT", "Reembolso");
+urlencoded.append("FL_NATUREZA_CONT", "1");
+urlencoded.append("ID_PLANOCONTA_PLC", "9");
+
+var requestOptions = {
+  method: 'POST',
+  headers: myHeaders,
+  body: urlencoded,
+  redirect: 'follow'
+};
+
+fetch("https://api.superlogica.net/v2/condor/planocontas/putconta", requestOptions)
+  .then(response => response.text())
+  .then(result => console.log(result))
+  .catch(error => console.log('error', error));
+200 OK
+Example Response
+Body
+Headers (0)
+View More
+Text
+{
+  "status": "200",
+  "msg": "Sucesso",
+  "data": {
+    "st_conta_cont": "1.21",
+    "id_natureza_nat": "1",
+    "id_planoconta_plc": "8",
+    "st_descricao_cont": " API",
+    "st_contacontabil_cont": "",
+    "st_ordenacao_cont": "001.021.000.000.000.000",
+    "st_contacontabildebito_cont": ""
+  }
+}
+PUT
+Editar conta num plano de contas
+https://api.superlogica.net/v2/condor/planocontas/postconta
+HEADERS
+Content-Type
+application/x-www-form-urlencoded
+
+app_token
+AWUFqSZuXSBc
+
+access_token
+rZXk9Vz9wcMN
+
+Body
+urlencoded
+ST_CONTA_CONT
+1.7
+
+Índice da natureza da conta
+
+ST_DESCRICAO_CONT
+Gás
+
+Descrição da nova conta
+
+FL_NATUREZA_CONT
+1
+
+Natureza da conta
+
+CONTA_OLD
+1.5
+
+ST_CONTA_CONT anterior (Somente use caso esteja alterando o índice da natureza da conta
+
+ID_PLANOCONTA_PLC
+9
+
+ID do plano de contas
+
+Example Request
+Editar conta num plano de contas
+View More
+javascript
+var myHeaders = new Headers();
+myHeaders.append("Content-Type", "application/x-www-form-urlencoded");
+myHeaders.append("app_token", "AWUFqSZuXSBc");
+myHeaders.append("access_token", "rZXk9Vz9wcMN");
+
+var urlencoded = new URLSearchParams();
+urlencoded.append("ST_CONTA_CONT", "1.7");
+urlencoded.append("ST_DESCRICAO_CONT", "Gás");
+urlencoded.append("FL_NATUREZA_CONT", "1");
+urlencoded.append("CONTA_OLD", "1.5");
+urlencoded.append("ID_PLANOCONTA_PLC", "9");
+
+var requestOptions = {
+  method: 'PUT',
+  headers: myHeaders,
+  body: urlencoded,
+  redirect: 'follow'
+};
+
+fetch("https://api.superlogica.net/v2/condor/planocontas/postconta", requestOptions)
+  .then(response => response.text())
+  .then(result => console.log(result))
+  .catch(error => console.log('error', error));
+Example Response
+Body
+Headers (0)
+No response body
+This request doesn't return any response body
+PUT
+Excluindo conta num plano de contas
+https://api.superlogica.net/v2/condor/planocontas/deleteconta
+HEADERS
+Content-Type
+application/x-www-form-urlencoded
+
+app_token
+AWUFqSZuXSBc
+
+access_token
+rZXk9Vz9wcMN
+
+Body
+urlencoded
+ST_CONTA_CONT
+1.6
+
+Índice da natureza da conta
+
+ID_PLANOCONTA_PLC
+9
+
+ID do plano de contas
+
+Example Request
+Excluindo conta num plano de contas
+View More
+javascript
+var myHeaders = new Headers();
+myHeaders.append("Content-Type", "application/x-www-form-urlencoded");
+myHeaders.append("app_token", "AWUFqSZuXSBc");
+myHeaders.append("access_token", "rZXk9Vz9wcMN");
+
+var urlencoded = new URLSearchParams();
+urlencoded.append("ST_CONTA_CONT", "1.6");
+urlencoded.append("ID_PLANOCONTA_PLC", "9");
+
+var requestOptions = {
+  method: 'PUT',
+  headers: myHeaders,
+  body: urlencoded,
+  redirect: 'follow'
+};
+
+fetch("https://api.superlogica.net/v2/condor/planocontas/deleteconta", requestOptions)
+  .then(response => response.text())
+  .then(result => console.log(result))
+  .catch(error => console.log('error', error));
+Example Response
+Body
+Headers (0)
+No response body
+This request doesn't return any response body
+GET
+Listar movimentações bancárias
+https://api.superlogica.net/v2/condor/caixa?idCondominio=2&dtInicio=01/01/2018&dtFim=05/31/2018&tipoFiltroData=periodo&idContaBancaria=1&semSaldoInicial=0
+HEADERS
+Content-Type
+application/json
+
+app_token
+AWUFqSZuXSBc
+
+access_token
+rZXk9Vz9wcMN
+
+PARAMS
+idCondominio
+2
+
+*ID do condomínio (Para conseguir esse valor use o endpoint do Condominios->Listar todos os condomínios)
+
+dtInicio
+01/01/2018
+
+Data ínicio
+
+dtFim
+05/31/2018
+
+Data final
+
+tipoFiltroData
+periodo
+
+idContaBancaria
+1
+
+IDs das contas bancárias
+
+semSaldoInicial
+0
+
+Exibir = 1 ou não exibir = 0 o saldo inicial
+
+Example Request
+Listar movimentações bancárias
+View More
+javascript
+var myHeaders = new Headers();
+myHeaders.append("Content-Type", "application/json");
+myHeaders.append("app_token", "AWUFqSZuXSBc");
+myHeaders.append("access_token", "rZXk9Vz9wcMN");
+
+var requestOptions = {
+  method: 'GET',
+  headers: myHeaders,
+  redirect: 'follow'
+};
+
+fetch("https://api.superlogica.net/v2/condor/caixa?idCondominio=2&dtInicio=01/01/2018&dtFim=05/31/2018&tipoFiltroData=periodo&idContaBancaria=1&semSaldoInicial=0", requestOptions)
+  .then(response => response.text())
+  .then(result => console.log(result))
+  .catch(error => console.log('error', error));
+Example Response
+Body
+Headers (0)
+No response body
+This request doesn't return any response body
+POST
+Adicionar nova movimentação bancária
+https://api.superlogica.net/v2/condor/MovimentacoesDiretas/
+HEADERS
+Content-Type
+application/x-www-form-urlencoded
+
+app_token
+AWUFqSZuXSBc
+
+access_token
+rZXk9Vz9wcMN
+
+Body
+urlencoded
+DT_ENTRADA_MD
+05/06/2018
+
+*Data de entrada
+
+ST_CONTA_CONT
+1.5
+
+*Número da conta categoria no plano de contas. Ex: 1.5
+
+ST_DESCRICAO_CONT
+1.5 Tarifa bancária
+
+ID no plano de contas e nome da conta categoria. Ex: 1.5 Tarifa bancária
+
+ST_COMPLEMENTO_MD
+Complemento da conta categoria (opcional)
+
+VL_VALOR_MD
+125
+
+*Valor da movimentação
+
+ID_CONTABANCO_CB
+55
+
+*ID da conta bancária (Para conseguir essa informação use o endPoint "Condominios->Contas Bancárias->Lista contas bancárias")
+
+ID_PLANOCONTAS_PLC
+ID_RATEIO_RAT
+MARCAR_PARA_IMPRESSAO
+0
+
+Marcar para impressão
+
+ID_CONDOMINIO_COND
+32
+
+*ID do condomínio (Para conseguir esse valor use o endpoint do Condominios->Listar todos os condomínios)
+
+FL_ACAO_IMPRESSAO
+1
+
+NM_NUMERO_CH
+Número de Cheque (opcional)
+
+ST_FORNECEDOR
+TX_DESCRICAO_MD
+Teste histórico2
+
+Deixe em branco para preenchimento automático: "Conta - Categoria"
+
+ARQUIVOS[]
+Ids dos arquivos (opcional)
+
+Example Request
+Adicionar nova movimentação bancária
+View More
+javascript
+var myHeaders = new Headers();
+myHeaders.append("Content-Type", "application/x-www-form-urlencoded");
+myHeaders.append("app_token", "AWUFqSZuXSBc");
+myHeaders.append("access_token", "rZXk9Vz9wcMN");
+
+var urlencoded = new URLSearchParams();
+urlencoded.append("DT_ENTRADA_MD", "05/06/2018");
+urlencoded.append("ST_CONTA_CONT", "1.5");
+urlencoded.append("ST_COMPLEMENTO_MD", "");
+urlencoded.append("VL_VALOR_MD", "125");
+urlencoded.append("ID_CONTABANCO_CB", "55");
+urlencoded.append("MARCAR_PARA_IMPRESSAO", "0");
+urlencoded.append("ID_CONDOMINIO_COND", "32");
+urlencoded.append("FL_ACAO_IMPRESSAO", "1");
+urlencoded.append("NM_NUMERO_CH", "");
+urlencoded.append("ST_FORNECEDOR", "");
+urlencoded.append("TX_DESCRICAO_MD", "Teste histórico2");
+urlencoded.append("ARQUIVOS[]", "");
+
+var requestOptions = {
+  method: 'POST',
+  headers: myHeaders,
+  body: urlencoded,
+  redirect: 'follow'
+};
+
+fetch("https://api.superlogica.net/v2/condor/MovimentacoesDiretas/", requestOptions)
+  .then(response => response.text())
+  .then(result => console.log(result))
+  .catch(error => console.log('error', error));
+Example Response
+Body
+Headers (0)
+No response body
+This request doesn't return any response body
+GET
+Listar formas de pagamento
+https://api.superlogica.net/v2/condor/formasdepagamento?paraCobranca=0&paraDespesa=0
+HEADERS
+Content-Type
+application/json
+
+app_token
+AWUFqSZuXSBc
+
+access_token
+rZXk9Vz9wcMN
+
+PARAMS
+paraCobranca
+0
+
+Para cobranças
+
+paraDespesa
+0
+
+Para despesas
+
+Example Request
+Listar formas de pagamento
+View More
+javascript
+var myHeaders = new Headers();
+myHeaders.append("Content-Type", "application/json");
+myHeaders.append("app_token", "AWUFqSZuXSBc");
+myHeaders.append("access_token", "rZXk9Vz9wcMN");
+
+var requestOptions = {
+  method: 'GET',
+  headers: myHeaders,
+  redirect: 'follow'
+};
+
+fetch("https://api.superlogica.net/v2/condor/formasdepagamento?paraCobranca=0&paraDespesa=0", requestOptions)
+  .then(response => response.text())
+  .then(result => console.log(result))
+  .catch(error => console.log('error', error));
+Example Response
+Body
+Headers (0)
+No response body
+This request doesn't return any response body
+GET
+Listar o valor de uma configuração global do sistema
+https://api.superlogica.net/v2/condor/ini/config?sessao=areadocondomino&variavel=aposgeracao
+Mude as variáveis sessao e variavel para visualizar outra configuração
+
+sessao	variavel	O que faz
+acordo	naosepararcomposicao	0 - Separar acréscimos
+
+1 - Unir acréscimos
+
+2 - Usar originais e separar acréscimos
+HEADERS
+Content-Type
+application/json
+
+app_token
+AWUFqSZuXSBc
+
+access_token
+rZXk9Vz9wcMN
+
+PARAMS
+sessao
+areadocondomino
+
+Nome da sessão
+
+variavel
+aposgeracao
+
+Variável
+
+Example Request
+Listar o valor de uma configuração global do sistema
+View More
+javascript
+var myHeaders = new Headers();
+myHeaders.append("Content-Type", "application/json");
+myHeaders.append("app_token", "AWUFqSZuXSBc");
+myHeaders.append("access_token", "rZXk9Vz9wcMN");
+
+var requestOptions = {
+  method: 'GET',
+  headers: myHeaders,
+  redirect: 'follow'
+};
+
+fetch("https://api.superlogica.net/v2/condor/ini/config?sessao=areadocondomino&variavel=aposgeracao", requestOptions)
+  .then(response => response.text())
+  .then(result => console.log(result))
+  .catch(error => console.log('error', error));
+Example Response
+Body
+Headers (0)
+No response body
+This request doesn't return any response body
+POST
+Alterar valor de uma configuração específica de um condomínio
+https://api.superlogica.net/v2/condor/configuracoes?idCondominio=2&NOME_CONFIG=0
+Em NOME_CONFIG coloque o nome da configuração que deseja alterar o valor.
+
+View More
+Nome da configuração	Valor	Referente à
+INDISPONIBILIZAR_COBRANCAS_JUDICIAIS	
+0 -> Indisponibilizar segunda via online de cobranças atrasadas de unidades que estão em jurídico.
+
+1 -> Indisponibilizar segunda via online de todas as cobranças de unidades que estão em jurídico.
+
+2 -> Indisponibilizar segunda via online apenas de cobranças em processo judicial, outras cobranças podem ser obtidas.
+
+Indisponibilizar cobranças judiciais
+(site.boletos.judicial)
+
+Exemplo de parâmetros para uma configuração: `INDISPONIBILIZAR_COBRANCAS_JUDICIAIS`
+HEADERS
+Content-Type
+application/json
+
+app_token
+AWUFqSZuXSBc
+
+access_token
+rZXk9Vz9wcMN
+
+PARAMS
+idCondominio
+2
+
+*ID do condomínio (Para conseguir esse valor use o endpoint do Condominios->Listar todos os condomínios)
+
+NOME_CONFIG
+0
+
+Nome da configuração e seu respectivo novo valor
+
+Example Request
+Alterar valor de uma configuração específica de um condomínio
+View More
+javascript
+var myHeaders = new Headers();
+myHeaders.append("Content-Type", "application/json");
+myHeaders.append("app_token", "AWUFqSZuXSBc");
+myHeaders.append("access_token", "rZXk9Vz9wcMN");
+
+var raw = "";
+
+var requestOptions = {
+  method: 'POST',
+  headers: myHeaders,
+  body: raw,
+  redirect: 'follow'
+};
+
+fetch("https://api.superlogica.net/v2/condor/configuracoes?idCondominio=2&NOME_CONFIG=0", requestOptions)
+  .then(response => response.text())
+  .then(result => console.log(result))
+  .catch(error => console.log('error', error));
+Example Response
+Body
+Headers (0)
+No response body
+This request doesn't return any response body
+POST
+Cadastrar novo condomínio
+https://api.superlogica.net/v2/condor/condominios
+HEADERS
+app_token
+AWUFqSZuXSBc
+
+access_token
+rZXk9Vz9wcMN
+
+Body
+formdata
+ST_NOME_COND
+Cond API Teste
+
+*Nome Condomínio
+
+ST_FANTASIA_COND
+API Teste
+
+*Nome Fantasia
+
+ST_CPF_COND
+00130394000100
+
+*CNPJ
+
+ST_LABEL_COND
+5524
+
+Label
+
+ST_ENDERECO_COND
+Rua Joaquim Vilac
+
+Endereço
+
+ST_NUMEROENDERECO_COND
+501
+
+Número
+
+ST_BAIRRO_COND
+Jd.Teixeira
+
+Bairro
+
+ST_CEP_COND
+13181-752
+
+CEP
+
+ST_CIDADE_COND
+Campinas
+
+Cidade
+
+ST_ESTADO_COND
+25
+
+1=AC|2=AL|3=AM|4=AP|5=BA|6=CE|7=DF|8=ES|9=GO|10=MA|11=MG|12=MS|13=MT|14=PA|15=PB|16=PE|17=PI|18=PR|19=RJ|20=RN|21=RO|22=RS|23=SC|24=SE|25=SP|26=TO|27=RR
+
+ID_PLANOCONTA_PLC
+8
+
+*Pegar o ID em "Condominios->Plano de contas->Listar IDs dos planos de contas"
+
+DT_DIAVENCIMENTO_COND
+10
+
+*Data de vencimento
+
+ID_TIPOCOBRANCA_TCO
+1
+
+DT_DATAABERTURA_CB
+01/25/2021
+
+*Data de abertura da conta
+
+CONTASBANCARIAS[0][ID_BANCO_BANC]
+1
+
+*1=Banco do Brasil|4=Caixa Econômica Federal|6=Bradesco|10=Banco Itaú S.A.|12=Banco Santander|13=Banco Mercantil Brasil|16=Banco Safra|20=Banrisul|22=Sicredi|28=Bancoob|30=Banco Original|34=Nu Pagamentos S.A|38=C6 Bank|
+
+CONTASBANCARIAS[0][ST_NOME_BANC]
+Banco do Brasil
+
+*Nome do Banco
+
+CONTASBANCARIAS[0][ST_CONTA_CB]
+*Conta
+
+CONTASBANCARIAS[0][ST_NUMERO_AGB]
+*Agência
+
+CONTASBANCARIAS[0][ST_DESCRICAO_CB]
+Conta principal
+
+*Descrição da conta
+
+CONTASBANCARIAS[0][VL_SALDO_CB]
+0
+
+*Saldo inicial conta corrente
+
+CONTASBANCARIAS[0][FL_PRINCIPAL_CB]
+1
+
+Conta principal
+
+ST_COMPLEMENTO_COND
+Complemento
+
+ST_TELEFONE_COND
+Telefone
+
+Example Request
+Cadastrar novo condomínio
+View More
+javascript
+var myHeaders = new Headers();
+myHeaders.append("app_token", "AWUFqSZuXSBc");
+myHeaders.append("access_token", "rZXk9Vz9wcMN");
+
+var formdata = new FormData();
+formdata.append("ST_NOME_COND", "Cond API Teste");
+formdata.append("ST_FANTASIA_COND", "API Teste");
+formdata.append("ST_CPF_COND", "00130394000100");
+formdata.append("ST_LABEL_COND", "5524");
+formdata.append("ST_ENDERECO_COND", "Rua Joaquim Vilac");
+formdata.append("ST_NUMEROENDERECO_COND", "501");
+formdata.append("ST_BAIRRO_COND", "Jd.Teixeira");
+formdata.append("ST_CEP_COND", "13181-752");
+formdata.append("ST_CIDADE_COND", "Campinas");
+formdata.append("ST_ESTADO_COND", "25");
+formdata.append("ID_PLANOCONTA_PLC", "8");
+formdata.append("DT_DIAVENCIMENTO_COND", "10");
+formdata.append("DT_DATAABERTURA_CB", "01/25/2021");
+formdata.append("CONTASBANCARIAS[0][ID_BANCO_BANC]", "1");
+formdata.append("CONTASBANCARIAS[0][ST_NOME_BANC]", "Banco do Brasil");
+formdata.append("CONTASBANCARIAS[0][ST_CONTA_CB]", "");
+formdata.append("CONTASBANCARIAS[0][ST_NUMERO_AGB]", "");
+formdata.append("CONTASBANCARIAS[0][ST_DESCRICAO_CB]", "Conta principal");
+formdata.append("CONTASBANCARIAS[0][VL_SALDO_CB]", "0");
+formdata.append("CONTASBANCARIAS[0][FL_PRINCIPAL_CB]", "1");
+formdata.append("ST_COMPLEMENTO_COND", "");
+formdata.append("ST_TELEFONE_COND", "");
+
+var requestOptions = {
+  method: 'POST',
+  headers: myHeaders,
+  body: formdata,
+  redirect: 'follow'
+};
+
+fetch("https://api.superlogica.net/v2/condor/condominios", requestOptions)
+  .then(response => response.text())
+  .then(result => console.log(result))
+  .catch(error => console.log('error', error));
+Example Response
+Body
+Headers (0)
+No response body
+This request doesn't return any response body
+GET
+Listando composições do acordo
+https://api.superlogica.net/v2/condor/cobranca/index?apenasColunasPrincipais=1&semProcesso=0&comValoresAtualizados=1&status=2&ordenacao[0]=UNIDADE.ST_BLOCO_UNI ASC&ordenacao[1]=UNIDADE.ST_UNIDADE_UNI ASC&ordenacao[2]=RECEBIMENTO.DT_VENCIMENTO_RECB&id=1&comHonorarios=1&somenteComposicoesAcordo=1&comDadosDasContasEReceitas=1&comComposicoes=1&dtAtualizacao=05/16/2018&ids[0]=1&idCondominio=2
+Liste as composições do acordo a ser efetuado.
+-
+Utilize esta chamada para saber como preencher os dados dos parâmetros RECEITA_APROPRIACAO no momento da criação de um novo acordo
+
+HEADERS
+Content-Type
+application/json
+
+app_token
+AWUFqSZuXSBc
+
+access_token
+rZXk9Vz9wcMN
+
+PARAMS
+apenasColunasPrincipais
+1
+
+semProcesso
+0
+
+comValoresAtualizados
+1
+
+status
+2
+
+ordenacao[0]
+UNIDADE.ST_BLOCO_UNI ASC
+
+ordenacao[1]
+UNIDADE.ST_UNIDADE_UNI ASC
+
+ordenacao[2]
+RECEBIMENTO.DT_VENCIMENTO_RECB
+
+id
+1
+
+ID da unidade
+
+comHonorarios
+1
+
+somenteComposicoesAcordo
+1
+
+comDadosDasContasEReceitas
+1
+
+comComposicoes
+1
+
+dtAtualizacao
+05/16/2018
+
+Coloque sempre a data que estiver efetuando o acordo para que os valores das apropriações sejam calculados corretamente
+
+ids[0]
+1
+
+ID da cobrança
+
+idCondominio
+2
+
+ID do condomínio
+
+Example Request
+Listando composições do acordo
+View More
+javascript
+var myHeaders = new Headers();
+myHeaders.append("Content-Type", "application/json");
+myHeaders.append("app_token", "AWUFqSZuXSBc");
+myHeaders.append("access_token", "rZXk9Vz9wcMN");
+
+var requestOptions = {
+  method: 'GET',
+  headers: myHeaders,
+  redirect: 'follow'
+};
+
+fetch("https://api.superlogica.net/v2/condor/cobranca/index?apenasColunasPrincipais=1&semProcesso=0&comValoresAtualizados=1&status=2&ordenacao[0]=UNIDADE.ST_BLOCO_UNI ASC&ordenacao[1]=UNIDADE.ST_UNIDADE_UNI ASC&ordenacao[2]=RECEBIMENTO.DT_VENCIMENTO_RECB&id=1&comHonorarios=1&somenteComposicoesAcordo=1&comDadosDasContasEReceitas=1&comComposicoes=1&dtAtualizacao=05/16/2018&ids[0]=1&idCondominio=2", requestOptions)
+  .then(response => response.text())
+  .then(result => console.log(result))
+  .catch(error => console.log('error', error));
+200 OK
+Example Response
+Body
+Headers (11)
+View More
+json
+[
+  {
+    "receita_apropriacao": [
+      {
+        "st_conta_cont": "1.20",
+        "st_descricao_cont": " Acordo",
+        "total_receita": "624.7"
+      },
+      {
+        "st_conta_cont": "1.2",
+        "st_descricao_cont": " Juros",
+        "st_complemento_rec": "",
+        "total_receita": "0.21",
+        "encargo": "juros"
+      },
+      {
+        "st_conta_cont": "1.3",
+        "st_descricao_cont": " Multas",
+        "st_complemento_rec": "",
+        "total_receita": "12.49",
+        "encargo": "multa"
+      }
+    ]
+  }
+]
+GET
+Simulando as parcelas do acordo
+https://api.superlogica.net/v2/condor/acordos/simularparcelas?RECEITA_APROPRIACAO[0][ST_CONTA_CONT]=1.5&RECEITA_APROPRIACAO[0][ST_DESCRICAO_CONT]=1.5 Tarifa bancária&RECEITA_APROPRIACAO[0][ST_COMPLEMENTO_REC]&RECEITA_APROPRIACAO[0][VL_VALOR_REC]=12&RECEITA_APROPRIACAO[0][APROPRIARPRIMEIRO]=0&RECEITA_APROPRIACAO[1][ST_CONTA_CONT]=1.2&RECEITA_APROPRIACAO[1][ST_DESCRICAO_CONT]=1.2 Juros&RECEITA_APROPRIACAO[1][ST_COMPLEMENTO_REC]&RECEITA_APROPRIACAO[1][VL_VALOR_REC]=2.44&RECEITA_APROPRIACAO[1][APROPRIARPRIMEIRO]=0&RECEITA_APROPRIACAO[2][ST_CONTA_CONT]=1.3&RECEITA_APROPRIACAO[2][ST_DESCRICAO_CONT]=1.3 Multas&RECEITA_APROPRIACAO[2][ST_COMPLEMENTO_REC]&RECEITA_APROPRIACAO[2][VL_VALOR_REC]=0.24&RECEITA_APROPRIACAO[2][APROPRIARPRIMEIRO]=0&TOTAL_RECEITAAPRO=14.68&PRIORIZARHONORARIOS=0&SIMULA_TOTAL=14.68&SIMULA_ENTRADA=0&NM_PARCELA_ACO=3&FL_EMITIR_RECIBO=0&DT_PRIMEIRA_PARCELA=06/16/2018&ENTRADA[0][VALOR]=0& ENTRADA[0][ID_FORMAPAGAMENTO_RECB]&ENTRADA[0][VENCIMENTO]&PARCELAS[0][VENCIMENTO]&PARCELAS[0][VALOR]=0&PARCELAS[0][OBSERVACAO]&ALTERAR_ENCARGOS=0&NM_TXJUROS_COND=1&NM_TXMULTA_COND=2&NM_TXDESCONTO_RECB=0&ID_FORMA_RECB=1&ID_CONTABANCO_CB=55&DT_ACORDO_ACO=05/16/2018&ID_IMPRESSAO_FIMP&TIPO_ACORDO=0&ID_UNIDADE_UNI=4661&ID_CONDOMINIO_COND=32&ENTRADA[0][ID_FORMAPAGAMENTO_RECB]=
+Os campos de RECEITA_APROPRIACAO devem ser preenchidos com as composições obtidas no item anterior (Listando composições do acordo).
+Para cada conta categoria adicionada, aumente o array em 1, como nos parâmetros do exemplo abaixo. (RECEITA_APROPRIACAO[0], RECEITA_APROPRIACAO[1], etc)
+-
+O mesmo vale para o campo ENTRADA. (ENTRADA[0], ENTRADA[1], etc)
+-
+PRIORIZARHONORARIOS - 1 para receber honorários nas primeiras parcelas (Atenção, os honorários serão cobrados nas primeiras parcelas do acordo, se você inserir uma entrada ela também será composta por honorários com essa opção marcada.)
+-
+Utilize esta chamada para saber como preencher os dados dos parâmetros PARCELAS no momento da criação de um novo acordo
+
+HEADERS
+Content-Type
+application/json
+
+app_token
+AWUFqSZuXSBc
+
+access_token
+rZXk9Vz9wcMN
+
+PARAMS
+RECEITA_APROPRIACAO[0][ST_CONTA_CONT]
+1.5
+
+ID da conta categoria (ex: 1.5)
+
+RECEITA_APROPRIACAO[0][ST_DESCRICAO_CONT]
+1.5 Tarifa bancária
+
+(Opcional) Deixe em branco para usar automaticamente a descrição da conta categoria passado no ID do parâmetro ST_CONTA_CONT
+
+RECEITA_APROPRIACAO[0][ST_COMPLEMENTO_REC]
+(Opcional) Complemento da conta categoria selecionada
+
+RECEITA_APROPRIACAO[0][VL_VALOR_REC]
+12
+
+Valor do serviço
+
+RECEITA_APROPRIACAO[0][APROPRIARPRIMEIRO]
+0
+
+RECEITA_APROPRIACAO[1][ST_CONTA_CONT]
+1.2
+
+RECEITA_APROPRIACAO[1][ST_DESCRICAO_CONT]
+1.2 Juros
+
+RECEITA_APROPRIACAO[1][ST_COMPLEMENTO_REC]
+RECEITA_APROPRIACAO[1][VL_VALOR_REC]
+2.44
+
+RECEITA_APROPRIACAO[1][APROPRIARPRIMEIRO]
+0
+
+RECEITA_APROPRIACAO[2][ST_CONTA_CONT]
+1.3
+
+RECEITA_APROPRIACAO[2][ST_DESCRICAO_CONT]
+1.3 Multas
+
+RECEITA_APROPRIACAO[2][ST_COMPLEMENTO_REC]
+RECEITA_APROPRIACAO[2][VL_VALOR_REC]
+0.24
+
+RECEITA_APROPRIACAO[2][APROPRIARPRIMEIRO]
+0
+
+TOTAL_RECEITAAPRO
+14.68
+
+PRIORIZARHONORARIOS
+0
+
+1 - para receber honorários nas primeiras parcelas
+
+SIMULA_TOTAL
+14.68
+
+SIMULA_ENTRADA
+0
+
+NM_PARCELA_ACO
+3
+
+Número de parcelas que irá compor o acordo
+
+FL_EMITIR_RECIBO
+0
+
+DT_PRIMEIRA_PARCELA
+06/16/2018
+
+Vencimento da primeira parcela
+
+ENTRADA[0][VALOR]
+0
+
+Ao adicionar um valor de entrada, será criada uma parcela liquidada com o valor informado
+
+ENTRADA[0][ID_FORMAPAGAMENTO_RECB]
+Veja tabela abaixo para ID_FORMAPAGAMENTO_RECB
+
+ENTRADA[0][VENCIMENTO]
+PARCELAS[0][VENCIMENTO]
+PARCELAS[0][VALOR]
+0
+
+PARCELAS[0][OBSERVACAO]
+ALTERAR_ENCARGOS
+0
+
+Utilize (1) se for usar valores diferentes de taxas para este acordo
+
+NM_TXJUROS_COND
+1
+
+Taxa de juros (ex: 1) - Se utilizar um valor diferente do padrão, envie flag 1 no parâmetro ALTERAR_ENCARGOS
+
+NM_TXMULTA_COND
+2
+
+Taxa de multa (ex: 2) - Se utilizar um valor diferente do padrão, envie flag 1 no parâmetro ALTERAR_ENCARGOS
+
+NM_TXDESCONTO_RECB
+0
+
+Taxa de desconto (ex: 0) - Se utilizar um valor diferente do padrão, envie flag 1 no parâmetro ALTERAR_ENCARGOS
+
+ID_FORMA_RECB
+1
+
+Forma de recebimento
+
+ID_CONTABANCO_CB
+55
+
+ID da conta bancária
+
+DT_ACORDO_ACO
+05/16/2018
+
+Data de geração do acordo
+
+ID_IMPRESSAO_FIMP
+TIPO_ACORDO
+0
+
+ID_UNIDADE_UNI
+4661
+
+ID da unidade
+
+ID_CONDOMINIO_COND
+32
+
+ID do condomínio
+
+naosepararcomposicao
+2
+
+ENTRADA[0][ID_FORMAPAGAMENTO_RECB]
+Example Request
+Simulando as parcelas do acordo
+View More
+javascript
+var myHeaders = new Headers();
+myHeaders.append("Content-Type", "application/json");
+myHeaders.append("app_token", "AWUFqSZuXSBc");
+myHeaders.append("access_token", "rZXk9Vz9wcMN");
+
+var requestOptions = {
+  method: 'GET',
+  headers: myHeaders,
+  redirect: 'follow'
+};
+
+fetch("https://api.superlogica.net/v2/condor/acordos/simularparcelas?RECEITA_APROPRIACAO[0][ST_CONTA_CONT]=1.5&RECEITA_APROPRIACAO[0][ST_DESCRICAO_CONT]=1.5  Tarifa bancária&RECEITA_APROPRIACAO[0][ST_COMPLEMENTO_REC]&RECEITA_APROPRIACAO[0][VL_VALOR_REC]=12&RECEITA_APROPRIACAO[0][APROPRIARPRIMEIRO]=0&RECEITA_APROPRIACAO[1][ST_CONTA_CONT]=1.2&RECEITA_APROPRIACAO[1][ST_DESCRICAO_CONT]=1.2  Juros&RECEITA_APROPRIACAO[1][ST_COMPLEMENTO_REC]&RECEITA_APROPRIACAO[1][VL_VALOR_REC]=2.44&RECEITA_APROPRIACAO[1][APROPRIARPRIMEIRO]=0&RECEITA_APROPRIACAO[2][ST_CONTA_CONT]=1.3&RECEITA_APROPRIACAO[2][ST_DESCRICAO_CONT]=1.3  Multas&RECEITA_APROPRIACAO[2][ST_COMPLEMENTO_REC]&RECEITA_APROPRIACAO[2][VL_VALOR_REC]=0.24&RECEITA_APROPRIACAO[2][APROPRIARPRIMEIRO]=0&TOTAL_RECEITAAPRO=14.68&PRIORIZARHONORARIOS=0&SIMULA_TOTAL=14.68&SIMULA_ENTRADA=0&NM_PARCELA_ACO=3&FL_EMITIR_RECIBO=0&DT_PRIMEIRA_PARCELA=06/16/2018&ENTRADA[0][VALOR]=0& ENTRADA[0][ID_FORMAPAGAMENTO_RECB]&ENTRADA[0][VENCIMENTO]&PARCELAS[0][VENCIMENTO]&PARCELAS[0][VALOR]=0&PARCELAS[0][OBSERVACAO]&ALTERAR_ENCARGOS=0&NM_TXJUROS_COND=1&NM_TXMULTA_COND=2&NM_TXDESCONTO_RECB=0&ID_FORMA_RECB=1&ID_CONTABANCO_CB=55&DT_ACORDO_ACO=05/16/2018&ID_IMPRESSAO_FIMP&TIPO_ACORDO=0&ID_UNIDADE_UNI=4661&ID_CONDOMINIO_COND=32&ENTRADA[0][ID_FORMAPAGAMENTO_RECB]=", requestOptions)
+  .then(response => response.text())
+  .then(result => console.log(result))
+  .catch(error => console.log('error', error));
+200 OK
+Example Response
+Body
+Headers (11)
+View More
+json
+[
+  {
+    "vencimento": "06/16/2018",
+    "valor": "4.9",
+    "valorformatado": "4,90",
+    "encargos": "0",
+    "amortizacao": "0",
+    "valorcomjuros": "0",
+    "observacao": "Parcela 1 de 3"
+  },
+  {
+    "vencimento": "07/16/2018",
+    "valor": "4.89",
+    "valorformatado": "4,89",
+    "encargos": "0",
+    "amortizacao": "0",
+    "valorcomjuros": "0",
+    "observacao": "Parcela 2 de 3"
+  },
+  {
+    "vencimento": "08/16/2018",
+    "valor": "4.89",
+    "valorformatado": "4,89",
+    "encargos": "0",
+    "amortizacao": "0",
+    "valorcomjuros": "0",
+    "observacao": "Parcela 3 de 3"
+  }
+]
+PUT
+Desfazer acordo
+https://api.superlogica.net/v2/condor/acordos/desfazer
+HEADERS
+Content-Type
+application/x-www-form-urlencoded
+
+app_token
+AWUFqSZuXSBc
+
+access_token
+rZXk9Vz9wcMN
+
+Body
+urlencoded
+ID_ACORDO_ACO
+74
+
+ID do acordo
+
+Example Request
+Desfazer acordo
+View More
+javascript
+var myHeaders = new Headers();
+myHeaders.append("Content-Type", "application/x-www-form-urlencoded");
+myHeaders.append("app_token", "AWUFqSZuXSBc");
+myHeaders.append("access_token", "rZXk9Vz9wcMN");
+
+var urlencoded = new URLSearchParams();
+urlencoded.append("ID_ACORDO_ACO", "74");
+
+var requestOptions = {
+  method: 'PUT',
+  headers: myHeaders,
+  body: urlencoded,
+  redirect: 'follow'
+};
+
+fetch("https://api.superlogica.net/v2/condor/acordos/desfazer", requestOptions)
+  .then(response => response.text())
+  .then(result => console.log(result))
+  .catch(error => console.log('error', error));
+206 Partial Content
+Example Response
+Body
+Headers (11)
+json
+[
+  {
+    "status": "200",
+    "msg": "Acordo 74 cancelado com sucesso.",
+    "columnidname": "60"
+  }
+]
+PUT
+Alterar status de um processo
+https://api.superlogica.net/v2/condor/processos/alterarstatus
+HEADERS
+Content-Type
+application/x-www-form-urlencoded
+
+app_token
+AWUFqSZuXSBc
+
+access_token
+rZXk9Vz9wcMN
+
+Body
+urlencoded
+NOVO_STATUS_PROCESSO
+5
+
+Novo status do processo
+
+ID_PROCESSO_PROC
+96
+
+ID do processo
+
+ID_CONDOMINIO
+59
+
+ID do condomínio
+
+FL_STATUS_PROC
+4
+
+Status anterior
+
+Example Request
+Alterar status de um processo
+View More
+javascript
+var myHeaders = new Headers();
+myHeaders.append("Content-Type", "application/x-www-form-urlencoded");
+myHeaders.append("app_token", "AWUFqSZuXSBc");
+myHeaders.append("access_token", "rZXk9Vz9wcMN");
+
+var urlencoded = new URLSearchParams();
+urlencoded.append("NOVO_STATUS_PROCESSO", "5");
+urlencoded.append("ID_PROCESSO_PROC", "96");
+urlencoded.append("ID_CONDOMINIO", "59");
+urlencoded.append("FL_STATUS_PROC", "4");
+
+var requestOptions = {
+  method: 'PUT',
+  headers: myHeaders,
+  body: urlencoded,
+  redirect: 'follow'
+};
+
+fetch("https://api.superlogica.net/v2/condor/processos/alterarstatus", requestOptions)
+  .then(response => response.text())
+  .then(result => console.log(result))
+  .catch(error => console.log('error', error));
+Example Response
+Body
+Headers (0)
+No response body
+This request doesn't return any response body
+PUT
+Excluir processo
+https://api.superlogica.net/v2/condor/processos/delete
+HEADERS
+Content-Type
+application/x-www-form-urlencoded
+
+app_token
+AWUFqSZuXSBc
+
+access_token
+rZXk9Vz9wcMN
+
+Body
+urlencoded
+ID_PROCESSO_PROC
+5104
+
+ID do processo
+
+Example Request
+Excluir processo
+View More
+javascript
+var myHeaders = new Headers();
+myHeaders.append("Content-Type", "application/x-www-form-urlencoded");
+myHeaders.append("app_token", "AWUFqSZuXSBc");
+myHeaders.append("access_token", "rZXk9Vz9wcMN");
+
+var urlencoded = new URLSearchParams();
+urlencoded.append("ID_PROCESSO_PROC", "5104");
+
+var requestOptions = {
+  method: 'PUT',
+  headers: myHeaders,
+  body: urlencoded,
+  redirect: 'follow'
+};
+
+fetch("https://api.superlogica.net/v2/condor/processos/delete", requestOptions)
+  .then(response => response.text())
+  .then(result => console.log(result))
+  .catch(error => console.log('error', error));
+Example Response
+Body
+Headers (0)
+No response body
+This request doesn't return any response body
+PUT
+Invalidar uma cobrança
+https://api.superlogica.net/v2/condor/cobranca/update
+HEADERS
+Content-Type
+application/x-www-form-urlencoded
+
+app_token
+AWUFqSZuXSBc
+
+access_token
+rZXk9Vz9wcMN
+
+Body
+urlencoded
+FL_STATUS_RECB
+1
+
+*Status para invalidar cobrança
+
+id
+12234
+
+*ID da cobrança (ID_RECEBIMENTO_RECB)
+
+ID_CONDOMINIO
+32
+
+*ID do condomínio (Para conseguir esse valor use o endpoint do Condominios->Listar todos os condomínios)
+
+CANCELAR_RESERVA
+1 - Para cancelar a reserva vinculada (opcional)
+
+Example Request
+Invalidar uma cobrança
+View More
+javascript
+var myHeaders = new Headers();
+myHeaders.append("Content-Type", "application/x-www-form-urlencoded");
+myHeaders.append("app_token", "AWUFqSZuXSBc");
+myHeaders.append("access_token", "rZXk9Vz9wcMN");
+
+var urlencoded = new URLSearchParams();
+urlencoded.append("FL_STATUS_RECB", "1");
+urlencoded.append("id", "12234");
+urlencoded.append("ID_CONDOMINIO", "32");
+urlencoded.append("CANCELAR_RESERVA", "");
+
+var requestOptions = {
+  method: 'PUT',
+  headers: myHeaders,
+  body: urlencoded,
+  redirect: 'follow'
+};
+
+fetch("https://api.superlogica.net/v2/condor/cobranca/update", requestOptions)
+  .then(response => response.text())
+  .then(result => console.log(result))
+  .catch(error => console.log('error', error));
+Example Response
+Body
+Headers (0)
+No response body
+This request doesn't return any response body
+PUT
+Cancelar invalidação de uma cobrança
+https://api.superlogica.net/v2/condor/cobranca/desinvalidar
+HEADERS
+Content-Type
+application/x-www-form-urlencoded
+
+app_token
+AWUFqSZuXSBc
+
+access_token
+rZXk9Vz9wcMN
+
+Body
+urlencoded
+id
+12234
+
+*ID da cobrança (ID_RECEBIMENTO_RECB)
+
+ID_CONDOMINIO
+32
+
+*ID do condomínio (Para conseguir esse valor use o endpoint do Condominios->Listar todos os condomínios)
+
+Example Request
+Cancelar invalidação de uma cobrança
+View More
+javascript
+var myHeaders = new Headers();
+myHeaders.append("Content-Type", "application/x-www-form-urlencoded");
+myHeaders.append("app_token", "AWUFqSZuXSBc");
+myHeaders.append("access_token", "rZXk9Vz9wcMN");
+
+var urlencoded = new URLSearchParams();
+urlencoded.append("id", "12234");
+urlencoded.append("ID_CONDOMINIO", "32");
+
+var requestOptions = {
+  method: 'PUT',
+  headers: myHeaders,
+  body: urlencoded,
+  redirect: 'follow'
+};
+
+fetch("https://api.superlogica.net/v2/condor/cobranca/desinvalidar", requestOptions)
+  .then(response => response.text())
+  .then(result => console.log(result))
+  .catch(error => console.log('error', error));
+Example Response
+Body
+Headers (0)
+No response body
+This request doesn't return any response body
+PUT
+Adicionar etiquetas
+https://api.superlogica.net/v2/condor/arquivos/adicionaretiqueta
+HEADERS
+Content-Type
+application/x-www-form-urlencoded
+
+app_token
+AWUFqSZuXSBc
+
+access_token
+rZXk9Vz9wcMN
+
+PARAMS
+Body
+urlencoded
+idDocumento
+Id do arquivo
+
+idEtiqueta
+1
+
+Id da etiqueta
+
+Example Request
+Adicionar etiquetas
+View More
+javascript
+var myHeaders = new Headers();
+myHeaders.append("Content-Type", "application/x-www-form-urlencoded");
+myHeaders.append("app_token", "AWUFqSZuXSBc");
+myHeaders.append("access_token", "rZXk9Vz9wcMN");
+
+var urlencoded = new URLSearchParams();
+urlencoded.append("idDocumento", "");
+urlencoded.append("idEtiqueta", "1");
+
+var requestOptions = {
+  method: 'PUT',
+  headers: myHeaders,
+  body: urlencoded,
+  redirect: 'follow'
+};
+
+fetch("https://api.superlogica.net/v2/condor/arquivos/adicionaretiqueta", requestOptions)
+  .then(response => response.text())
+  .then(result => console.log(result))
+  .catch(error => console.log('error', error));
+Example Response
+Body
+Headers (0)
+No response body
+This request doesn't return any response body
+PUT
+Remover etiquetas
+https://api.superlogica.net/v2/condor/arquivos/removeetiqueta
+HEADERS
+Content-Type
+application/x-www-form-urlencoded
+
+app_token
+AWUFqSZuXSBc
+
+access_token
+rZXk9Vz9wcMN
+
+Body
+urlencoded
+idDocumento
+Id do arquivo
+
+idEtiqueta
+1
+
+Id da etiqueta
+
+Example Request
+Remover etiquetas
+View More
+javascript
+var myHeaders = new Headers();
+myHeaders.append("Content-Type", "application/x-www-form-urlencoded");
+myHeaders.append("app_token", "AWUFqSZuXSBc");
+myHeaders.append("access_token", "rZXk9Vz9wcMN");
+
+var urlencoded = new URLSearchParams();
+urlencoded.append("idDocumento", "");
+urlencoded.append("idEtiqueta", "1");
+
+var requestOptions = {
+  method: 'PUT',
+  headers: myHeaders,
+  body: urlencoded,
+  redirect: 'follow'
+};
+
+fetch("https://api.superlogica.net/v2/condor/arquivos/removeetiqueta", requestOptions)
+  .then(response => response.text())
+  .then(result => console.log(result))
+  .catch(error => console.log('error', error));
+Example Response
+Body
+Headers (0)
+No response body
+This request doesn't return any response body
+GET
+Listar malotes
+https://api.superlogica.net/v2/condor/malotes/index
+HEADERS
+Content-Type
+application/json
+
+app_token
+AWUFqSZuXSBc
+
+access_token
+rZXk9Vz9wcMN
+
+PARAMS
+id
+ID do malote
+
+COM_DADOS_DO_MALOTE
+1
+
+Exibe informações dos itens do malote
+
+dtInicio
+Data de início
+
+dtFim
+Data final
+
+pesquisa
+Pesquisar nos campos fornecedor, observação, descrição e nome do condomínio
+
+Example Request
+Response_200
+View More
+javascript
+var myHeaders = new Headers();
+myHeaders.append("Content-Type", "application/json");
+myHeaders.append("app_token", "AWUFqSZuXSBc");
+myHeaders.append("access_token", "rZXk9Vz9wcMN");
+
+var requestOptions = {
+  method: 'GET',
+  headers: myHeaders,
+  redirect: 'follow'
+};
+
+fetch("https://api.superlogica.net/v2/condor/unidades/index?idCondominio=2&exibirGruposDasUnidades=1&itensPorPagina=50&pagina=1&exibirDadosDosContatos=1&pesquisa=31735008656", requestOptions)
+  .then(response => response.text())
+  .then(result => console.log(result))
+  .catch(error => console.log('error', error));
+Example Response
+Body
+Headers (1)
+View More
+Text
+{
+  "id_condominio_cond": "32",
+  "st_nome_cond": "LeoCond1Estagio",
+  "st_fantasia_cond": "LeoCond1Estagio",
+  "tipo_proprietario": "1",
+  "id_proprietario": "4360",
+  "nome_proprietario": "Proprietário da unid. unid11",
+  "email_proprietario": "",
+  "telefone_proprietario": "",
+  "celular_proprietario": "",
+  "id_unidade_uni": "5058",
+  "id_condominio_cond1": "32",
+  "st_unidade_uni": "unid11",
+  "nm_fracao_uni": "",
+  "st_bloco_uni": "",
+  "vl_credito_uni": "0.00",
+  "st_sacado_uni": "Proprietário da unid. unid11",
+  "nm_abatimento_uni": "0.0000000000",
+  "st_sacado2_uni": "",
+  "nm_fracao_real_uni": "",
+  "tx_etiquetaprop_uni": "",
+  "tx_etiquetainq_uni": "",
+  "fl_statusfin_uni": "",
+  "tx_observacao_uni": "",
+  "st_metragem_uni": "",
+  "nm_vencimento_uni": "",
+  "st_senha_site_uni": "",
+  "st_identificacao_uni": "",
+  "fl_unidade_vazia_uni": "",
+  "fl_condoworkssincro_uni": "1",
+  "contatos": [
+    {
+      "id_contato_con": "4360",
+      "st_nome_con": "Proprietário da unid. unid11",
+      "st_telefone_con": "",
+      "st_email_con": "",
+      "st_fax_con": "",
+      "st_complemento_con": "unid11",
+      "st_endereco_con": "Avenida Presidente Washington Luiz",
+      "st_bairro_con": "Jardim Social",
+      "st_cep_con": "82520-000",
+      "st_cidade_con": "Curitiba",
+      "fl_notificacao_con": "",
+      "st_cpf_con": "",
+      "st_cgc_con": "",
+      "st_rg_con": "",
+      "st_chave_con": "",
+      "fl_pagamentopref_con": "",
+      "nm_cartao_con": "",
+      "fl_statuscartao_con": "",
+      "st_cartaobandeira_con": "",
+      "fl_pagamentopref_con1": "",
+      "st_banco_con": "",
+      "st_contabancaria_con": "",
+      "st_agencia_con": "",
+      "dt_nascimento_con": "",
+      "tipo": "1",
+      "st_nometiporesp_tres": "Proprietário Residente",
+      "st_nomecomercial_tres": "Proprietário/Lojista",
+      "fl_ordem_tres": "1",
+      "id_uf_uf": "18",
+      "st_estado_con": "PR",
+      "st_tipoentregacogranca_entr": "Portaria",
+      "id_tipoentregacogranca_entr": "2",
+      "id_unidade_uni": "5058",
+      "id_condominio_cond": "32",
+      "id_contato_con1": "4360",
+      "id_tiporesp_tres": "1",
+      "dt_entrada_res": "07/05/2017 00:00:00",
+      "dt_saida_res": "",
+      "nm_atualizacoes_res": "2",
+      "id_label_tres": "1",
+      "fl_cobrancaporemail_resp": "",
+      "fl_entregacobranca_resp": "2",
+      "fl_convocacao_res": "",
+      "fl_etiqueta_res": "",
+      "fl_notfinanceira_res": "",
+      "nm_cartao_resp": "",
+      "nm_mescartaovencimento_resp": "",
+      "nm_anocartaovencimento_resp": "",
+      "nm_cartaocodseg_resp": "",
+      "nm_versaomongo_resp": "2",
+      "temponaunidade": "9 meses.",
+      "forma_recebimento_formatada": [
+        {
+          "fl_pagamentopref_con": "0",
+          "descricao": "Boleto bancário",
+          "fl_principal": "1"
+        }
+      ],
+      "acesso_area_condomino": ""
+    }
+  ],
+  "nome_formatado": "<span class=cliente><a title=\"Prop.: Proprietário da unid. unid11 unid11\" href=\"http://adrielymarques.superlogica.net/clients/condor/unidades/id/5058?exibirDadosDosContatos=1&idCondominio=32\" comportamentos=\"hint\"><span class=nome>unid11</span></a></span>"
+}
+POST
+Cadastrar malote
+https://api.superlogica.net/v2/condor/malotes/put
+HEADERS
+app_token
+AWUFqSZuXSBc
+
+access_token
+rZXk9Vz9wcMN
+
+Body
+formdata
+salvar
+1
+
+Salvar malote? 0 - Não 1 - Sim
+
+FL_STATUS_MLT
+0
+
+Status do malote 0 - Não foi despachado 1 - Despachado
+
+ST_NOME_ENTREGA_CALC
+Responsável pela entrega
+
+FL_AOSCUIDADOSDE_MLT
+0 - Síndico 1 - Porteiro 2 - Zelador 3 - Todos do Conselho 4 - Síndico e Conselho 5 - Outros
+
+ID_RESPONSAVEL_ENTREGA_MLT
+ID do responsável pela entrega (ID_USUARIO_USU)
+
+ID_CONDOMINIO_COND
+ID do condomínio
+
+NM_LACRE_IDA_MLT
+Número do lacre de ida
+
+NM_LACRE_VOLTA_MLT
+Número do lacre de volta
+
+ST_OBSERVACAO_GERACAO_MLT
+Texto de observação
+
+SalvarDespachar
+Já foi despachado? 0 - Não 1 - Sim
+
+MALOTE_ITENS[0][FL_RETORNO_MTI]
+0 - Próx. malote 1 - Não Retornar 2 - Personalizar 3 - 3 dias 7 - 7 dias 15 - 15 dias 30 - 1 mês
+
+MALOTE_ITENS[0][FL_TIPO_MTI]
+0 - Documento 1 - Cheque
+
+MALOTE_ITENS[0][ST_DESCRICAO_MTI]
+Descrição do item
+
+Example Request
+Response_200
+View More
+javascript
+var myHeaders = new Headers();
+myHeaders.append("app_token", "AWUFqSZuXSBc");
+myHeaders.append("access_token", "rZXk9Vz9wcMN");
+
+var formdata = new FormData();
+formdata.append("ST_UNIDADE_UNI", "");
+formdata.append("ID_CONDOMINIO_COND", "");
+formdata.append("ST_BLOCO_UNI", "");
+formdata.append("ST_METRAGEM_UNI", "");
+formdata.append("NM_FRACAO_UNI", "");
+formdata.append("NM_ABATIMENTO_UNI", "");
+
+var requestOptions = {
+  method: 'POST',
+  headers: myHeaders,
+  body: formdata,
+  redirect: 'follow'
+};
+
+fetch("https://api.superlogica.net/v2/condor/unidades/post", requestOptions)
+  .then(response => response.text())
+  .then(result => console.log(result))
+  .catch(error => console.log('error', error));
+Example Response
+Body
+Headers (1)
+View More
+Text
+{
+  "status": "200",
+  "msg": " SuaUnid A - Sucesso",
+  "id_unidade_uni": "5097",
+  "id_contato_con": "4403",
+  "id_condominio_cond": "1",
+  "st_bloco_uni": "A",
+  "st_metragem_uni": "10",
+  "nm_fracao_uni": "1.0000000000",
+  "nm_abatimento_uni": "1.0000000000",
+  "id_proprietario_con": "",
+  "id_inquilino_con": "",
+  "tx_etiquetaprop_uni": "",
+  "tx_etiquetainq_uni": "",
+  "grupos_unidade": ""
+}
+GET
+Listar dados pagamento favorecido
+https://api.superlogica.net/v2/condor/contatofavorecido/index?comStatus=pendentes&idFornecedor=1507
+HEADERS
+app_token
+AWUFqSZuXSBc
+
+access_token
+rZXk9Vz9wcMN
+
+PARAMS
+comStatus
+pendentes
+
+idFornecedor
+1507
+
+Example Request
+Listar dados pagamento favorecido
+View More
+javascript
+var myHeaders = new Headers();
+myHeaders.append("app_token", "AWUFqSZuXSBc");
+myHeaders.append("access_token", "rZXk9Vz9wcMN");
+
+var requestOptions = {
+  method: 'GET',
+  headers: myHeaders,
+  redirect: 'follow'
+};
+
+fetch("https://api.superlogica.net/v2/condor/contatofavorecido/index?comStatus=pendentes&idFornecedor=1507", requestOptions)
+  .then(response => response.text())
+  .then(result => console.log(result))
+  .catch(error => console.log('error', error));
+Example Response
+Body
+Headers (0)
+No response body
+This request doesn't return any response body
+POST
+Cadastrar nova despesa
+https://api.superlogica.net/v2/condor/despesas/
+HEADERS
+Content-Type
+application/x-www-form-urlencoded
+
+app_token
+AWUFqSZuXSBc
+
+access_token
+rZXk9Vz9wcMN
+
+Body
+urlencoded
+ID_CONDOMINIO_COND
+80
+
+*ID do condomínio
+
+ST_NOME_CON
+Fornecedor
+
+*Nome do Fornecedor
+
+ID_CONTATO_CON
+1507
+
+*ID do Fornecedor (Para conseguir esse valor use o endpoint do Despesas ->Listar favorecidos)
+
+ST_NOMERECEBEDOR_FAV
+Favorecido
+
+Nome do Favorecido
+
+ID_FAVORECIDO_CON
+1507
+
+ID do Favorecido (Para conseguir esse valor use o endpoint do Despesas ->Listar favorecidos)
+
+DT_VENCIMENTOPRIMEIRAPARCELA
+01/19/2023
+
+*Data de vencimento
+
+ID_FORMA_PAG
+0
+
+*ID Forma pagamento (0 Boleto | 1 Cheque | 2 Dinheiro | 3 Cartão de crédito | 4 Cartão de débito | 7 Débito automático | 8 Trans. bancária | 9 Doc/Ted | 10 Outros | 12 Pix | 13 DCTFWeb))
+
+DADOS_PAGAMENTOS
+teste
+
+Dados Pagamento (Para conseguir esse valor use o endpoint do Despesas -> Listar dados pagamento favorecido " DADOS_PAGAMENTOS = st_nomerecebedor")
+
+ID_FAVORECIDO_FAV
+32
+
+ID conta pagamento cadastrada (Este campo deve ser enviado caso o DADOS_PAGAMENTOS for passado, para conseguir esse valor use o endpoint do Despesas -> Listar dados pagamento favorecido)
+
+DT_DESPESA_DES
+01/19/2023
+
+Data do documento
+
+ID_TIPO_DOC
+Tipo (1 Nota Fiscal | 2 Imposto | 3 Fatura | 4 Recibo | 5 Cupom Fiscal | 6 Outros | 7 Folha de pagamento)
+
+ST_DOCUMENTO_DES
+Número documento
+
+ST_SERIENOTA_DES
+Série da nota
+
+APROPRIACAO[0][ST_CONTA_CONT]
+2.1.6
+
+*Conta (categoria) (Para conseguir esse valor Condominios -> Listar contas de um plano de contas específico)
+
+APROPRIACAO[0][ST_DESCRICAO_CONT]
+2.1.6 Adiantamento Décimo Terceiro Salário
+
+*Conta (categoria) (Para conseguir esse valor Condominios -> Listar contas de um plano de contas específico)
+
+APROPRIACAO[0][ST_COMPLEMENTO_APRO]
+Complemento
+
+APROPRIACAO[0][VL_VALOR_PDES]
+126
+
+Valor
+
+APROPRIACAO[0][ST_NOMEGRUPOSALDO_GS]
+Ordinário
+
+Grupo de saldo padrão
+
+APROPRIACAO[0][ID_GRUPOSALDO_GS]
+1
+
+ID grupo saldo
+
+RETENCOES[0][ID_RV2_IMPOSTO_DES]
+ID Imposto (Para conseguir esse valor use o endpoint Listar impostos )
+
+RETENCOES[0][DT_VENCIMENTO_PDES]
+Vencimento
+
+RETENCOES[0][FL_RETERIMPOSTO_DES]
+0
+
+Reter imposto (0- Não | 1-Sim ) Se enviar 1, o valor da retenção será subtraído do valor total da despesa.
+
+RETENCOES[0][ST_COMPLEMENTO_PDES]
+Complemento
+
+RETENCOES[0][ST_CODIGOBARRAS_PDES]
+Código de Barras
+
+CHECK_LIQUIDAR_TODOS_CH
+Liquidar (0 - Não| 1 - Sim )
+
+DT_LIQUIDACAO_PDES
+Data liquidação (E necessario informar o valor para CHECK_LIQUIDAR_TODOS_CH = 1)
+
+VL_DESCONTO_PDES
+Desconto (E necessario informar o valor para CHECK_LIQUIDAR_TODOS_CH = 1)
+
+VL_MULTA_PDES
+Multa (E necessario informar o valor para CHECK_LIQUIDAR_TODOS_CH = 1)
+
+VL_JUROS_PDES
+Juros (E necessario informar o valor para CHECK_LIQUIDAR_TODOS_CH = 1)
+
+VL_PAGO
+Pago (E necessario informar o valor para CHECK_LIQUIDAR_TODOS_CH = 1)
+
+FL_ACAO_IMPRESSAO
+1
+
+Ação (1 Apenas registrar | 2 Imprimir agora | 3 Imprimir depois em lote)
+
+NM_NUMERO_CH
+Número do cheque
+
+ID_CONTABANCO_CB
+138
+
+Conta bancária
+
+ST_ENVELOPEETIQUETA_PDES
+Etiqueta Paybox
+
+ARQUIVOS[0][ID_ARQUIVO_ARQ]
+51
+
+Arquivo vinculado a esta despesa
+
+FL_RECORRENTE_DES
+-1
+
+Despesa recorrente (-1 Auto (recomendado) | 0 Extraordinária | 2 Recorrente variável | 1 Recorrente fixa)
+
+FL_RECORRENTEMANUAL_DES
+1
+
+*Para criar despesas recorrentes (fixas ou variáveis) é necessário informar este parâmetro.
+
+Example Request
+Cadastrar nova despesa
+View More
+javascript
+var myHeaders = new Headers();
+myHeaders.append("Content-Type", "application/x-www-form-urlencoded");
+myHeaders.append("app_token", "AWUFqSZuXSBc");
+myHeaders.append("access_token", "rZXk9Vz9wcMN");
+
+var urlencoded = new URLSearchParams();
+urlencoded.append("ID_CONDOMINIO_COND", "80");
+urlencoded.append("ST_NOME_CON", "Fornecedor");
+urlencoded.append("ID_CONTATO_CON", "1507");
+urlencoded.append("ST_NOMERECEBEDOR_FAV", "Favorecido");
+urlencoded.append("ID_FAVORECIDO_CON", "1507");
+urlencoded.append("DT_VENCIMENTOPRIMEIRAPARCELA", "01/19/2023");
+urlencoded.append("ID_FORMA_PAG", "0");
+urlencoded.append("DADOS_PAGAMENTOS", "teste");
+urlencoded.append("ID_FAVORECIDO_FAV", "32");
+urlencoded.append("DT_DESPESA_DES", "01/19/2023");
+urlencoded.append("ID_TIPO_DOC", "");
+urlencoded.append("ST_DOCUMENTO_DES", "");
+urlencoded.append("ST_SERIENOTA_DES", "");
+urlencoded.append("APROPRIACAO[0][ST_CONTA_CONT]", "2.1.6");
+urlencoded.append("APROPRIACAO[0][ST_DESCRICAO_CONT]", "2.1.6 Adiantamento Décimo Terceiro Salário");
+urlencoded.append("APROPRIACAO[0][ST_COMPLEMENTO_APRO]", "");
+urlencoded.append("APROPRIACAO[0][VL_VALOR_PDES]", "126");
+urlencoded.append("APROPRIACAO[0][ST_NOMEGRUPOSALDO_GS]", "Ordinário");
+urlencoded.append("APROPRIACAO[0][ID_GRUPOSALDO_GS]", "1");
+urlencoded.append("RETENCOES[0][ID_RV2_IMPOSTO_DES]", "");
+urlencoded.append("RETENCOES[0][DT_VENCIMENTO_PDES]", "");
+urlencoded.append("RETENCOES[0][FL_RETERIMPOSTO_DES]", "0");
+urlencoded.append("RETENCOES[0][ST_COMPLEMENTO_PDES]", "");
+urlencoded.append("RETENCOES[0][ST_CODIGOBARRAS_PDES]", "");
+urlencoded.append("CHECK_LIQUIDAR_TODOS_CH", "");
+urlencoded.append("DT_LIQUIDACAO_PDES", "");
+urlencoded.append("VL_DESCONTO_PDES", "");
+urlencoded.append("VL_MULTA_PDES", "");
+urlencoded.append("VL_JUROS_PDES", "");
+urlencoded.append("VL_PAGO", "");
+urlencoded.append("FL_ACAO_IMPRESSAO", "1");
+urlencoded.append("NM_NUMERO_CH", "");
+urlencoded.append("ID_CONTABANCO_CB", "138");
+urlencoded.append("ST_ENVELOPEETIQUETA_PDES", "");
+urlencoded.append("ARQUIVOS[0][ID_ARQUIVO_ARQ]", "51");
+urlencoded.append("FL_RECORRENTE_DES", "-1");
+urlencoded.append("FL_RECORRENTEMANUAL_DES", "1");
+
+var requestOptions = {
+  method: 'POST',
+  headers: myHeaders,
+  body: urlencoded,
+  redirect: 'follow'
+};
+
+fetch("https://api.superlogica.net/v2/condor/despesas/", requestOptions)
+  .then(response => response.text())
+  .then(result => console.log(result))
+  .catch(error => console.log('error', error));
+Example Response
+Body
+Headers (0)
+No response body
+This request doesn't return any response body
+PUT
+Excluir despesa
+https://api.superlogica.net/v2/condor/despesas/delete
+HEADERS
+Content-Type
+application/x-www-form-urlencoded
+
+app_token
+AWUFqSZuXSBc
+
+access_token
+rZXk9Vz9wcMN
+
+Body
+urlencoded
+ID_PARCELA_PDES
+452
+
+Example Request
+Excluir despesa
+View More
+javascript
+var myHeaders = new Headers();
+myHeaders.append("Content-Type", "application/x-www-form-urlencoded");
+myHeaders.append("app_token", "AWUFqSZuXSBc");
+myHeaders.append("access_token", "rZXk9Vz9wcMN");
+
+var urlencoded = new URLSearchParams();
+urlencoded.append("ID_PARCELA_PDES", "452");
+
+var requestOptions = {
+  method: 'PUT',
+  headers: myHeaders,
+  body: urlencoded,
+  redirect: 'follow'
+};
+
+fetch("https://api.superlogica.net/v2/condor/despesas/delete", requestOptions)
+  .then(response => response.text())
+  .then(result => console.log(result))
+  .catch(error => console.log('error', error));
+Example Response
+Body
+Headers (0)
+No response body
+This request doesn't return any response body
+PUT
+Marcar despesa para processar remessa
+https://api.superlogica.net/v2/condor/despesas/post
+HEADERS
+Content-Type
+application/x-www-form-urlencoded
+
+app_token
+AWUFqSZuXSBc
+
+access_token
+rZXk9Vz9wcMN
+
+Body
+urlencoded
+ID_PARCELA_PDES
+453
+
+ID da parcela
+
+FL_REMESSASTATUS_PDES
+1
+
+1 - Marcar para processar
+
+ID_CONDOMINIO_COND
+32
+
+*ID do condomínio (Para encontrar um condomínio específico use o endpoint do Condominios->Listar todos os condomínios)
+
+ID_DESPESA_DES
+439
+
+ID da despesa
+
+Example Request
+Marcar despesa para processar remessa
+View More
+javascript
+var myHeaders = new Headers();
+myHeaders.append("Content-Type", "application/x-www-form-urlencoded");
+myHeaders.append("app_token", "AWUFqSZuXSBc");
+myHeaders.append("access_token", "rZXk9Vz9wcMN");
+
+var urlencoded = new URLSearchParams();
+urlencoded.append("ID_PARCELA_PDES", "453");
+urlencoded.append("FL_REMESSASTATUS_PDES", "1");
+urlencoded.append("ID_CONDOMINIO_COND", "32");
+urlencoded.append("ID_DESPESA_DES", "439");
+
+var requestOptions = {
+  method: 'PUT',
+  headers: myHeaders,
+  body: urlencoded,
+  redirect: 'follow'
+};
+
+fetch("https://api.superlogica.net/v2/condor/despesas/post", requestOptions)
+  .then(response => response.text())
+  .then(result => console.log(result))
+  .catch(error => console.log('error', error));
+Example Response
+Body
+Headers (0)
+No response body
+This request doesn't return any response body
+PUT
+Desmarcar despesa para processar remessa
+https://api.superlogica.net/v2/condor/despesas/post
+HEADERS
+Content-Type
+application/x-www-form-urlencoded
+
+app_token
+AWUFqSZuXSBc
+
+access_token
+rZXk9Vz9wcMN
+
+Body
+urlencoded
+ID_PARCELA_PDES
+453
+
+ID da parcela
+
+FL_REMESSASTATUS_PDES
+0
+
+0 - Desmarcar para processar
+
+ID_CONDOMINIO_COND
+32
+
+ID do condomínio
+
+ID_DESPESA_DES
+439
+
+ID da despesa
+
+Example Request
+Desmarcar despesa para processar remessa
+View More
+javascript
+var myHeaders = new Headers();
+myHeaders.append("Content-Type", "application/x-www-form-urlencoded");
+myHeaders.append("app_token", "AWUFqSZuXSBc");
+myHeaders.append("access_token", "rZXk9Vz9wcMN");
+
+var urlencoded = new URLSearchParams();
+urlencoded.append("ID_PARCELA_PDES", "453");
+urlencoded.append("FL_REMESSASTATUS_PDES", "0");
+urlencoded.append("ID_CONDOMINIO_COND", "32");
+urlencoded.append("ID_DESPESA_DES", "439");
+
+var requestOptions = {
+  method: 'PUT',
+  headers: myHeaders,
+  body: urlencoded,
+  redirect: 'follow'
+};
+
+fetch("https://api.superlogica.net/v2/condor/despesas/post", requestOptions)
+  .then(response => response.text())
+  .then(result => console.log(result))
+  .catch(error => console.log('error', error));
+Example Response
+Body
+Headers (0)
+No response body
+This request doesn't return any response body
+GET
+Listar favorecidos
+https://api.superlogica.net/v2/condor/fornecedores/index?contatosDoTipo=fornecedores&itensPorPagina=50&pagina=1
+HEADERS
+Content-Type
+application/json
+
+app_token
+AWUFqSZuXSBc
+
+access_token
+rZXk9Vz9wcMN
+
+PARAMS
+contatosDoTipo
+fornecedores
+
+fornecedores - Para listagem de favorecidos
+
+itensPorPagina
+50
+
+Quantidade de itens retornados pela requisição. Limite máximo 50
+
+pagina
+1
+
+Página atual, usado em conjunto com o parâmetro itensPorPagina
+
+Example Request
+Listar favorecidos
+View More
+javascript
+var myHeaders = new Headers();
+myHeaders.append("Content-Type", "application/json");
+myHeaders.append("app_token", "AWUFqSZuXSBc");
+myHeaders.append("access_token", "rZXk9Vz9wcMN");
+
+var requestOptions = {
+  method: 'GET',
+  headers: myHeaders,
+  redirect: 'follow'
+};
+
+fetch("https://api.superlogica.net/v2/condor/fornecedores/index?contatosDoTipo=fornecedores&itensPorPagina=50&pagina=1", requestOptions)
+  .then(response => response.text())
+  .then(result => console.log(result))
+  .catch(error => console.log('error', error));
+Example Response
+Body
+Headers (0)
+No response body
+This request doesn't return any response body
+POST
+Cadastrar favorecido
+https://api.superlogica.net/v2/condor/fornecedores/?ID_CONDOMINIO_COND=80&ID_CONTATO_CON=&ST_CPF_CON=&ST_NOME_CON=&ST_FANTASIA_CON=&ST_INSCRICAOMUNICIPAL_CON=&ST_RG_CON=&ST_ORGAOEMISSOR_CON=&ST_TELEFONE_CON=&ST_FAX_CON=&ST_BAIRRO_CON=&ST_EMAIL_CON=&ST_CEP_CON=&ST_ENDERECO_CON=&ST_NUMEROENDERECO_CON=&ST_CIDADE_CON=&ST_ESTADO_CON=&ST_COMPLEMENTO_CON=&ST_INSS_CON=&NM_RPASEQUENCIAL_CON=&ID_TIPOCONTATO_TCON=0&ID_FORMA_PAG=&ST_AGENCIA_CON=&ST_BANCO_CON=&ST_CONTABANCARIA_CON=&FL_TIPOCONTA_CON=&ST_OPERACAO_CON=&CONTATO_IMPOSTO[0][ID_RV2_COD_IMP]=&CONTATO_IMPOSTO[0][ST_RV2_NOME_IMP]=&CONTATO_IMPOSTO[0][VALOR_ALIQUOTA]=0&CONTATO_IMPOSTO[0][NM_RV2_ALIQUOTA_CIMP]=&FAVORECIDO_PIX[0][FL_TIPOCHAVE_PIX]=&FAVORECIDO_PIX[0][ST_CHAVE_PIX]=
+HEADERS
+app_token
+AWUFqSZuXSBc
+
+access_token
+rZXk9Vz9wcMN
+
+PARAMS
+ID_CONDOMINIO_COND
+80
+
+*ID do condomínio (Para conseguir esse valor use o endpoint do Condominios->Listar todos os condomínios)
+
+ID_CONTATO_CON
+Caso queira utilizar o contato de outro fornecedor, informe o ID_CONTATO_CON
+
+ST_CPF_CON
+CPF/CNPJ do Fornecedor
+
+ST_NOME_CON
+*Nome do fornecedor
+
+ST_FANTASIA_CON
+Nome fantasia
+
+ST_INSCRICAOMUNICIPAL_CON
+Inscrição Estadual/Municipal
+
+ST_RG_CON
+RG
+
+ST_ORGAOEMISSOR_CON
+Orgão Emissor
+
+ST_TELEFONE_CON
+Telefone
+
+ST_FAX_CON
+Celular (DDD+Número)
+
+ST_BAIRRO_CON
+Bairro
+
+ST_EMAIL_CON
+Email
+
+ST_CEP_CON
+CEP
+
+ST_ENDERECO_CON
+Endereco
+
+ST_NUMEROENDERECO_CON
+Numero
+
+ST_CIDADE_CON
+Cidade
+
+ST_ESTADO_CON
+Estado
+
+ST_COMPLEMENTO_CON
+Complemento
+
+ST_INSS_CON
+INSS
+
+NM_RPASEQUENCIAL_CON
+RPA
+
+ID_TIPOCONTATO_TCON
+0
+
+Tipo do contato (0 = Fornecedor|1 = Condômino | 2 = Outros )
+ID_FORMA_PAG
+Forma de pagamento preferencial (0 = Boleto| 1 = Cheque| 2 = Dinheiro| 3 = Cartão de crédito| 4 = Cartão de débito| 7 = Débito automático| 8 = Trans. bancária| 9 = Doc/Ted| 10 = Outros| 12 = Pix| 13 = DCTFWeb)
+
+ST_AGENCIA_CON
+Agência
+
+ST_BANCO_CON
+Banco
+
+ST_CONTABANCARIA_CON
+Conta (Com dígito)
+
+FL_TIPOCONTA_CON
+Tipo da conta (0 = Conta corrent | 1 = Poupança)
+
+ST_OPERACAO_CON
+Operação
+
+CONTATO_IMPOSTO[0][ID_RV2_COD_IMP]
+Id Imposto (Para conseguir esse valor use o endpoint Listar impostos )
+
+CONTATO_IMPOSTO[0][ST_RV2_NOME_IMP]
+Nome imposto (Para conseguir esse valor use o endpoint Listar impostos )
+
+CONTATO_IMPOSTO[0][VALOR_ALIQUOTA]
+0
+
+Alíquota (0 = Alíquota padrão | 1 = Alíquota deste fornecedor)
+
+CONTATO_IMPOSTO[0][NM_RV2_ALIQUOTA_CIMP]
+Alíquota(%) (Preencher esse campo caso o campo CONTATO_IMPOSTO[0][VALOR_ALIQUOTA] seja preenchido com o valor 1 = Alíquota deste fornecedor)
+
+FAVORECIDO_PIX[0][FL_TIPOCHAVE_PIX]
+Tipo de chave (0 = nenhuma|1 = CPF | 2 = CNPJ| 3 = Celular| 4 = Aleatória)
+
+FAVORECIDO_PIX[0][ST_CHAVE_PIX]
+Chave para endereçamento
+
+Example Request
+Cadastrar favorecido
+View More
+javascript
+var myHeaders = new Headers();
+myHeaders.append("app_token", "AWUFqSZuXSBc");
+myHeaders.append("access_token", "rZXk9Vz9wcMN");
+
+var requestOptions = {
+  method: 'POST',
+  headers: myHeaders,
+  redirect: 'follow'
+};
+
+fetch("https://api.superlogica.net/v2/condor/fornecedores/?ID_CONDOMINIO_COND=80&ID_CONTATO_CON=&ST_CPF_CON=&ST_NOME_CON=&ST_FANTASIA_CON=&ST_INSCRICAOMUNICIPAL_CON=&ST_RG_CON=&ST_ORGAOEMISSOR_CON=&ST_TELEFONE_CON=&ST_FAX_CON=&ST_BAIRRO_CON=&ST_EMAIL_CON=&ST_CEP_CON=&ST_ENDERECO_CON=&ST_NUMEROENDERECO_CON=&ST_CIDADE_CON=&ST_ESTADO_CON=&ST_COMPLEMENTO_CON=&ST_INSS_CON=&NM_RPASEQUENCIAL_CON=&ID_TIPOCONTATO_TCON=0&ID_FORMA_PAG=&ST_AGENCIA_CON=&ST_BANCO_CON=&ST_CONTABANCARIA_CON=&FL_TIPOCONTA_CON=&ST_OPERACAO_CON=&CONTATO_IMPOSTO[0][ID_RV2_COD_IMP]=&CONTATO_IMPOSTO[0][ST_RV2_NOME_IMP]=&CONTATO_IMPOSTO[0][VALOR_ALIQUOTA]=0&CONTATO_IMPOSTO[0][NM_RV2_ALIQUOTA_CIMP]=&FAVORECIDO_PIX[0][FL_TIPOCHAVE_PIX]=&FAVORECIDO_PIX[0][ST_CHAVE_PIX]=", requestOptions)
+  .then(response => response.text())
+  .then(result => console.log(result))
+  .catch(error => console.log('error', error));
+Example Response
+Body
+Headers (0)
+No response body
+This request doesn't return any response body
+PUT
+Editar favorecido
+https://api.superlogica.net/v2/condor/fornecedores/
+HEADERS
+app_token
+AWUFqSZuXSBc
+
+access_token
+rZXk9Vz9wcMN
+
+Body
+urlencoded
+ID_CONDOMINIO_COND
+*ID do condomínio (Para conseguir esse valor use o endpoint do Condominios->Listar todos os condomínios)
+
+ID_CONTATO_CON
+4257
+
+*Obrigatório informar o ID_CONTATO_CON
+
+ST_CPF_CON
+CPF/CNPJ do fornecedor
+
+ST_IDENTIFICADOREXTERNO_CON
+Identificador
+
+ST_NOME_CON
+*Nome do fornecedor ou contato
+
+ST_FANTASIA_CON
+Nome fantasia
+
+ST_RG_CON
+RG
+
+ST_ORGAOEMISSOR_CON
+Orgão Emissor
+
+ST_INSCRICAOMUNICIPAL_CON
+Inscrição Estadual/Municipal
+
+ST_INSS_CON
+INSS
+
+NM_RPASEQUENCIAL_CON
+RPA
+
+ID_TIPOCONTATO_TCON
+Tipo do contato (0 = Fornecedor|1 = Condômino | 2 = Outros )
+ST_FAX_CON
+Celular (DDD+Número)
+
+ST_TELEFONE_CON
+Telefone
+
+ST_EMAIL_CON
+Email
+
+ST_CEP_CON
+CEP
+
+ST_ENDERECO_CON
+Endereço
+
+ST_NUMEROENDERECO_CON
+Número
+
+ST_COMPLEMENTO_CON
+Complemento
+
+ST_BAIRRO_CON
+Bairro
+
+ST_CIDADE_CON
+Cidade
+
+ST_ESTADO_CON
+Estado (1 = AC | 2 = AL | 3 = AM | 4 = AP | 5 = BA | 6 = CE | 7 = DF | 8 = ES | 9 = GO | 10 = MA | 11 = MG | 12 = MS | 13 = MT | 14 = PA | 15 = PB | 16 = PE | 17 = PI | 18 = PR | 19 = RJ | 20 = RN | 21 = RO | 22 = RS | 23 = SC | 24 = SE | 25 = SP | 26 = TO | 27 = RR )
+
+FL_RECEBEDOR_CON
+Pagar para outro res CPF/CNPJ (0 | 1) (Este campo deve ser enviado caso os dados de pagamento seja para outra pessoa diferente do cadastro)
+
+ST_CPFCNPJRECEBEDOR_CON
+CPF/CNPJ do Recebedor
+
+ST_NOMERECEBEDOR_CON
+Nome do Recebedor
+
+ST_BANCO_CON
+Banco
+
+ST_AGENCIA_CON
+Agência
+
+ST_CONTABANCARIA_CON
+Conta (Com dígito)
+
+ID_FORMA_PAG
+Forma de pagamento preferencial (0 = Boleto| 1 = Cheque| 2 = Dinheiro| 3 = Cartão de crédito| 4 = Cartão de débito| 7 = Débito automático| 8 = Trans. bancária| 9 = Doc/Ted| 10 = Outros| 12 = Pix| 13 = DCTFWeb)
+
+FL_TIPOCONTA_CON
+Tipo da conta (0 = Conta corrente| 1 = Poupança)
+
+ST_OPERACAO_CON
+Operação
+
+CONTATO_IMPOSTO[0][ID_IMPOSTO_CIMP]
+Id Imposto cadastrado para o fornecedor (Usar esse campo caso for editar um imposto cadastrado para fornecedor que irá alterar)
+
+CONTATO_IMPOSTO[0][ID_RV2_COD_IMP]
+id imposto (Para conseguir esse valor use o endpoint Listar impostos )
+
+CONTATO_IMPOSTO[0][ST_RV2_NOME_IMP]
+Descrição do imposto (Para conseguir esse valor use o endpoint Listar impostos )
+
+CONTATO_IMPOSTO[0][VALOR_ALIQUOTA]
+Alíquota (0 = Alíquota padrão | 1 = Alíquota deste fornecedor)
+
+CONTATO_IMPOSTO[0][NM_RV2_ALIQUOTA_CIMP]
+Alíquota(%) (Preencher esse campo caso o campo CONTATO_IMPOSTO[0][VALOR_ALIQUOTA] seja preenchido com o valor 1 = Alíquota deste fornecedor)
+
+CONTATO_IMPOSTO[0][FL_RETERIMPOSTO_CIMP]
+Reter imposto (0 | 1)
+
+FAVORECIDO_PIX[0][ID_FAVORECIDO_PIX]
+ID chave PIX
+
+FAVORECIDO_PIX[0][FL_TIPOCHAVE_PIX]
+Tipo de chave (0 = nenhuma|1 = CPF | 2 = CNPJ| 3 = Celular| 4 = Email | 5 = Aleatoria)
+
+FAVORECIDO_PIX[0][ST_CHAVE_PIX]
+Chave para endereçamento
+
+Example Request
+Editar favorecido
+View More
+javascript
+var myHeaders = new Headers();
+myHeaders.append("app_token", "AWUFqSZuXSBc");
+myHeaders.append("access_token", "rZXk9Vz9wcMN");
+
+var urlencoded = new URLSearchParams();
+urlencoded.append("ID_CONDOMINIO_COND", "");
+urlencoded.append("ID_CONTATO_CON", "4257");
+urlencoded.append("ST_CPF_CON", "");
+urlencoded.append("ST_IDENTIFICADOREXTERNO_CON", "");
+urlencoded.append("ST_NOME_CON", "");
+urlencoded.append("ST_FANTASIA_CON", "");
+urlencoded.append("ST_RG_CON", "");
+urlencoded.append("ST_ORGAOEMISSOR_CON", "");
+urlencoded.append("ST_INSCRICAOMUNICIPAL_CON", "");
+urlencoded.append("ST_INSS_CON", "");
+urlencoded.append("NM_RPASEQUENCIAL_CON", "");
+urlencoded.append("ID_TIPOCONTATO_TCON", "");
+urlencoded.append("ST_FAX_CON", "");
+urlencoded.append("ST_TELEFONE_CON", "");
+urlencoded.append("ST_EMAIL_CON", "");
+urlencoded.append("ST_CEP_CON", "");
+urlencoded.append("ST_ENDERECO_CON", "");
+urlencoded.append("ST_NUMEROENDERECO_CON", "");
+urlencoded.append("ST_COMPLEMENTO_CON", "");
+urlencoded.append("ST_BAIRRO_CON", "");
+urlencoded.append("ST_CIDADE_CON", "");
+urlencoded.append("ST_ESTADO_CON", "");
+urlencoded.append("FL_RECEBEDOR_CON", "");
+urlencoded.append("ST_CPFCNPJRECEBEDOR_CON", "");
+urlencoded.append("ST_NOMERECEBEDOR_CON", "");
+urlencoded.append("ST_BANCO_CON", "");
+urlencoded.append("ST_AGENCIA_CON", "");
+urlencoded.append("ST_CONTABANCARIA_CON", "");
+urlencoded.append("ID_FORMA_PAG", "");
+urlencoded.append("FL_TIPOCONTA_CON", "");
+urlencoded.append("ST_OPERACAO_CON", "");
+urlencoded.append("CONTATO_IMPOSTO[0][ID_IMPOSTO_CIMP]", "");
+urlencoded.append("CONTATO_IMPOSTO[0][ID_RV2_COD_IMP]", "");
+urlencoded.append("CONTATO_IMPOSTO[0][ST_RV2_NOME_IMP]", "");
+urlencoded.append("CONTATO_IMPOSTO[0][VALOR_ALIQUOTA]", "");
+urlencoded.append("CONTATO_IMPOSTO[0][NM_RV2_ALIQUOTA_CIMP]", "");
+urlencoded.append("CONTATO_IMPOSTO[0][FL_RETERIMPOSTO_CIMP]", "");
+urlencoded.append("FAVORECIDO_PIX[0][ID_FAVORECIDO_PIX]", "");
+urlencoded.append("FAVORECIDO_PIX[0][FL_TIPOCHAVE_PIX]", "");
+urlencoded.append("FAVORECIDO_PIX[0][ST_CHAVE_PIX]", "");
+
+var requestOptions = {
+  method: 'PUT',
+  headers: myHeaders,
+  body: urlencoded,
+  redirect: 'follow'
+};
+
+fetch("https://api.superlogica.net/v2/condor/fornecedores/", requestOptions)
+  .then(response => response.text())
+  .then(result => console.log(result))
+  .catch(error => console.log('error', error));
+Example Response
+Body
+Headers (0)
+No response body
+This request doesn't return any response body
+GET
+Listar imposto
+https://api.superlogica.net/v2/condor/impostos?app_token=AWUFqSZuXSBc&access_token=rZXk9Vz9wcMN
+HEADERS
+app_token
+AWUFqSZuXSBc
+
+access_token
+rZXk9Vz9wcMN
+
+PARAMS
+app_token
+AWUFqSZuXSBc
+
+access_token
+rZXk9Vz9wcMN
+
+Example Request
+Listar imposto
+View More
+javascript
+var myHeaders = new Headers();
+myHeaders.append("app_token", "AWUFqSZuXSBc");
+myHeaders.append("access_token", "rZXk9Vz9wcMN");
+
+var requestOptions = {
+  method: 'GET',
+  headers: myHeaders,
+  redirect: 'follow'
+};
+
+fetch("https://api.superlogica.net/v2/condor/impostos?app_token=AWUFqSZuXSBc&access_token=rZXk9Vz9wcMN", requestOptions)
+  .then(response => response.text())
+  .then(result => console.log(result))
+  .catch(error => console.log('error', error));
+Example Response
+Body
+Headers (0)
+No response body
+This request doesn't return any response body
+2a via
+GET
+2a via por CPF ou CNPJ
+http://SUALICENCA.superlogica.net/condor/atual/publico/emailcobrancasemaberto?cpf=15159940153
+Somente para planos _Enterprise I_ e acima
+Esta API pode ser utilizada para enviar um e-mail para cada cobrança pendente do cliente cadastrado no sistema buscando pelo seu CPF ou CNPJ. Você pode adicionar um link que faz essa chamada no seu site ou até mesmo utilizá-la para integrar com o seu PABX.
+Para a integração com o PABX, é necessário que seu PABX consiga realizar requisições HTTP passando o número do CPF ou CNPJ digitado no telefone como parâmetro para esta requisição.
+Não oferecemos suporte para fazer este tipo de integração, mas sabemos que alguns clientes utilizaram alguns desses serviços para fazer esta integração:
+
+https://ipforce.com.br/
+
+https://www.freepbx.org/
+
+https://www.issabel.org/
+
+https://www.elastix.org/
+
+https://teravoz.com.br/ - Esse é um serviço de PABX online
+
+---
+
+Mais algumas informações em nosso site:
+http://superlogica.com/recursos/central-de-chamados/
+
+Na URL da requisição, substitua SUALICENCA pelo nome da sua licença
+
+ATENÇÃO: Esta API utiliza as configurações de boletos da área do condômino que podem ser encontradas dentro do sistema indo em Área do condômino / Área do condômino:
+
+"Disponibilizar 2ª via de acordo"
+
+"Não disponibilizar 2ª via de cobranças com vencimento superior à 30 dias"
+
+"Dias para indisponibilizar 2ª via"
+
+"Indisponibilizar cobranças judiciais"
+
+"Disponibilizar 2ª via após quantos dias da geração"
+
+Respostas
+
+Status: 200
+
+Os boletos foram enviados com sucesso, apresentando na mensagem quantos foram enviados e quantos fazem parte de um processo judicial.
+Status: 400
+
+Caso uma das unidades do condômino não tiver o email cadastrado.
+Status: 404
+
+Não foram enviados boletos, apresentando na mensagem quantos fazem parte de um processo judical.
+Status: 500
+
+Parâmetro inválido
+Exemplos
+
+json
+{
+  "status": "200",
+  "msg": "Sucesso. 2 boletos enviados."
+}
+json
+{
+  "status": "200",
+  "msg": "Sucesso. 3 boletos enviados. Porém existem 2 pendências que fazem parte de processo judicial."
+}
+json
+{
+  "status": "400",
+  "msg": "Existem unidades que não possuem emails cadastrados, favor verificar."
+}
+json
+{
+  "status": "404",
+  "msg": "A unidade possui 2 pendências em processo judicial."
+}
+json
+{
+  "status": "404",
+  "msg": "Não possui pendências."
+}
+json
+{
+  "status": "500",
+  "msg": "Informe cpf, email ou telefone"
+}
+PARAMS
+cpf
+15159940153
+
+*CPF ou CNPJ que deseja fazer a busca no sistema. Se ele foi cadastrado no sistema com pontos e traços, faça a requisição com o valor do parâmetro de acordo como foi cadastrado. Ex: 151.599.502-54
+
+Example Request
+2a via por CPF ou CNPJ
+javascript
+var requestOptions = {
+  method: 'GET',
+  redirect: 'follow'
+};
+
+fetch("http://SUALICENCA.superlogica.net/condor/atual/publico/emailcobrancasemaberto?cpf=15159940153", requestOptions)
+  .then(response => response.text())
+  .then(result => console.log(result))
+  .catch(error => console.log('error', error));
+Example Response
+Body
+Headers (0)
+No response body
+This request doesn't return any response body
+GET
+Gerar link para download de 2a via de boleto
+https://api.superlogica.net/v2/condor/cobranca/gerarlinksegundavia?ID_CONDOMINIO_COND=2&ID_RECEBIMENTO_RECB=1&DT_VENCIMENTO_RECB=01/20/2018&DT_ATUALIZACAO_VENCIMENTO=02/10/2018
+Para pegar o link da 2a via, vai depender da configuração feita dentro do sistema em Área do condômino/ Área do condômino.
+Verifique em sua licença as seguintes configurações: 'Dias para indisponibilizar 2ª via' e a configuração 'Disponibilizar 2ª via após quantos dias da geração'.
+Sempre que um boleto é gerado, 'Dias para indisponibilizar 2ª via', é o número de dias que ele ficará disponível para pegar a 2a via e 'Disponibilizar 2ª via após quantos dias da geração' é a partir de quando um boleto ficará disponível online para o condômino após sua geração.
+Portanto, se estiver tentando verificar um boleto muito antigo, talvez não consiga pegar a segunda via devido à essas configurações.
+
+HEADERS
+Content-Type
+application/json
+
+app_token
+AWUFqSZuXSBc
+
+access_token
+rZXk9Vz9wcMN
+
+PARAMS
+ID_CONDOMINIO_COND
+2
+
+*ID do condomínio (Para conseguir esse valor use o endpoint do Condominios->Listar todos os condomínios)
+
+ID_RECEBIMENTO_RECB
+1
+
+*ID do boleto (Para conseguir esse valor use os dados do enpoint "Receitas->Listar cobranças por período" ou "Receitas-> Listar as cobranças de uma unidade")
+
+DT_VENCIMENTO_RECB
+01/20/2018
+
+Data de vencimento do boleto
+
+DT_ATUALIZACAO_VENCIMENTO
+02/10/2018
+
+Data de atualização do vencimento (já calcula os juros automaticamente)
+
+Example Request
+Response_200
+View More
+javascript
+var myHeaders = new Headers();
+myHeaders.append("Content-Type", "application/json");
+myHeaders.append("app_token", "AWUFqSZuXSBc");
+myHeaders.append("access_token", "rZXk9Vz9wcMN");
+
+var requestOptions = {
+  method: 'GET',
+  headers: myHeaders,
+  redirect: 'follow'
+};
+
+fetch("https://api.superlogica.net/v2/condor/cobranca/gerarlinksegundavia?ID_CONDOMINIO_COND=2&ID_RECEBIMENTO_RECB=1&DT_VENCIMENTO_RECB=01/20/2018&DT_ATUALIZACAO_VENCIMENTO=02/10/2018", requestOptions)
+  .then(response => response.text())
+  .then(result => console.log(result))
+  .catch(error => console.log('error', error));
+Example Response
+Body
+Headers (0)
+No response body
+This request doesn't return any response body
+Responsáveis Legais
+PUT
+Editar Responsável Legal
+https://api.superlogica.net/v2/condor/Sindicos/post
+HEADERS
+Content-Type
+application/x-www-form-urlencoded
+
+app_token
+AWUFqSZuXSBc
+
+access_token
+rZXk9Vz9wcMN
+
+Body
+urlencoded
+ID_SINDICO_SIN
+ID do responsável legal
+
+ST_NOME_SIN
+Nome do responsável legal
+
+ID_CONDOMINIO_COND
+ID do condomínio
+
+ST_CARGO_SIN
+Cargo
+
+DT_ENTRADA_SIN
+Data de entrada
+
+ST_CGC_SIN
+ST_CPF_SIN
+CPF
+
+ST_TELEFONE_SIN
+Telefone
+
+ST_CELULAR_SIN
+Celular
+
+ST_EMAIL_SIN
+Email
+
+ST_CEP_SIN
+CEP
+
+ST_ENDERECO_SIN
+Endereço
+
+ST_COMPLEMENTO_SIN
+Complemento do endereço
+
+ST_BAIRRO_SIN
+Bairro
+
+ST_CIDADE_SIN
+Cidade
+
+ST_ESTADO_SIN
+Estado
+
+ST_OBSERVACAO_SIN
+Observações
+
+FL_NOTIFICARRESERVAS_SIN
+Receber notificações de reservas (Se marcada, este responsável legal receberá os e-mails referente a confirmações e cancelamentos de reservas)
+
+DT_NASCIMENTO_SIN
+Data de nascimento
+
+DT_SAIDA_SIN
+Data de saída
+
+Example Request
+Response_200
+View More
+javascript
+var myHeaders = new Headers();
+myHeaders.append("Content-Type", "application/x-www-form-urlencoded");
+myHeaders.append("app_token", "AWUFqSZuXSBc");
+myHeaders.append("access_token", "rZXk9Vz9wcMN");
+
+var urlencoded = new URLSearchParams();
+urlencoded.append("ID_SINDICO_SIN", "");
+urlencoded.append("ST_NOME_SIN", "");
+urlencoded.append("ID_CONDOMINIO_COND", "");
+urlencoded.append("ST_CARGO_SIN", "");
+urlencoded.append("DT_ENTRADA_SIN", "");
+urlencoded.append("ST_CGC_SIN", "");
+urlencoded.append("ST_CPF_SIN", "");
+urlencoded.append("ST_TELEFONE_SIN", "");
+urlencoded.append("ST_CELULAR_SIN", "");
+urlencoded.append("ST_EMAIL_SIN", "");
+urlencoded.append("ST_CEP_SIN", "");
+urlencoded.append("ST_ENDERECO_SIN", "");
+urlencoded.append("ST_COMPLEMENTO_SIN", "");
+urlencoded.append("ST_BAIRRO_SIN", "");
+urlencoded.append("ST_CIDADE_SIN", "");
+urlencoded.append("ST_ESTADO_SIN", "");
+urlencoded.append("ST_OBSERVACAO_SIN", "");
+urlencoded.append("FL_NOTIFICARRESERVAS_SIN", "");
+urlencoded.append("DT_NASCIMENTO_SIN", "");
+urlencoded.append("DT_SAIDA_SIN", "");
+
+var requestOptions = {
+  method: 'PUT',
+  headers: myHeaders,
+  body: urlencoded,
+  redirect: 'follow'
+};
+
+fetch("https://api.superlogica.net/v2/condor/Sindicos/post", requestOptions)
+  .then(response => response.text())
+  .then(result => console.log(result))
+  .catch(error => console.log('error', error));
+Example Response
+Body
+Headers (0)
+No response body
+This request doesn't return any response body
+PUT
+Excluir Responsável Legal
+https://api.superlogica.net/v2/condor/Sindicos/delete
+HEADERS
+Content-Type
+application/x-www-form-urlencoded
+
+app_token
+AWUFqSZuXSBc
+
+access_token
+rZXk9Vz9wcMN
+
+Body
+urlencoded
+ID_SINDICO_SIN
+69
+
+ID do responsável legal
+
+Example Request
+Response_200
+View More
+javascript
+var myHeaders = new Headers();
+myHeaders.append("Content-Type", "application/x-www-form-urlencoded");
+myHeaders.append("app_token", "AWUFqSZuXSBc");
+myHeaders.append("access_token", "rZXk9Vz9wcMN");
+
+var urlencoded = new URLSearchParams();
+urlencoded.append("ID_SINDICO_SIN", "69");
+
+var requestOptions = {
+  method: 'PUT',
+  headers: myHeaders,
+  body: urlencoded,
+  redirect: 'follow'
+};
+
+fetch("https://api.superlogica.net/v2/condor/Sindicos/delete", requestOptions)
+  .then(response => response.text())
+  .then(result => console.log(result))
+  .catch(error => console.log('error', error));
+Example Response
+Body
+Headers (0)
+No response body
+This request doesn't return any response body
+GET
+Listar reservas das áreas comuns
+https://api.superlogica.net/v2/condor/reservas/areasreservas?idCondominio=2&idArea&status
+Exemplo de resposta:
+
+View More
+json
+"areas_semelhantes": [
+        {
+          "st_fantasia_cond": "Nome Fantasia do Condomínio",
+          "id_area_are": "121",
+          "st_nome_are": "Churrasqueira - Manhã",
+          "st_regras_are": "- Deixar o ambiente limpo após o uso.",
+          "id_condominio_cond": "1",
+          "fl_status_are": "0",
+          "st_conta_cont": "",
+          "id_planoconta_plc": "",
+          "vl_valor_rec": "0.00",
+          "fl_cobranca_are": "0",
+          "fl_bloquearinad_are": "0",
+          "nm_antecedencia_are": "1",
+          "nm_disponibilizardias_are": "30",
+          "fl_vencimentocobranca_are": "0",
+          "nm_diasvencimentocobranca_are": "",
+          "fl_contaprincipal_are": "0",
+          "id_contabanco_are": "5",
+          "fl_terca_are": "0",
+          "fl_quarta_are": "0",
+          "fl_quinta_are": "0",
+          "fl_sexta_are": "0",
+          "fl_sabado_are": "0",
+          "fl_domingo_are": "0",
+          "fl_segunda_are": "0",
+          "fl_confirma_reserva_are": "0",
+          "fl_confirmareservaauto_are": "0",
+          "fl_dtreservaarrecadacao_are": "0",
+          "reservas": [
+            {
+              "st_unidade_uni": "001",
+              "st_bloco_uni": "A",
+              "st_fantasia_cond": "Nome Fantasia do Condomínio",
+              "st_nome_cond": "Nome do condomínio",
+              "id_reserva_res": "768",
+              "id_area_are": "121",
+              "id_unidade_uni": "64",
+              "id_condominio_cond": "1",
+              "dt_reserva_res": "05/23/2018 00:00:00",
+              "fl_status_res": "-1",
+              "nm_fila_res": "1",
+              "st_motivocancelamento_res": "Inadimplente",
+              "st_emailconfirmacao_res": "emaildeconfirmacao@superlogica.com",
+              "id_recebimento_recb": "",
+              "id_receita_rec": "",
+              "st_reservadopor_res": "sindíco/responsável legal",
+              "st_email_res": "email@superlogica.com",
+              "dt_reservarealizada_res": "05/22/2018 00:00:00",
+              "vl_admvalorreserva_res": "0.00"
+            }
+          ]
+        }
+]
+HEADERS
+Content-Type
+application/json
+
+app_token
+AWUFqSZuXSBc
+
+access_token
+rZXk9Vz9wcMN
+
+PARAMS
+idCondominio
+2
+
+ID do condomínio
+
+idArea
+ID da área que deseja procurar as reservas
+
+status
+O status desejado (canceladas, pendentes, confirmadas)
+
+Example Request
+Listar reservas das áreas comuns
+View More
+javascript
+var myHeaders = new Headers();
+myHeaders.append("Content-Type", "application/json");
+myHeaders.append("app_token", "AWUFqSZuXSBc");
+myHeaders.append("access_token", "rZXk9Vz9wcMN");
+
+var requestOptions = {
+  method: 'GET',
+  headers: myHeaders,
+  redirect: 'follow'
+};
+
+fetch("https://api.superlogica.net/v2/condor/reservas/areasreservas?idCondominio=2&idArea=&status=", requestOptions)
+  .then(response => response.text())
+  .then(result => console.log(result))
+  .catch(error => console.log('error', error));
+Example Response
+Body
+Headers (0)
+No response body
+This request doesn't return any response body
+POST
+Reservar para uma unidade
+https://api.superlogica.net/v2/condor/reservas/
+HEADERS
+Content-Type
+application/x-www-form-urlencoded
+
+app_token
+AWUFqSZuXSBc
+
+access_token
+rZXk9Vz9wcMN
+
+Body
+urlencoded
+ID_CONDOMINIO_COND
+32
+
+ID do condomínio
+
+ID_UNIDADE_UNI
+4668
+
+ID da unidade
+
+ID_AREA_ARE
+33
+
+ID da área
+
+DT_RESERVA_RES
+05/22/2018
+
+Data da reserva
+
+FL_NAO_NOTIFICAR_CONDOMINO
+0
+
+1 para não notificar condômino sobre a reserva
+
+FL_RESERVA_JA_CONFIRMADA
+0
+
+1 para marcar reserva como já confirmada
+
+VL_ADMVALORRESERVA_RES
+35.00
+
+Valor a ser cobrado pela administradora pela reserva. Por padrão, utiliza o valor registrado na área.
+
+Example Request
+Reservar para uma unidade
+View More
+javascript
+var myHeaders = new Headers();
+myHeaders.append("Content-Type", "application/x-www-form-urlencoded");
+myHeaders.append("app_token", "AWUFqSZuXSBc");
+myHeaders.append("access_token", "rZXk9Vz9wcMN");
+
+var urlencoded = new URLSearchParams();
+urlencoded.append("ID_CONDOMINIO_COND", "32");
+urlencoded.append("ID_UNIDADE_UNI", "4668");
+urlencoded.append("ID_AREA_ARE", "33");
+urlencoded.append("DT_RESERVA_RES", "05/22/2018");
+urlencoded.append("FL_NAO_NOTIFICAR_CONDOMINO", "0");
+urlencoded.append("FL_RESERVA_JA_CONFIRMADA", "0");
+
+var requestOptions = {
+  method: 'POST',
+  headers: myHeaders,
+  body: urlencoded,
+  redirect: 'follow'
+};
+
+fetch("https://api.superlogica.net/v2/condor/reservas/", requestOptions)
+  .then(response => response.text())
+  .then(result => console.log(result))
+  .catch(error => console.log('error', error));
+200 OK
+Example Response
+Body
+Headers (0)
+View More
+Text
+[{
+	"status":"200",
+	"msg":"Sucesso.",
+	"data":
+	{
+		"id_reserva_res":"643",
+		"id_area_are":"33",
+		"id_unidade_uni":"4668",
+		"id_condominio_cond":"32",
+		"dt_reserva_res":"05/22/2018 00:00:00",
+		"fl_status_res":"1",
+		"nm_fila_res":"1",
+		"st_motivocancelamento_res":"",
+		"st_emailconfirmacao_res":"",
+		"id_recebimento_recb":"",
+		"id_receita_rec":"",
+		"st_reservadopor_res":"administração",
+		"st_email_res":"email@reserva.com",
+		"dt_reservarealizada_res":"09/03/2018 00:00:00",
+		"vl_admvalorreserva_res":"0.00"
+	}
+}]⏎ 
+GET
+Listar Síndico/Presidente ou Conselheiro
+https://api.superlogica.net/v2/condor/sindicos/index?idCondominio=2&cargo[0]=sindic%25&cargo[1]=president%25&excetoComCargo=conselh%25
+Utilize cargo[0], cargo[1], etc para demais cargos à serem buscados.
+
+É possível fazer uma busca mais filtrada utilizando %25 no valor do parâmetro.
+Ex: sindic%25 irá procurar todos os cargos que começam com sindic*
+
+Utilize essa listagem para saber preencher o campo Síndico/Presidente para caso o solicitante seja Síndico/Presidente e para preencher o campo Conselheiro para caso o solicitante seja Conselheiro, no momento da criação de uma nova solicitação
+
+HEADERS
+Content-Type
+application/json
+
+app_token
+AWUFqSZuXSBc
+
+access_token
+rZXk9Vz9wcMN
+
+PARAMS
+idCondominio
+2
+
+ID do condomínio
+
+cargo[0]
+sindic%25
+
+Cargo a ser buscado
+
+cargo[1]
+president%25
+
+Cargo a ser buscado
+
+excetoComCargo
+conselh%25
+
+Não incluir o cargo X na resposta
+
+Example Request
+Listar Síndico/Presidente ou Conselheiro
+View More
+javascript
+var myHeaders = new Headers();
+myHeaders.append("Content-Type", "application/json");
+myHeaders.append("app_token", "AWUFqSZuXSBc");
+myHeaders.append("access_token", "rZXk9Vz9wcMN");
+
+var requestOptions = {
+  method: 'GET',
+  headers: myHeaders,
+  redirect: 'follow'
+};
+
+fetch("https://api.superlogica.net/v2/condor/sindicos/index?idCondominio=2&cargo[0]=sindic%25&cargo[1]=president%25&excetoComCargo=conselh%25", requestOptions)
+  .then(response => response.text())
+  .then(result => console.log(result))
+  .catch(error => console.log('error', error));
+Example Response
+Body
+Headers (0)
+No response body
+This request doesn't return any response body
+GET
+W025A - Previsão orçamentária mensal
+https://api.superlogica.net/v2/condor/relatorios/id/025A?ID_CONDOMINIO_COND=80&MES_INICIAL=0&MES_INICIAL_INICIO=&COM_SALDO=1&COM_COMPLEMENTO=0&render=pdf&getId=1
+HEADERS
+Content-Type
+application/json
+
+app_token
+AWUFqSZuXSBc
+
+access_token
+rZXk9Vz9wcMN
+
+PARAMS
+ID_CONDOMINIO_COND
+80
+
+*ID do condomínio (Para encontrar um condomínio específico use o endpoint do Condominios->Listar todos os condomínios)
+
+MES_INICIAL
+0
+
+*Período (0 = Mes Atual | -1 = Mes Anterior | -2 = -2 meses do atual | 1 = Próximo mês | selecionar = 'm/Y' )
+
+MES_INICIAL_INICIO
+m/d/Y Mês inicial (Para enviar periodo o parâmetro MES_INICIAL deve estar com valor 'selecionar')
+
+COM_SALDO
+1
+
+Com saldo (0 = Não | 1 = Sim)
+
+COM_COMPLEMENTO
+0
+
+Com complemento (0 = Não | 1 = Sim)
+
+render
+pdf
+
+PDF (Necessario para gerar o pdf)
+getId
+1
+
+*Obrigatório para retornar o ID da Impressão
+
+Example Request
+W025A - Previsão orçamentária mensal
+View More
+javascript
+var myHeaders = new Headers();
+myHeaders.append("Content-Type", "application/json");
+myHeaders.append("app_token", "AWUFqSZuXSBc");
+myHeaders.append("access_token", "rZXk9Vz9wcMN");
+
+var requestOptions = {
+  method: 'GET',
+  headers: myHeaders,
+  redirect: 'follow'
+};
+
+fetch("https://api.superlogica.net/v2/condor/relatorios/id/025A?ID_CONDOMINIO_COND=80&MES_INICIAL=0&MES_INICIAL_INICIO=&COM_SALDO=1&COM_COMPLEMENTO=0&render=pdf&getId=1", requestOptions)
+  .then(response => response.text())
+  .then(result => console.log(result))
+  .catch(error => console.log('error', error));
+Example Response
+Body
+Headers (0)
+No response body
+This request doesn't return any response body
+GET
+Fila de Impressão
+https://api.superlogica.net/v2/condor/impressoes/post?FL_COMPARTILHAR=1&ID_IMPRESSAO_FIMP=4629
+HEADERS
+Content-Type
+application/json
+
+app_token
+AWUFqSZuXSBc
+
+access_token
+rZXk9Vz9wcMN
+
+PARAMS
+FL_COMPARTILHAR
+1
+
+*Liberar link externamente
+
+ID_IMPRESSAO_FIMP
+4629
+
+*Id da impressao retornada no endpoint do relatório
+
+Example Request
+Fila de Impressão
+View More
+javascript
+var myHeaders = new Headers();
+myHeaders.append("Content-Type", "application/json");
+myHeaders.append("app_token", "AWUFqSZuXSBc");
+myHeaders.append("access_token", "rZXk9Vz9wcMN");
+
+var requestOptions = {
+  method: 'GET',
+  headers: myHeaders,
+  redirect: 'follow'
+};
+
+fetch("https://api.superlogica.net/v2/condor/impressoes/post?FL_COMPARTILHAR=1&ID_IMPRESSAO_FIMP=4629", requestOptions)
+  .then(response => response.text())
+  .then(result => console.log(result))
+  .catch(error => console.log('error', error));
+Example Response
+Body
+Headers (0)
+No response body
+This request doesn't return any response body
+POST
+Imprimir carta
+https://api.superlogica.net/v2/condor/ocorrencias/imprimircarta
+HEADERS
+app_token
+AWUFqSZuXSBc
+
+access_token
+rZXk9Vz9wcMN
+
+Body
+formdata
+ID_IMPRESSORA_IMPR
+pdf
+
+Padrão pdf
+ID_OCORRENCIA_UOC
+125
+
+*Id da ocorrência (fornecido no endpoint Ocorrência -> Listar ocorrências)
+
+ID_UNIDADE_UNI
+6957
+
+*ID da unidade
+
+FL_NOTIFICAR_UOC
+2
+
+1 - Não notificar | 2 - Notificar inquilino | 3 - Notificar proprietário
+
+ST_TITULO_UOC
+Infrações da convenção sem multa
+
+Título da ocorrência (sugestões retornadas no endpoint GET ocorrencias/sugestoes )
+
+TX_TEXTO_UOC
+<h3 style="margin-bottom:0cm;">superlogica<br></h3><br><i>Emitido em 19/04/2017 às 14:30:29</i>
+
+Texto da ocorrência
+
+Example Request
+Imprimir carta
+View More
+javascript
+var myHeaders = new Headers();
+myHeaders.append("app_token", "AWUFqSZuXSBc");
+myHeaders.append("access_token", "rZXk9Vz9wcMN");
+
+var formdata = new FormData();
+formdata.append("ID_IMPRESSORA_IMPR", "pdf");
+formdata.append("ID_OCORRENCIA_UOC", "125");
+formdata.append("ID_UNIDADE_UNI", "6957");
+formdata.append("FL_NOTIFICAR_UOC", "2");
+formdata.append("ST_TITULO_UOC", "Infrações da convenção sem multa");
+formdata.append("TX_TEXTO_UOC", "<h3 style=\"margin-bottom:0cm;\">superlogica<br></h3><br><i>Emitido em 19/04/2017 às 14:30:29</i>");
+
+var requestOptions = {
+  method: 'POST',
+  headers: myHeaders,
+  body: formdata,
+  redirect: 'follow'
+};
+
+fetch("https://api.superlogica.net/v2/condor/ocorrencias/imprimircarta", requestOptions)
+  .then(response => response.text())
+  .then(result => console.log(result))
+  .catch(error => console.log('error', error));
+Example Response
+Body
+Headers (0)
+No response body
+This request doesn't return any response body
+GET
+Listar sugestões
+https://api.superlogica.net/v2/condor/ocorrencias/susgestoes
+HEADERS
+app_token
+AWUFqSZuXSBc
+
+access_token
+rZXk9Vz9wcMN
+
+Example Request
+Listar sugestões
+View More
+javascript
+var myHeaders = new Headers();
+myHeaders.append("app_token", "AWUFqSZuXSBc");
+myHeaders.append("access_token", "rZXk9Vz9wcMN");
+
+var requestOptions = {
+  method: 'GET',
+  headers: myHeaders,
+  redirect: 'follow'
+};
+
+fetch("https://api.superlogica.net/v2/condor/ocorrencias/susgestoes", requestOptions)
+  .then(response => response.text())
+  .then(result => console.log(result))
+  .catch(error => console.log('error', error));
+Example Response
+Body
+Headers (0)
+No response body
+This request doesn't return any response body
+POST
+Criar sugestão
+https://api.superlogica.net/v2/condor/ocorrencias/adicionarsugestao
+HEADERS
+app_token
+AWUFqSZuXSBc
+
+access_token
+rZXk9Vz9wcMN
+
+Body
+formdata
+ID_TIPO_UOS
+2
+
+1 = Outras infrações da convenção sem multa, 2 = Notificação financeira 3 = Outras infrações da convenção com multa 4 = Convivência: Infração da convenção sem multa
+
+ST_SUGESTAO_UOS
+Nova sugestão
+
+Descrição da sugestão
+
+NM_CONTADOR_UOS
+2
+
+Ordem da sugestão
+
+Example Request
+Criar sugestão
+View More
+javascript
+var myHeaders = new Headers();
+myHeaders.append("app_token", "AWUFqSZuXSBc");
+myHeaders.append("access_token", "rZXk9Vz9wcMN");
+
+var formdata = new FormData();
+formdata.append("ID_TIPO_UOS", "2");
+formdata.append("ST_SUGESTAO_UOS", "Nova sugestão ");
+formdata.append("NM_CONTADOR_UOS", "2");
+
+var requestOptions = {
+  method: 'POST',
+  headers: myHeaders,
+  body: formdata,
+  redirect: 'follow'
+};
+
+fetch("https://api.superlogica.net/v2/condor/ocorrencias/adicionarsugestao", requestOptions)
+  .then(response => response.text())
+  .then(result => console.log(result))
+  .catch(error => console.log('error', error));
+Example Response
+Body
+Headers (0)
+No response body
+This request doesn't return any response body
