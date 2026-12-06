@@ -87,7 +87,8 @@ import {
   Loader2,
   Building2,
   Repeat,
-  Wand2
+  Wand2,
+  Calculator
 } from 'lucide-react';
 
 interface ExpenseFormProps {
@@ -1417,6 +1418,15 @@ export const ExpenseForm: React.FC<ExpenseFormProps> = ({
     if (hadPcc && !stillHasPcc && naturezaRendimento === NATUREZA_RENDIMENTO_PCC_PADRAO) {
       setNaturezaRendimento('');
     }
+  };
+
+  const handleCalcularPcc = (retencaoId: string) => {
+    if (valorTotalBruto <= 0) return;
+    const valorCalculado = Math.round((valorTotalBruto * 0.0465 + Number.EPSILON) * 100) / 100;
+    const valorFormatado = formatMoedaBR(valorCalculado);
+    setRetencoes((prev) =>
+      prev.map((r) => (r.id === retencaoId ? { ...r, valor: valorFormatado } : r))
+    );
   };
 
   const handleFileAttachment = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -3231,115 +3241,134 @@ export const ExpenseForm: React.FC<ExpenseFormProps> = ({
                   </p>
                 ) : (
                   <div className="space-y-3">
-                    {retencoes.map((ret) => (
-                      <div
-                        key={ret.id}
-                        className="grid grid-cols-1 sm:grid-cols-12 gap-2 sm:gap-3 p-3 bg-slate-50/70 border border-slate-200 rounded-lg items-center"
-                      >
-                        <div className="sm:col-span-3">
-                          <label className="block text-[11px] font-semibold text-slate-600 mb-1">
-                            Imposto
-                          </label>
-                          <select
-                            value={ret.imposto}
-                            onChange={(e) => {
-                              const newImpId = e.target.value;
-                              const newVenc = calcularVencimentoEncargo(
-                                newImpId,
-                                dataDocumento,
-                                vencimento,
-                                impostosList
-                              );
-                              const hadPcc = retencoes.some((r) => isImpostoPcc(r.imposto, impostosList));
-                              const nextRetencoes = retencoes.map((r) =>
-                                r.id === ret.id
-                                  ? { ...r, imposto: newImpId, vencimento: newVenc }
-                                  : r
-                              );
-                              const stillHasPcc = nextRetencoes.some((r) =>
-                                isImpostoPcc(r.imposto, impostosList)
-                              );
-                              setRetencoes(nextRetencoes);
-                              if (
-                                hadPcc &&
-                                !stillHasPcc &&
-                                naturezaRendimento === NATUREZA_RENDIMENTO_PCC_PADRAO
-                              ) {
-                                setNaturezaRendimento('');
-                              }
-                              applyTributacaoHintsForImposto(newImpId);
-                            }}
-                            className="w-full text-xs border border-slate-300 rounded px-2 py-1.5 bg-white text-slate-800"
-                          >
-                            {impostosList.map((imp) => (
-                              <option key={imp.id} value={imp.id}>
-                                {formatImpostoLabel(imp)}
-                              </option>
-                            ))}
-                          </select>
-                        </div>
-
-                        <div className="sm:col-span-3">
-                          <label className="block text-[11px] font-semibold text-slate-600 mb-1">
-                            Vencimento
-                          </label>
-                          <MaskedDateInput
-                            value={ret.vencimento}
-                            onChange={(v) => {
-                              setRetencoes((prev) =>
-                                prev.map((r) => (r.id === ret.id ? { ...r, vencimento: v } : r))
-                              );
-                            }}
-                          />
-                        </div>
-
-                        <div className="sm:col-span-2">
-                          <label className="block text-[11px] font-semibold text-slate-600 mb-1">
-                            Valor (R$)
-                          </label>
-                          <input
-                            type="text"
-                            value={ret.valor}
-                            onChange={(e) => {
-                              const v = e.target.value;
-                              setRetencoes((prev) =>
-                                prev.map((r) => (r.id === ret.id ? { ...r, valor: v } : r))
-                              );
-                            }}
-                            placeholder="0,00"
-                            className="w-full text-xs border border-slate-300 rounded px-2 py-1.5 bg-white text-slate-800 font-semibold"
-                          />
-                        </div>
-
-                        <div className="sm:col-span-2 flex items-center pt-4">
-                          <label className="flex items-center gap-1.5 text-xs text-slate-700 cursor-pointer">
-                            <input
-                              type="checkbox"
-                              checked={ret.reter}
+                    {retencoes.map((ret) => {
+                      const isPccRow = isImpostoPcc(ret.imposto, impostosList);
+                      return (
+                        <div
+                          key={ret.id}
+                          className="grid grid-cols-1 sm:grid-cols-12 gap-2 sm:gap-3 p-3 bg-slate-50/70 border border-slate-200 rounded-lg items-center"
+                        >
+                          <div className="sm:col-span-3">
+                            <label className="block text-[11px] font-semibold text-slate-600 mb-1">
+                              Imposto
+                            </label>
+                            <select
+                              value={ret.imposto}
                               onChange={(e) => {
-                                const checked = e.target.checked;
+                                const newImpId = e.target.value;
+                                const newVenc = calcularVencimentoEncargo(
+                                  newImpId,
+                                  dataDocumento,
+                                  vencimento,
+                                  impostosList
+                                );
+                                const hadPcc = retencoes.some((r) => isImpostoPcc(r.imposto, impostosList));
+                                const nextRetencoes = retencoes.map((r) =>
+                                  r.id === ret.id
+                                    ? { ...r, imposto: newImpId, vencimento: newVenc }
+                                    : r
+                                );
+                                const stillHasPcc = nextRetencoes.some((r) =>
+                                  isImpostoPcc(r.imposto, impostosList)
+                                );
+                                setRetencoes(nextRetencoes);
+                                if (
+                                  hadPcc &&
+                                  !stillHasPcc &&
+                                  naturezaRendimento === NATUREZA_RENDIMENTO_PCC_PADRAO
+                                ) {
+                                  setNaturezaRendimento('');
+                                }
+                                applyTributacaoHintsForImposto(newImpId);
+                              }}
+                              className="w-full text-xs border border-slate-300 rounded px-2 py-1.5 bg-white text-slate-800"
+                            >
+                              {impostosList.map((imp) => (
+                                <option key={imp.id} value={imp.id}>
+                                  {formatImpostoLabel(imp)}
+                                </option>
+                              ))}
+                            </select>
+                          </div>
+
+                          <div className="sm:col-span-3">
+                            <label className="block text-[11px] font-semibold text-slate-600 mb-1">
+                              Vencimento
+                            </label>
+                            <MaskedDateInput
+                              value={ret.vencimento}
+                              onChange={(v) => {
                                 setRetencoes((prev) =>
-                                  prev.map((r) => (r.id === ret.id ? { ...r, reter: checked } : r))
+                                  prev.map((r) => (r.id === ret.id ? { ...r, vencimento: v } : r))
                                 );
                               }}
-                              className="w-3.5 h-3.5 text-blue-600 rounded border-slate-300"
                             />
-                            <span>Reter</span>
-                          </label>
-                        </div>
+                          </div>
 
-                        <div className="sm:col-span-2 flex items-center justify-end pt-4">
-                          <button
-                            type="button"
-                            onClick={() => handleRemoveRetencao(ret.id)}
-                            className="p-1 text-slate-400 hover:text-rose-600 rounded hover:bg-slate-100 transition-colors cursor-pointer"
-                            title="Remover retenção"
-                          >
-                            <Trash2 className="w-4 h-4" />
-                          </button>
+                          <div className="sm:col-span-4">
+                            <label className="block text-[11px] font-semibold text-slate-600 mb-1">
+                              Valor (R$)
+                            </label>
+                            <div className="flex items-center gap-1.5">
+                              <input
+                                type="text"
+                                value={ret.valor}
+                                onChange={(e) => {
+                                  const v = e.target.value;
+                                  setRetencoes((prev) =>
+                                    prev.map((r) => (r.id === ret.id ? { ...r, valor: v } : r))
+                                  );
+                                }}
+                                placeholder="0,00"
+                                className="min-w-0 flex-1 text-xs border border-slate-300 rounded px-2 py-1.5 bg-white text-slate-800 font-semibold"
+                              />
+                              {isPccRow && (
+                                <button
+                                  type="button"
+                                  onClick={() => handleCalcularPcc(ret.id)}
+                                  disabled={valorTotalBruto <= 0}
+                                  title={
+                                    valorTotalBruto > 0
+                                      ? `Calcular 4,65% sobre o valor bruto (R$ ${formatMoedaBR(valorTotalBruto)})`
+                                      : 'Informe o valor bruto nas apropriações para calcular 4,65%'
+                                  }
+                                  className="shrink-0 inline-flex items-center gap-1 px-2.5 py-1.5 text-[11px] font-semibold text-blue-700 bg-blue-50 hover:bg-blue-100 border border-blue-200 rounded transition-colors cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
+                                >
+                                  <Calculator className="w-3.5 h-3.5" />
+                                  <span>Calcular</span>
+                                </button>
+                              )}
+                            </div>
+                          </div>
+
+                          <div className="sm:col-span-2 flex items-center justify-between gap-2 sm:pt-4">
+                            <label className="flex items-center gap-1.5 text-xs text-slate-700 cursor-pointer">
+                              <input
+                                type="checkbox"
+                                checked={ret.reter}
+                                onChange={(e) => {
+                                  const checked = e.target.checked;
+                                  setRetencoes((prev) =>
+                                    prev.map((r) => (r.id === ret.id ? { ...r, reter: checked } : r))
+                                  );
+                                }}
+                                className="w-3.5 h-3.5 text-blue-600 rounded border-slate-300"
+                              />
+                              <span>Reter</span>
+                            </label>
+
+                            <button
+                              type="button"
+                              onClick={() => handleRemoveRetencao(ret.id)}
+                              className="p-1 text-slate-400 hover:text-rose-600 rounded hover:bg-slate-100 transition-colors cursor-pointer"
+                              title="Remover retenção"
+                            >
+                              <Trash2 className="w-4 h-4" />
+                            </button>
+                          </div>
                         </div>
-                      </div>
-                    ))}
+                      );
+                    })}
                   </div>
                 )}
 

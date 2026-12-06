@@ -13,8 +13,15 @@ import {
   RefreshCw,
   Loader2,
   Copy,
+  Lock,
+  Unlock,
 } from 'lucide-react';
 import { filterAndSortCondominios } from '../lib/stringUtils';
+import {
+  extractCondominioClosingDateIso,
+  formatClosingMonthShort,
+  formatIsoDateBR,
+} from '../lib/closingDateGuard';
 
 interface CondominioHeaderProps {
   condominios: CondominioItem[];
@@ -70,6 +77,21 @@ export const CondominioHeader: React.FC<CondominioHeaderProps> = ({
   }, [safeCondominios, selectedId]);
 
   const activeCondominioId = activeCondominio ? String(activeCondominio.id) : String(selectedId || '');
+
+  const activeClosingDateIso = useMemo(() => {
+    if (!activeCondominio || activeCondominioId === '-1') return '';
+    return extractCondominioClosingDateIso(activeCondominio);
+  }, [activeCondominio, activeCondominioId]);
+
+  const activeClosingMonthLabel = useMemo(
+    () => formatClosingMonthShort(activeClosingDateIso),
+    [activeClosingDateIso]
+  );
+
+  const activeClosingDateBR = useMemo(
+    () => formatIsoDateBR(activeClosingDateIso),
+    [activeClosingDateIso]
+  );
 
   const loadContasBancarias = useCallback(
     async (forceRefresh = false) => {
@@ -346,8 +368,34 @@ export const CondominioHeader: React.FC<CondominioHeaderProps> = ({
             </div>
           </div>
 
-          {/* Top-right Contas Bancárias expandable button */}
-          <div className="relative shrink-0">
+          {/* Top-right: Fechamento Contábil banner + Contas Bancárias expandable button */}
+          <div className="flex items-center gap-2 shrink-0">
+            {activeCondominio && activeCondominioId !== '-1' && (
+              activeClosingDateIso ? (
+                <div
+                  id="banner-fechamento-condominio"
+                  className="px-3 py-2 rounded-xl border border-amber-200/90 bg-amber-50/80 text-amber-900 flex items-center gap-2 text-xs sm:text-[13px] shadow-2xs"
+                  title={`Fechamento contábil/financeiro realizado até ${activeClosingDateBR}. Lançamentos, edições, exclusões, liquidações e estornos até esta data estão bloqueados para preservar a conciliação.`}
+                >
+                  <Lock className="w-3.5 h-3.5 text-amber-600 shrink-0" />
+                  <span className="text-amber-800/90 font-medium hidden md:inline">Fechamento:</span>
+                  <span className="font-semibold text-amber-950 tabular-nums whitespace-nowrap">
+                    {activeClosingMonthLabel}
+                  </span>
+                </div>
+              ) : (
+                <div
+                  id="banner-fechamento-condominio"
+                  className="px-3 py-2 rounded-xl border border-slate-200/80 bg-slate-50/80 text-slate-500 flex items-center gap-1.5 text-xs shadow-2xs"
+                  title="Nenhuma data de fechamento contábil informada na API da Superlógica para este condomínio."
+                >
+                  <Unlock className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                  <span className="hidden sm:inline whitespace-nowrap">Sem fechamento</span>
+                </div>
+              )
+            )}
+
+            <div className="relative shrink-0">
             <button
               type="button"
               id="btn-contas-bancarias-header"
@@ -545,6 +593,7 @@ export const CondominioHeader: React.FC<CondominioHeaderProps> = ({
                 </div>
               </>
             )}
+            </div>
           </div>
         </div>
       </div>

@@ -61,105 +61,8 @@ interface AuthScreenProps {
   onLoginSuccess: (session: any) => void;
 }
 
-const SUN_RAY_ANGLES = [
-  -84, -72, -60, -48, -36, -24, -12, 0, 12, 24, 36, 48, 60, 72, 84,
-];
-
-const EbacWatermarkSvg: React.FC<{ className?: string }> = ({ className }) => {
-  const cx = 320;
-  const cy = 292;
-  const rInner = 178;
-  const rOuter = 266;
-
-  return (
-    <svg
-      viewBox="0 0 640 460"
-      fill="none"
-      xmlns="http://www.w3.org/2000/svg"
-      aria-hidden="true"
-      className={className}
-    >
-      {/* Raios radiais do sol estilizados em preto e branco */}
-      <g stroke="#0F172A" strokeWidth="5.5" strokeLinecap="round">
-        {SUN_RAY_ANGLES.map((deg) => {
-          const rad = ((deg - 90) * Math.PI) / 180;
-          const x1 = cx + Math.cos(rad) * rInner;
-          const y1 = cy + Math.sin(rad) * rInner;
-          const x2 = cx + Math.cos(rad) * rOuter;
-          const y2 = cy + Math.sin(rad) * rOuter;
-          return (
-            <line
-              key={deg}
-              x1={x1.toFixed(1)}
-              y1={y1.toFixed(1)}
-              x2={x2.toFixed(1)}
-              y2={y2.toFixed(1)}
-            />
-          );
-        })}
-      </g>
-
-      {/* Semicírculo do sol em cinza monocromático */}
-      <path
-        d="M 156 300 A 164 164 0 0 1 484 300 Z"
-        fill="#475569"
-        fillOpacity="0.34"
-        stroke="#0F172A"
-        strokeWidth="3.5"
-      />
-
-      {/* Traços faciais do sol à direita */}
-      <circle cx="388" cy="222" r="6" fill="#0F172A" />
-      <circle cx="430" cy="222" r="6" fill="#0F172A" />
-      <path
-        d="M 380 248 Q 410 278 442 248"
-        stroke="#0F172A"
-        strokeWidth="5.5"
-        strokeLinecap="round"
-        fill="none"
-      />
-
-      {/* Marca registrada ® */}
-      <g stroke="#0F172A" strokeWidth="2.8">
-        <circle cx="578" cy="264" r="18" fill="none" />
-      </g>
-      <text
-        x="578"
-        y="272"
-        textAnchor="middle"
-        fill="#0F172A"
-        fontSize="22"
-        fontWeight="700"
-        fontFamily="'Plus Jakarta Sans', sans-serif"
-      >
-        R
-      </text>
-
-      {/* Faixa inferior arredondada com tipografia EBAC */}
-      <rect
-        x="42"
-        y="296"
-        width="556"
-        height="128"
-        rx="30"
-        fill="#0F172A"
-        fillOpacity="0.88"
-      />
-      <text
-        x="320"
-        y="386"
-        textAnchor="middle"
-        fill="#F8FAFC"
-        fontSize="94"
-        fontWeight="800"
-        letterSpacing="26"
-        fontFamily="'Plus Jakarta Sans', sans-serif"
-      >
-        EBAC
-      </text>
-    </svg>
-  );
-};
+const LOGIN_BG_IMAGE_SRC =
+  '/assets/aistudio/Gemini_Generated_Image_43yriw43yriw43yr_e5b297b4.jpg';
 
 export const AuthScreen: React.FC<AuthScreenProps> = ({ onLoginSuccess }) => {
   const turnstileSiteKey = (import.meta.env.VITE_TURNSTILE_SITE_KEY || '').trim();
@@ -350,18 +253,23 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onLoginSuccess }) => {
   };
 
   return (
-    <div className="relative min-h-screen bg-slate-50 text-slate-900 flex items-center justify-center px-4 py-12 overflow-hidden">
-      {/* Marca d'água estilizada em preto e branco com a logo da EBAC */}
+    <div className="relative min-h-screen bg-slate-50 text-slate-900 flex items-center justify-center md:justify-start px-4 md:pl-[12%] lg:pl-[15%] py-12 overflow-hidden">
+      {/* Imagem de fundo da tela de login com saturação suavizada */}
       <div
         aria-hidden="true"
-        className="pointer-events-none select-none fixed inset-0 flex items-center justify-center overflow-hidden"
+        className="pointer-events-none select-none fixed inset-0 overflow-hidden"
       >
-        <EbacWatermarkSvg className="w-[1080px] sm:w-[1380px] max-w-none opacity-[0.085] -rotate-6 translate-y-6 grayscale" />
+        <img
+          src={LOGIN_BG_IMAGE_SRC}
+          alt=""
+          className="w-full h-full object-cover object-center saturate-[0.45] brightness-[1.04] opacity-85"
+        />
+        <div className="absolute inset-0 bg-white/15" />
       </div>
 
       {/* Card clean semi-translúcido de login */}
       <div className="relative z-10 w-full max-w-sm">
-        <div className="bg-white/55 backdrop-blur-md border border-slate-200/80 rounded-2xl shadow-lg shadow-slate-900/5 p-8">
+        <div className="bg-white/75 backdrop-blur-md border border-white/80 rounded-2xl shadow-lg shadow-slate-900/10 p-8">
           <h1 className="text-xl font-bold tracking-tight text-slate-900 text-center mb-7">
             EBAC - Superlógica
           </h1>

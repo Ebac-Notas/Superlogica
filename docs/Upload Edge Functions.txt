@@ -173,7 +173,9 @@ async function verifyAuthenticatedUser(
   }
 }
 
-const MAX_PDF_BYTES = 15 * 1024 * 1024; // 15 MB
+const MAX_PDF_BYTES = 15 * 1024 * 1024; // 15 MB por arquivo
+const MAX_BATCH_FILES = 3;
+const MAX_BATCH_TOTAL_BYTES = 18 * 1024 * 1024; // 18 MB somados por requisição
 
 const PDF_EXTRACTION_SYSTEM_INSTRUCTION = `Você é um especialista contábil e fiscal em administradoras de condomínios no Brasil.
 Analise cuidadosamente TODAS as páginas do PDF enviado (pode ser uma Nota Fiscal de Serviços NFS-e, NF-e/DANFE, Fatura, Recibo, Boleto bancário isolado, ou um único PDF contendo Nota Fiscal + 1 ou mais Boletos).
@@ -327,7 +329,27 @@ const PDF_EXTRACTION_RESPONSE_SCHEMA = {
   ],
 };
 
-function validateBase64PdfPayload(base64Input: string): { ok: true; cleanBase64: string } | { ok: false; error: string } {
+const PDF_BATCH_EXTRACTION_RESPONSE_SCHEMA = {
+  type: "OBJECT",
+  properties: {
+    documentos: {
+      type: "ARRAY",
+      items: {
+        type: "OBJECT",
+        properties: {
+          documentIndex: { type: "INTEGER" },
+          ...PDF_EXTRACTION_RESPONSE_SCHEMA.properties,
+        },
+        required: ["documentIndex", ...PDF_EXTRACTION_RESPONSE_SCHEMA.required],
+      },
+    },
+  },
+  required: ["documentos"],
+};
+
+function validateBase64PdfPayload(
+  base64Input: string
+): { ok: true; cleanBase64: string; estimatedBytes: number } | { ok: false; error: string } {
   if (typeof base64Input !== "string" || !base64Input.trim()) {
     return { ok: false, error: "Arquivo PDF em base64 não informado." };
   }
@@ -348,7 +370,210 @@ function validateBase64PdfPayload(base64Input: string): { ok: true; cleanBase64:
   } catch {
     return { ok: false, error: "Não foi possível decodificar o cabeçalho do arquivo PDF." };
   }
-  return { ok: true, cleanBase64 };
+  return { ok: true, cleanBase64, estimatedBytes };
+}
+
+// Cache curto em memória para data de fechamento contábil por condomínio (evita chamadas repetidas em lotes)
+const closingDateCache = new Map<string, { iso: string; expiresAt: number }>();
+const CLOSING_DATE_CACHE_TTL_MS = 2 * 60 * 1000;
+
+function parseApiDateToIsoServer(raw: unknown): string {
+  if (!raw) return "";
+  const trimmed = String(raw).trim();
+  if (
+    !trimmed ||
+    trimmed === "0000-00-00" ||
+    trimmed === "00/00/0000" ||
+    trimmed.startsWith("0000-00-00") ||
+    trimmed.startsWith("00/00/0000")
+  ) {
+    return "";
+  }
+  const isoMatch = trimmed.match(/^(\d{4})-(\d{2})-(\d{2})/);
+  if (isoMatch) {
+    const y = parseInt(isoMatch[1], 10);
+    const m = parseInt(isoMatch[2], 10);
+    const d = parseInt(isoMatch[3], 10);
+    if (y < 1990 || m < 1 || m > 12 || d < 1 || d > 31) return "";
+    return `${String(y).padStart(4, "0")}-${String(m).padStart(2, "0")}-${String(d).padStart(2, "0")}`;
+  }
+  const slashMatch = trimmed.match(/^(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{4})/);
+  if (slashMatch) {
+    const p1 = parseInt(slashMatch[1], 10);
+    const p2 = parseInt(slashMatch[2], 10);
+    const y = parseInt(slashMatch[3], 10);
+    if (y < 1990) return "";
+    let m: number;
+    let d: number;
+    if (p1 > 12) {
+      d = p1;
+      m = p2;
+    } else {
+      // Padrão oficial da API Superlógica Condor: MM/DD/AAAA
+      m = p1;
+      d = p2;
+    }
+    if (m < 1 || m > 12 || d < 1 || d > 31) return "";
+    return `${String(y).padStart(4, "0")}-${String(m).padStart(2, "0")}-${String(d).padStart(2, "0")}`;
+  }
+  return "";
+}
+
+function formatIsoToBrServer(iso: string): string {
+  const parts = iso.split("-");
+  return parts.length === 3 ? `${parts[2]}/${parts[1]}/${parts[0]}` : iso;
+}
+
+async function fetchCondominioClosingDateIsoServer(
+  idCondominio: string,
+  superlogicaHeaders: Record<string, string>
+): Promise<string> {
+  const cleanId = String(idCondominio || "").trim();
+  if (!/^\d+$/.test(cleanId) || Number(cleanId) <= 0) return "";
+
+  const now = Date.now();
+  const cached = closingDateCache.get(cleanId);
+  if (cached && cached.expiresAt > now) {
+    return cached.iso;
+  }
+
+  try {
+    const params = new URLSearchParams({
+      id: cleanId,
+      somenteCondominiosAtivos: "1",
+      ignorarCondominioModelo: "1",
+      apenasColunasPrincipais: "1",
+      apenasDadosDoPlanoDeContas: "0",
+      comDataFechamento: "1",
+      itensPorPagina: "10",
+      pagina: "1",
+    });
+    const res = await fetch(`${SUPERLOGICA_BASE_URL}/condominios/get?${params.toString()}`, {
+      method: "GET",
+      headers: superlogicaHeaders,
+    });
+    if (!res.ok) return "";
+    const json = await res.json().catch(() => null);
+    const list = Array.isArray(json)
+      ? json
+      : Array.isArray(json?.data)
+        ? json.data
+        : json && typeof json === "object"
+          ? [json]
+          : [];
+    const match =
+      list.find(
+        (c: any) =>
+          String(c?.id_condominio_cond ?? c?.ID_CONDOMINIO_COND ?? "").trim() === cleanId
+      ) || list[0];
+    const rawClosing =
+      match?.dt_fechamento_cond ??
+      match?.DT_FECHAMENTO_COND ??
+      match?.dt_ultimofechamento_cond ??
+      match?.DT_ULTIMOFECHAMENTO_COND ??
+      "";
+    const iso = parseApiDateToIsoServer(rawClosing);
+    closingDateCache.set(cleanId, { iso, expiresAt: now + CLOSING_DATE_CACHE_TTL_MS });
+    return iso;
+  } catch {
+    return "";
+  }
+}
+
+async function checkClosedPeriodServer(
+  idCondominio: string,
+  datesToCheck: Array<{ value: unknown; label: string }>,
+  superlogicaHeaders: Record<string, string>
+): Promise<string | null> {
+  if (!idCondominio || !APP_TOKEN || !ACCESS_TOKEN) return null;
+  const closingIso = await fetchCondominioClosingDateIsoServer(idCondominio, superlogicaHeaders);
+  if (!closingIso) return null;
+
+  for (const item of datesToCheck) {
+    const iso = parseApiDateToIsoServer(item.value);
+    if (iso && iso <= closingIso) {
+      return `Operação bloqueada no servidor: ${item.label} (${formatIsoToBrServer(iso)}) é anterior ou igual à data de fechamento contábil do condomínio (${formatIsoToBrServer(closingIso)}).`;
+    }
+  }
+  return null;
+}
+
+/**
+ * Verifica ao vivo na Superlógica se uma parcela individual está liberada para alteração ou exclusão:
+ * bloqueia qualquer parcela já liquidada ou pertencente a período contábil fechado.
+ */
+async function verifyParcelaMutableOnServer(
+  idCondominio: string,
+  idDespesa: string,
+  idParcela: string,
+  superlogicaHeaders: Record<string, string>,
+  actionLabel: "alterada" | "excluída"
+): Promise<string | null> {
+  const cleanCondo = String(idCondominio || "").trim();
+  const cleanDesp = String(idDespesa || "").trim();
+  const cleanParc = String(idParcela || "").trim();
+  if (!/^\d+$/.test(cleanCondo) || !/^\d+$/.test(cleanDesp) || !/^\d+$/.test(cleanParc)) {
+    return null;
+  }
+  if (!APP_TOKEN || !ACCESS_TOKEN) return null;
+
+  try {
+    const [closingIso, detRes] = await Promise.all([
+      fetchCondominioClosingDateIsoServer(cleanCondo, superlogicaHeaders),
+      fetch(
+        `${SUPERLOGICA_BASE_URL}/despesas?id=${encodeURIComponent(cleanDesp)}&idCondominio=${encodeURIComponent(cleanCondo)}&comStatus=todas&comParcelas=1&itensPorPagina=50`,
+        { method: "GET", headers: superlogicaHeaders }
+      ),
+    ]);
+    if (!detRes.ok) return null;
+    const json = await detRes.json().catch(() => null);
+    const rows: any[] = Array.isArray(json)
+      ? json
+      : Array.isArray(json?.data)
+        ? json.data
+        : json && typeof json === "object"
+          ? [json]
+          : [];
+
+    const candidates: any[] = [];
+    for (const row of rows) {
+      if (row && typeof row === "object") {
+        candidates.push(row);
+        if (Array.isArray(row.despesa_parcela)) {
+          for (const sub of row.despesa_parcela) {
+            if (sub && typeof sub === "object") candidates.push(sub);
+          }
+        }
+      }
+    }
+
+    const match = candidates.find(
+      (c) => String(c?.id_parcela_pdes ?? c?.ID_PARCELA_PDES ?? "").trim() === cleanParc
+    );
+    if (!match) return null;
+
+    const dtLiqIso = parseApiDateToIsoServer(
+      match.dt_liquidacao_pdes ?? match.DT_LIQUIDACAO_PDES ?? match.dt_pagamento_pdes
+    );
+    const statusFlag = String(match.fl_status_pdes ?? match.fl_pago_pdes ?? "").trim();
+    const isLiquidada = Boolean(dtLiqIso) || statusFlag === "1";
+
+    if (isLiquidada) {
+      return `Operação bloqueada no servidor: a parcela #${cleanParc} já está liquidada${dtLiqIso ? ` (${formatIsoToBrServer(dtLiqIso)})` : ""} e não pode ser ${actionLabel}.`;
+    }
+
+    if (closingIso) {
+      const dtVencIso = parseApiDateToIsoServer(
+        match.dt_vencimento_pdes ?? match.DT_VENCIMENTO_PDES ?? match.dt_vencimento_des
+      );
+      if (dtVencIso && dtVencIso <= closingIso) {
+        return `Operação bloqueada no servidor: a parcela #${cleanParc} (vencimento ${formatIsoToBrServer(dtVencIso)}) pertence a período contábil fechado (${formatIsoToBrServer(closingIso)}) e não pode ser ${actionLabel}.`;
+      }
+    }
+  } catch {
+    // non-fatal network lookup; fallback date guards still run
+  }
+  return null;
 }
 
 serve(async (req: Request) => {
@@ -846,6 +1071,227 @@ serve(async (req: Request) => {
         );
       }
 
+      // Extração estruturada em lote (até 3 PDFs por chamada ao Google Gemini API)
+      if (bodyAcao === "extrair_nf_pdf_lote") {
+        if (!GEMINI_API_KEY) {
+          return new Response(
+            JSON.stringify({
+              error: "GEMINI_API_KEY não configurada nos Secrets da Edge Function no Supabase.",
+              code: "GEMINI_KEY_NOT_CONFIGURED_IN_SUPABASE",
+            }),
+            {
+              status: 503,
+              headers: { ...corsHeaders, "Content-Type": "application/json" },
+            }
+          );
+        }
+
+        const rawFiles = Array.isArray(bodyData.files) ? bodyData.files : [];
+        if (rawFiles.length === 0 || rawFiles.length > MAX_BATCH_FILES) {
+          return new Response(
+            JSON.stringify({
+              error: `Informe entre 1 e ${MAX_BATCH_FILES} arquivos PDF por lote.`,
+            }),
+            {
+              status: 400,
+              headers: { ...corsHeaders, "Content-Type": "application/json" },
+            }
+          );
+        }
+
+        const validatedFiles: Array<{ fileName: string; cleanBase64: string }> = [];
+        let totalBatchBytes = 0;
+
+        for (let idx = 0; idx < rawFiles.length; idx++) {
+          const entry = rawFiles[idx] || {};
+          const entryMime = String(entry.mimeType || "application/pdf").trim().toLowerCase();
+          if (entryMime !== "application/pdf") {
+            return new Response(
+              JSON.stringify({
+                error: `Arquivo ${idx + 1}: apenas arquivos application/pdf são aceitos.`,
+              }),
+              {
+                status: 400,
+                headers: { ...corsHeaders, "Content-Type": "application/json" },
+              }
+            );
+          }
+          const validation = validateBase64PdfPayload(String(entry.pdfBase64 || ""));
+          if ("error" in validation) {
+            return new Response(
+              JSON.stringify({ error: `Arquivo ${idx + 1}: ${validation.error}` }),
+              {
+                status: 400,
+                headers: { ...corsHeaders, "Content-Type": "application/json" },
+              }
+            );
+          }
+          totalBatchBytes += validation.estimatedBytes;
+          if (totalBatchBytes > MAX_BATCH_TOTAL_BYTES) {
+            return new Response(
+              JSON.stringify({
+                error: "O tamanho somado dos PDFs no lote excede o limite máximo de 18 MB.",
+              }),
+              {
+                status: 400,
+                headers: { ...corsHeaders, "Content-Type": "application/json" },
+              }
+            );
+          }
+          const safeName = String(entry.fileName || `documento_${idx + 1}.pdf`)
+            .replace(/[\r\n\t]+/g, " ")
+            .slice(0, 180);
+          validatedFiles.push({
+            fileName: safeName,
+            cleanBase64: validation.cleanBase64,
+          });
+        }
+
+        const mode = bodyData.mode === "high_precision" ? "high_precision" : "standard";
+        const resolvedModel =
+          mode === "high_precision"
+            ? "gemini-4-hydrogen"
+            : ALLOWED_GEMINI_MODELS.has(GEMINI_DEFAULT_MODEL)
+              ? GEMINI_DEFAULT_MODEL
+              : "gemini-3.1-flash-lite";
+        const thinkingLevel = resolvedModel === "gemini-4-hydrogen" ? "MEDIUM" : "HIGH";
+
+        const parts: any[] = [];
+        validatedFiles.forEach((vf, idx) => {
+          parts.push({
+            text: `=== DOCUMENTO ${idx + 1} (documentIndex: ${idx}) | Arquivo: "${vf.fileName}" ===`,
+          });
+          parts.push({
+            inlineData: {
+              mimeType: "application/pdf",
+              data: vf.cleanBase64,
+            },
+          });
+        });
+        parts.push({
+          text: `Analise separadamente cada um dos ${validatedFiles.length} arquivos PDF enviados acima (documentIndex 0 até ${validatedFiles.length - 1}). Para cada arquivo, extraia todos os dados fiscais, retenções de impostos (ISS, PCC/PIS-COFINS-CSLL, INSS e IR) e boletos seguindo rigorosamente o schema JSON. Retorne no array "documentos" EXATAMENTE ${validatedFiles.length} objetos (um por arquivo), preservando o "documentIndex" correto e NUNCA misturando valores, CNPJs, impostos ou linhas digitáveis entre arquivos diferentes.`,
+        });
+
+        const geminiEndpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(resolvedModel)}:generateContent`;
+        const geminiRes = await fetch(geminiEndpoint, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "x-goog-api-key": GEMINI_API_KEY,
+            "User-Agent": "aistudio-build",
+          },
+          body: JSON.stringify({
+            systemInstruction: {
+              parts: [{ text: PDF_EXTRACTION_SYSTEM_INSTRUCTION }],
+            },
+            contents: [
+              {
+                role: "user",
+                parts,
+              },
+            ],
+            generationConfig: {
+              responseMimeType: "application/json",
+              responseSchema: PDF_BATCH_EXTRACTION_RESPONSE_SCHEMA,
+              thinkingConfig: {
+                thinkingLevel,
+              },
+            },
+          }),
+        });
+
+        const geminiText = await geminiRes.text();
+        let geminiJson: any = null;
+        try {
+          geminiJson = JSON.parse(geminiText);
+        } catch {
+          geminiJson = null;
+        }
+
+        if (!geminiRes.ok) {
+          const upstreamMsg =
+            geminiJson?.error?.message ||
+            geminiText.slice(0, 300) ||
+            `Erro HTTP ${geminiRes.status} na Gemini API`;
+          const code =
+            geminiRes.status === 429
+              ? "RATE_LIMIT"
+              : geminiRes.status === 401 || geminiRes.status === 403
+                ? "API_KEY_INVALID"
+                : "GEMINI_UPSTREAM_ERROR";
+          return new Response(
+            JSON.stringify({
+              error: upstreamMsg,
+              code,
+              model: resolvedModel,
+            }),
+            {
+              status: geminiRes.status,
+              headers: { ...corsHeaders, "Content-Type": "application/json" },
+            }
+          );
+        }
+
+        const rawOutputText =
+          geminiJson?.candidates?.[0]?.content?.parts
+            ?.map((p: any) => (typeof p?.text === "string" ? p.text : ""))
+            .join("")
+            .trim() || "";
+
+        if (!rawOutputText) {
+          return new Response(
+            JSON.stringify({
+              error: "A API Gemini não retornou conteúdo estruturado para este lote de PDFs.",
+              code: "EMPTY_GEMINI_RESPONSE",
+              model: resolvedModel,
+            }),
+            {
+              status: 502,
+              headers: { ...corsHeaders, "Content-Type": "application/json" },
+            }
+          );
+        }
+
+        let parsedBatch: any;
+        try {
+          parsedBatch = JSON.parse(rawOutputText);
+        } catch {
+          return new Response(
+            JSON.stringify({
+              error: "Resposta JSON inválida retornada pela API Gemini para o lote.",
+              code: "INVALID_GEMINI_JSON",
+              model: resolvedModel,
+            }),
+            {
+              status: 502,
+              headers: { ...corsHeaders, "Content-Type": "application/json" },
+            }
+          );
+        }
+
+        const docsArray = Array.isArray(parsedBatch?.documentos)
+          ? parsedBatch.documentos
+          : Array.isArray(parsedBatch)
+            ? parsedBatch
+            : [];
+
+        return new Response(
+          JSON.stringify({
+            success: true,
+            source: "supabase_edge",
+            model: resolvedModel,
+            items: docsArray.map((doc: any, pos: number) => ({
+              documentIndex: Number.isInteger(doc?.documentIndex) ? doc.documentIndex : pos,
+              data: doc,
+            })),
+          }),
+          {
+            status: 200,
+            headers: { ...corsHeaders, "Content-Type": "application/json" },
+          }
+        );
+      }
+
       switch (bodyAcao) {
         // Criar Favorecido / Fornecedor (Documentação Oficial: POST /v2/condor/fornecedores/)
         case "cadastrar_favorecido":
@@ -908,6 +1354,39 @@ serve(async (req: Request) => {
           const payloadToSend = bodyData.despesa ? { ...bodyData.despesa, ...bodyData } : bodyData;
           delete payloadToSend.despesa;
 
+          // Trava de fechamento contábil no servidor antes de enviar POST à Superlógica
+          const createCondoId = String(payloadToSend.ID_CONDOMINIO_COND ?? "").trim();
+          const createDates: Array<{ value: unknown; label: string }> = [
+            { value: payloadToSend.DT_DESPESA_DES, label: "a data da despesa" },
+            { value: payloadToSend.DT_VENCIMENTOPRIMEIRAPARCELA, label: "a data de vencimento" },
+            { value: payloadToSend.DT_VENCIMENTO_PDES, label: "a data de vencimento" },
+            { value: payloadToSend.DT_LIQUIDACAO_PDES, label: "a data de liquidação" },
+          ];
+          if (Array.isArray(payloadToSend.DESPESA_PARCELA)) {
+            payloadToSend.DESPESA_PARCELA.forEach((p: any, idx: number) => {
+              if (p?.DT_VENCIMENTO_PDES) {
+                createDates.push({ value: p.DT_VENCIMENTO_PDES, label: `o vencimento da parcela ${idx + 1}` });
+              }
+              if (p?.DT_LIQUIDACAO_PDES) {
+                createDates.push({ value: p.DT_LIQUIDACAO_PDES, label: `a liquidação da parcela ${idx + 1}` });
+              }
+            });
+          }
+          if (Array.isArray(payloadToSend.RETENCOES)) {
+            payloadToSend.RETENCOES.forEach((r: any, idx: number) => {
+              if (r?.DT_VENCIMENTO_PDES) {
+                createDates.push({ value: r.DT_VENCIMENTO_PDES, label: `o vencimento da retenção ${idx + 1}` });
+              }
+            });
+          }
+          const createClosedErr = await checkClosedPeriodServer(createCondoId, createDates, superlogicaHeaders);
+          if (createClosedErr) {
+            return new Response(
+              JSON.stringify({ error: createClosedErr, code: "CLOSED_PERIOD_BLOCKED" }),
+              { status: 422, headers: { ...corsHeaders, "Content-Type": "application/json" } }
+            );
+          }
+
           // Official endpoint: POST https://api.superlogica.net/v2/condor/despesas
           targetUrl = `${SUPERLOGICA_BASE_URL}/despesas`;
 
@@ -951,8 +1430,72 @@ serve(async (req: Request) => {
 
         // Editar Despesa (PUT /despesas/index atualiza in-place; /despesas/put duplica na Superlógica)
         case "editar_despesa":
-        case "despesas/put": {
+        case "despesas/put":
+        case "despesas/index": {
           delete bodyData.acao;
+          const editScope = String(bodyData._guardScope ?? "").trim();
+          const editGuardDespId = String(bodyData._guardDespesaId ?? bodyData.ID_DESPESA_DES ?? "").trim();
+          const editGuardOrigVenc = bodyData._guardOriginalVencimento;
+          delete bodyData._guardScope;
+          delete bodyData._guardDespesaId;
+          delete bodyData._guardOriginalVencimento;
+          delete bodyData._guardCondoId;
+          delete bodyData._guardRefDate;
+
+          const editCondoId = String(bodyData.ID_CONDOMINIO_COND ?? "").trim();
+          const editParcId = String(bodyData.ID_PARCELA_PDES ?? "").trim();
+          const isParcelScopedEdit =
+            editScope === "parcela" && /^\d+$/.test(editParcId) && Number(editParcId) > 0;
+
+          if (isParcelScopedEdit) {
+            // Modo Parcela seguro: nunca altera DT_DESPESA_DES nem cabeçalho de período fechado
+            delete bodyData.DT_DESPESA_DES;
+          }
+
+          const editDates: Array<{ value: unknown; label: string }> = [
+            { value: bodyData.DT_VENCIMENTO_PDES, label: "a data de vencimento" },
+            { value: bodyData.DT_LIQUIDACAO_PDES, label: "a data de liquidação" },
+          ];
+          if (!isParcelScopedEdit) {
+            editDates.push({ value: bodyData.DT_DESPESA_DES, label: "a data da despesa" });
+          } else if (editGuardOrigVenc) {
+            editDates.push({ value: editGuardOrigVenc, label: "o vencimento original da parcela" });
+          }
+          if (Array.isArray(bodyData.DESPESA_PARCELA)) {
+            bodyData.DESPESA_PARCELA.forEach((p: any, idx: number) => {
+              if (p?.DT_VENCIMENTO_PDES) {
+                editDates.push({ value: p.DT_VENCIMENTO_PDES, label: `o vencimento da parcela ${idx + 1}` });
+              }
+              if (p?.DT_LIQUIDACAO_PDES) {
+                editDates.push({ value: p.DT_LIQUIDACAO_PDES, label: `a liquidação da parcela ${idx + 1}` });
+              }
+            });
+          }
+
+          const editClosedErr = await checkClosedPeriodServer(editCondoId, editDates, superlogicaHeaders);
+          if (editClosedErr) {
+            return new Response(
+              JSON.stringify({ error: editClosedErr, code: "CLOSED_PERIOD_BLOCKED" }),
+              { status: 422, headers: { ...corsHeaders, "Content-Type": "application/json" } }
+            );
+          }
+
+          if (isParcelScopedEdit && editCondoId && editGuardDespId) {
+            const liveParcelErr = await verifyParcelaMutableOnServer(
+              editCondoId,
+              editGuardDespId,
+              editParcId,
+              superlogicaHeaders,
+              "alterada"
+            );
+            if (liveParcelErr) {
+              return new Response(
+                JSON.stringify({ error: liveParcelErr, code: "PARCELA_IMMUTABLE_BLOCKED" }),
+                { status: 422, headers: { ...corsHeaders, "Content-Type": "application/json" } }
+              );
+            }
+          }
+
           targetUrl = `${SUPERLOGICA_BASE_URL}/despesas/index`;
           fetchOptions = {
             method: "PUT",
@@ -962,10 +1505,67 @@ serve(async (req: Request) => {
           break;
         }
 
-        // Excluir Despesa
+        // Excluir Despesa ou Parcela Individual (PUT /despesas/delete)
         case "excluir_despesa":
         case "despesas/delete": {
           delete bodyData.acao;
+          const delScope = String(bodyData._guardScope ?? "").trim();
+          const delGuardCondo = String(bodyData._guardCondoId ?? bodyData.ID_CONDOMINIO_COND ?? "").trim();
+          const delGuardDespId = String(bodyData._guardDespesaId ?? bodyData.ID_DESPESA_DES ?? "").trim();
+          const delGuardDate = bodyData._guardRefDate ?? bodyData.DT_REFERENCIA_FECHAMENTO;
+          delete bodyData._guardScope;
+          delete bodyData._guardCondoId;
+          delete bodyData._guardDespesaId;
+          delete bodyData._guardRefDate;
+          delete bodyData.DT_REFERENCIA_FECHAMENTO;
+
+          const delParcId = String(bodyData.ID_PARCELA_PDES ?? "").trim();
+          const isParcelScopedDelete = delScope === "parcela";
+
+          if (isParcelScopedDelete) {
+            if (!/^\d+$/.test(delParcId) || Number(delParcId) <= 0) {
+              return new Response(
+                JSON.stringify({
+                  error: "Exclusão de parcela bloqueada: ID_PARCELA_PDES numérico válido é obrigatório.",
+                  code: "INVALID_PARCELA_ID",
+                }),
+                { status: 400, headers: { ...corsHeaders, "Content-Type": "application/json" } }
+              );
+            }
+            // Conforme documentação oficial Superlógica: envia estritamente ID_PARCELA_PDES para excluir apenas esta parcela
+            delete bodyData.ID_DESPESA_DES;
+          }
+
+          if (delGuardCondo && delGuardDate) {
+            const delClosedErr = await checkClosedPeriodServer(
+              delGuardCondo,
+              [{ value: delGuardDate, label: isParcelScopedDelete ? "a data da parcela a excluir" : "a data da despesa a excluir" }],
+              superlogicaHeaders
+            );
+            if (delClosedErr) {
+              return new Response(
+                JSON.stringify({ error: delClosedErr, code: "CLOSED_PERIOD_BLOCKED" }),
+                { status: 422, headers: { ...corsHeaders, "Content-Type": "application/json" } }
+              );
+            }
+          }
+
+          if (isParcelScopedDelete && delGuardCondo && delGuardDespId) {
+            const liveDelErr = await verifyParcelaMutableOnServer(
+              delGuardCondo,
+              delGuardDespId,
+              delParcId,
+              superlogicaHeaders,
+              "excluída"
+            );
+            if (liveDelErr) {
+              return new Response(
+                JSON.stringify({ error: liveDelErr, code: "PARCELA_IMMUTABLE_BLOCKED" }),
+                { status: 422, headers: { ...corsHeaders, "Content-Type": "application/json" } }
+              );
+            }
+          }
+
           const delParams = new URLSearchParams();
           for (const [key, val] of Object.entries(bodyData)) {
             if (val !== undefined && val !== null) {
@@ -988,6 +1588,27 @@ serve(async (req: Request) => {
         case "estornar_despesa":
         case "despesas/estornar": {
           delete bodyData.acao;
+          const estGuardCondo = String(bodyData._guardCondoId ?? bodyData.ID_CONDOMINIO_COND ?? "").trim();
+          const estGuardDate = bodyData._guardRefDate ?? bodyData.DT_LIQUIDACAO_PDES;
+          delete bodyData._guardCondoId;
+          delete bodyData._guardRefDate;
+          delete bodyData.DT_LIQUIDACAO_PDES;
+          delete bodyData.ID_CONDOMINIO_COND;
+
+          if (estGuardCondo && estGuardDate) {
+            const estClosedErr = await checkClosedPeriodServer(
+              estGuardCondo,
+              [{ value: estGuardDate, label: "a data de liquidação a estornar" }],
+              superlogicaHeaders
+            );
+            if (estClosedErr) {
+              return new Response(
+                JSON.stringify({ error: estClosedErr, code: "CLOSED_PERIOD_BLOCKED" }),
+                { status: 422, headers: { ...corsHeaders, "Content-Type": "application/json" } }
+              );
+            }
+          }
+
           const estParams = new URLSearchParams();
           for (const [key, val] of Object.entries(bodyData)) {
             if (val !== undefined && val !== null) {
@@ -1006,7 +1627,7 @@ serve(async (req: Request) => {
           break;
         }
 
-        // Liquidar Despesa (com trava estrita de Condomínio + ID da Despesa/Parcela + bloqueio de liquidação global)
+        // Liquidar Despesa (com trava estrita de Condomínio + ID da Despesa/Parcela + fechamento contábil + bloqueio de liquidação global)
         case "liquidar_despesa":
         case "liquidar":
         case "despesas/liquidar":
@@ -1031,6 +1652,25 @@ serve(async (req: Request) => {
               }),
               {
                 status: 400,
+                headers: {
+                  ...corsHeaders,
+                  "Content-Type": "application/json",
+                },
+              }
+            );
+          }
+
+          // Trava de fechamento contábil no servidor: bloqueia liquidação em data igual ou anterior ao fechamento
+          const liqClosedErr = await checkClosedPeriodServer(
+            idCondoStr,
+            [{ value: dtLiqStr, label: "a data de liquidação" }],
+            superlogicaHeaders
+          );
+          if (liqClosedErr) {
+            return new Response(
+              JSON.stringify({ error: liqClosedErr, code: "CLOSED_PERIOD_BLOCKED" }),
+              {
+                status: 422,
                 headers: {
                   ...corsHeaders,
                   "Content-Type": "application/json",

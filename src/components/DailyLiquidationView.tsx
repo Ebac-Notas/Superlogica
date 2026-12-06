@@ -40,6 +40,10 @@ import {
   filterAndSortCondominios,
   normalizeSearchText,
 } from '../lib/stringUtils';
+import {
+  getCondominioClosingDateIso,
+  checkDateAgainstClosingPeriod,
+} from '../lib/closingDateGuard';
 import { LiquidarDespesaModal } from './LiquidarDespesaModal';
 import {
   PageHeader,
@@ -1255,6 +1259,21 @@ export const DailyLiquidationView: React.FC<DailyLiquidationViewProps> = ({
         continue;
       }
 
+      const itemClosingIso = getCondominioClosingDateIso(item.idCondominio, condominios);
+      const closedPeriodBlock = checkDateAgainstClosingPeriod(
+        dtLiquidacao,
+        itemClosingIso,
+        'a data de liquidação'
+      );
+      if (closedPeriodBlock) {
+        blocked.push({
+          item,
+          valorLiquidado: valorFinal,
+          error: closedPeriodBlock,
+        });
+        continue;
+      }
+
       const res = await liquidarDespesa(sessionToken, {
         idCondominio: item.idCondominio,
         idDespesa: item.idDespesa || undefined,
@@ -2051,6 +2070,7 @@ export const DailyLiquidationView: React.FC<DailyLiquidationViewProps> = ({
           despesa={singleModalItem.despesa}
           accessToken={sessionToken}
           defaultDataLiquidacao={selectedDate}
+          closingDateIso={getCondominioClosingDateIso(singleModalItem.idCondominio, condominios)}
           onClose={() => setSingleModalItem(null)}
           onSuccess={() => {
             const doneItem = singleModalItem;

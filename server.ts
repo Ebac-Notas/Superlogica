@@ -9,7 +9,9 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 const PORT = Number(process.env.PORT || 3000);
-const MAX_PDF_BYTES = 15 * 1024 * 1024; // 15 MB
+const MAX_PDF_BYTES = 15 * 1024 * 1024; // 15 MB por arquivo
+const MAX_BATCH_FILES = 3;
+const MAX_BATCH_TOTAL_BYTES = 18 * 1024 * 1024; // 18 MB somados por requisição
 
 const ALLOWED_MODELS = new Set(['gemini-3.1-flash-lite', 'gemini-4-hydrogen']);
 
@@ -165,6 +167,24 @@ const PDF_RESPONSE_SCHEMA = {
   ],
 };
 
+const PDF_BATCH_RESPONSE_SCHEMA = {
+  type: Type.OBJECT,
+  properties: {
+    documentos: {
+      type: Type.ARRAY,
+      items: {
+        type: Type.OBJECT,
+        properties: {
+          documentIndex: { type: Type.INTEGER },
+          ...PDF_RESPONSE_SCHEMA.properties,
+        },
+        required: ['documentIndex', ...PDF_RESPONSE_SCHEMA.required],
+      },
+    },
+  },
+  required: ['documentos'],
+};
+
 function getGeminiClient(): GoogleGenAI | null {
   const apiKey = (process.env.GEMINI_API_KEY || '').trim();
   if (!apiKey || apiKey === 'MY_GEMINI_API_KEY') return null;
@@ -178,7 +198,7 @@ function getGeminiClient(): GoogleGenAI | null {
   });
 }
 
-function validatePdfBase64(raw: unknown): { ok: true; cleanBase64: string } | { ok: false; error: string } {
+function validatePdfBase64(raw: unknown): { ok: true; cleanBase64: string; decodedBytes: number } | { ok: false; error: string } {
   if (typeof raw !== 'string' || !raw.trim()) {
     return { ok: false, error: 'Arquivo PDF em base64 não informado.' };
   }
@@ -194,7 +214,7 @@ function validatePdfBase64(raw: unknown): { ok: true; cleanBase64: string } | { 
   if (!head.startsWith('%PDF-')) {
     return { ok: false, error: 'Arquivo inválido: assinatura binária %PDF- não encontrada.' };
   }
-  return { ok: true, cleanBase64 };
+  return { ok: true, cleanBase64, decodedBytes };
 }
 
 const SUPABASE_AUTH_URL = (
@@ -265,7 +285,7 @@ async function verifySupabaseBearerToken(
 async function startServer() {
   const app = express();
 
-  app.use(express.json({ limit: '25mb' }));
+  app.use(express.json({ limit: '30mb' }));
 
   app.post('/api/nf/extract', async (req, res) => {
     try {
@@ -286,16 +306,7 @@ async function startServer() {
         });
       }
 
-      const { pdfBase64, mimeType, fileName, mode } = req.body || {};
-      const normalizedMime = String(mimeType || 'application/pdf').trim().toLowerCase();
-      if (normalizedMime !== 'application/pdf') {
-        return res.status(400).json({ error: 'Apenas arquivos application/pdf são aceitos.' });
-      }
-
-      const validation = validatePdfBase64(pdfBase64);
-      if ('error' in validation) {
-        return res.status(400).json({ error: validation.error });
-      }
+      const { pdfBase64, mimeType, fileName, mode, files } = req.body || {};
 
       const envDefaultModel = (process.env.GEMINI_MODEL || 'gemini-3.1-flash-lite').trim();
       const resolvedModel =
@@ -307,7 +318,127 @@ async function startServer() {
 
       const thinkingLevel =
         resolvedModel === 'gemini-4-hydrogen' ? ThinkingLevel.MEDIUM : ThinkingLevel.HIGH;
-      const safeFileName = String(fileName || 'documento.pdf').slice(0, 180);
+
+      // Modo lote: até 3 arquivos PDF na mesma requisição ao Gemini
+      if (Array.isArray(files)) {
+        if (files.length === 0 || files.length > MAX_BATCH_FILES) {
+          return res.status(400).json({
+            error: `Informe entre 1 e ${MAX_BATCH_FILES} arquivos PDF por lote.`,
+          });
+        }
+
+        const validatedFiles: Array<{ fileName: string; cleanBase64: string }> = [];
+        let totalBatchBytes = 0;
+
+        for (let idx = 0; idx < files.length; idx++) {
+          const entry = files[idx] || {};
+          const entryMime = String(entry.mimeType || 'application/pdf').trim().toLowerCase();
+          if (entryMime !== 'application/pdf') {
+            return res.status(400).json({
+              error: `Arquivo ${idx + 1}: apenas arquivos application/pdf são aceitos.`,
+            });
+          }
+          const validation = validatePdfBase64(entry.pdfBase64);
+          if ('error' in validation) {
+            return res.status(400).json({
+              error: `Arquivo ${idx + 1}: ${validation.error}`,
+            });
+          }
+          totalBatchBytes += validation.decodedBytes;
+          if (totalBatchBytes > MAX_BATCH_TOTAL_BYTES) {
+            return res.status(400).json({
+              error: 'O tamanho somado dos PDFs no lote excede o limite máximo de 18 MB.',
+            });
+          }
+          const safeName = String(entry.fileName || `documento_${idx + 1}.pdf`)
+            .replace(/[\r\n\t]+/g, ' ')
+            .slice(0, 180);
+          validatedFiles.push({
+            fileName: safeName,
+            cleanBase64: validation.cleanBase64,
+          });
+        }
+
+        const parts: Array<{ text: string } | { inlineData: { mimeType: string; data: string } }> = [];
+        validatedFiles.forEach((vf, idx) => {
+          parts.push({
+            text: `=== DOCUMENTO ${idx + 1} (documentIndex: ${idx}) | Arquivo: "${vf.fileName}" ===`,
+          });
+          parts.push({
+            inlineData: {
+              mimeType: 'application/pdf',
+              data: vf.cleanBase64,
+            },
+          });
+        });
+        parts.push({
+          text: `Analise separadamente cada um dos ${validatedFiles.length} arquivos PDF enviados acima (documentIndex 0 até ${validatedFiles.length - 1}). Para cada arquivo, extraia todos os dados fiscais, retenções de impostos (ISS, PCC/PIS-COFINS-CSLL, INSS e IR) e boletos seguindo rigorosamente o schema JSON. Retorne no array "documentos" EXATAMENTE ${validatedFiles.length} objetos (um por arquivo), preservando o "documentIndex" correto e NUNCA misturando valores, CNPJs, impostos ou linhas digitáveis entre arquivos diferentes.`,
+        });
+
+        const response = await ai.models.generateContent({
+          model: resolvedModel,
+          contents: { parts },
+          config: {
+            systemInstruction: PDF_EXTRACTION_SYSTEM_INSTRUCTION,
+            responseMimeType: 'application/json',
+            responseSchema: PDF_BATCH_RESPONSE_SCHEMA,
+            thinkingConfig: {
+              thinkingLevel,
+            },
+          },
+        });
+
+        const rawText = (response.text || '').trim();
+        if (!rawText) {
+          return res.status(502).json({
+            error: 'A API Gemini não retornou conteúdo estruturado para este lote de PDFs.',
+            code: 'EMPTY_GEMINI_RESPONSE',
+            model: resolvedModel,
+          });
+        }
+
+        let parsedBatch: any;
+        try {
+          parsedBatch = JSON.parse(rawText);
+        } catch {
+          return res.status(502).json({
+            error: 'Resposta JSON inválida retornada pela API Gemini para o lote.',
+            code: 'INVALID_GEMINI_JSON',
+            model: resolvedModel,
+          });
+        }
+
+        const docsArray = Array.isArray(parsedBatch?.documentos)
+          ? parsedBatch.documentos
+          : Array.isArray(parsedBatch)
+            ? parsedBatch
+            : [];
+
+        return res.json({
+          success: true,
+          source: 'local_server',
+          model: resolvedModel,
+          items: docsArray.map((doc: any, pos: number) => ({
+            documentIndex: Number.isInteger(doc?.documentIndex) ? doc.documentIndex : pos,
+            data: doc,
+          })),
+        });
+      }
+
+      // Modo arquivo único (retrocompatível)
+      const normalizedMime = String(mimeType || 'application/pdf').trim().toLowerCase();
+      if (normalizedMime !== 'application/pdf') {
+        return res.status(400).json({ error: 'Apenas arquivos application/pdf são aceitos.' });
+      }
+
+      const validation = validatePdfBase64(pdfBase64);
+      if ('error' in validation) {
+        return res.status(400).json({ error: validation.error });
+      }
+
+      const safeFileName = String(fileName || 'documento.pdf')
+        .replace(/[\r\n\t]+/g, ' ')
+        .slice(0, 180);
 
       const response = await ai.models.generateContent({
         model: resolvedModel,

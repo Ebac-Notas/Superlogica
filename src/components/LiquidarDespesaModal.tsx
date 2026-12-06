@@ -1,12 +1,19 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { DespesaItem, ContaBancariaItem, FORMAS_PAGAMENTO } from '../types';
 import { fetchContasBancarias, liquidarDespesa } from '../lib/superlogica';
-import { X, Loader2, Paperclip, AlertCircle, Trash2 } from 'lucide-react';
+import {
+  getCondominioClosingDateIso,
+  getNextOpenDateIso,
+  checkDateAgainstClosingPeriod,
+  formatIsoDateBR,
+} from '../lib/closingDateGuard';
+import { X, Loader2, Paperclip, AlertCircle, Trash2, Lock } from 'lucide-react';
 
 interface LiquidarDespesaModalProps {
   despesa: DespesaItem;
   accessToken: string;
   defaultDataLiquidacao?: string;
+  closingDateIso?: string;
   onClose: () => void;
   onSuccess: () => void;
 }
@@ -49,9 +56,13 @@ export const LiquidarDespesaModal: React.FC<LiquidarDespesaModalProps> = ({
   despesa,
   accessToken,
   defaultDataLiquidacao,
+  closingDateIso: propClosingDateIso,
   onClose,
   onSuccess,
 }) => {
+  const effectiveClosingDateIso =
+    propClosingDateIso || getCondominioClosingDateIso(despesa.idCondominio);
+  const minOpenDateIso = getNextOpenDateIso(effectiveClosingDateIso);
   const baseValor = despesa.valorOriginal ?? despesa.valor ?? 0;
   const initialDesconto = despesa.valorDesconto ?? 0;
   const initialJuros = despesa.valorJuros ?? 0;
@@ -150,12 +161,22 @@ export const LiquidarDespesaModal: React.FC<LiquidarDespesaModalProps> = ({
     setAttachedFiles((prev) => prev.filter((_, idx) => idx !== index));
   };
 
+  const closedPeriodBlockMsg = checkDateAgainstClosingPeriod(
+    dataLiquidacao,
+    effectiveClosingDateIso,
+    'a data de liquidação'
+  );
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (submitting) return;
 
     if (!dataLiquidacao) {
       setError('Informe a data de liquidação.');
+      return;
+    }
+    if (closedPeriodBlockMsg) {
+      setError(closedPeriodBlockMsg);
       return;
     }
     if (valorCalculado <= 0) {
@@ -238,6 +259,13 @@ export const LiquidarDespesaModal: React.FC<LiquidarDespesaModalProps> = ({
               </div>
             )}
 
+            {closedPeriodBlockMsg && (
+              <div className="p-3 bg-amber-50 border border-amber-200 rounded-lg flex items-start gap-2 text-xs text-amber-900">
+                <Lock className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+                <span>{closedPeriodBlockMsg}</span>
+              </div>
+            )}
+
             {/* Linha 1: Liquidação + Forma de pagamento */}
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
               <div>
@@ -247,10 +275,16 @@ export const LiquidarDespesaModal: React.FC<LiquidarDespesaModalProps> = ({
                 <input
                   type="date"
                   value={dataLiquidacao}
+                  min={minOpenDateIso || undefined}
                   onChange={(e) => setDataLiquidacao(e.target.value)}
                   required
                   className="w-full px-3 py-2 text-sm text-slate-800 bg-white border border-slate-200 rounded-md focus:outline-none focus:ring-2 focus:ring-indigo-500/40 focus:border-indigo-500"
                 />
+                {effectiveClosingDateIso && (
+                  <p className="text-[11px] text-amber-700 mt-1">
+                    Fechamento contábil até {formatIsoDateBR(effectiveClosingDateIso)}.
+                  </p>
+                )}
               </div>
 
               <div>
@@ -462,8 +496,8 @@ export const LiquidarDespesaModal: React.FC<LiquidarDespesaModalProps> = ({
           <div className="px-6 py-4 border-t border-slate-100 flex items-center justify-end gap-2">
             <button
               type="submit"
-              disabled={submitting}
-              className="px-5 py-2 text-xs font-semibold text-white bg-indigo-700 hover:bg-indigo-800 rounded-md transition-colors cursor-pointer flex items-center gap-1.5 disabled:opacity-50"
+              disabled={submitting || Boolean(closedPeriodBlockMsg)}
+              className="px-5 py-2 text-xs font-semibold text-white bg-indigo-700 hover:bg-indigo-800 rounded-md transition-colors cursor-pointer flex items-center gap-1.5 disabled:opacity-50 disabled:cursor-not-allowed"
             >
               {submitting ? (
                 <>

@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useMemo, useRef } from 'react';
 import {
   DespesaItem,
+  DespesaParcelaResumo,
   DespesaRetencaoItem,
   ContaAnalitica,
   ContaBancariaItem,
@@ -34,10 +35,25 @@ import {
   isImpostoInss,
 } from '../lib/tributacaoData';
 import {
+  getCondominioClosingDateIso,
+  getDespesaClosedPeriodBlockReason,
+  checkDateAgainstClosingPeriod,
+  isInstallmentExpense,
+  isDateInClosedPeriod,
+  getNextOpenDateIso,
+} from '../lib/closingDateGuard';
+import {
+  cleanParcelaNumericId,
+  sortParcelasChronologically,
+  computeValorLiquidoNotaAlvo,
+} from '../lib/parcelasManager';
+import { ParcelasManagerSection } from './ParcelasManagerSection';
+import {
   X,
   Save,
   AlertCircle,
   Loader2,
+  Lock,
   ChevronDown,
   Receipt,
   Calendar,
@@ -79,6 +95,7 @@ interface EditExpenseModalProps {
   allowStandaloneRetentionEdit?: boolean;
   onClose: () => void;
   onSuccess: (updated: DespesaItem) => void;
+  onParcelasMutated?: () => void;
   onSwitchDespesa?: (
     target: DespesaItem,
     opts?: { fromRetencao?: DespesaItem | null; standaloneRetention?: boolean }
@@ -140,6 +157,7 @@ export const EditExpenseModal: React.FC<EditExpenseModalProps> = ({
   allowStandaloneRetentionEdit = false,
   onClose,
   onSuccess,
+  onParcelasMutated,
   onSwitchDespesa,
 }) => {
   const initialOriginal = despesa.valorOriginal ?? despesa.valor ?? 0;
@@ -312,6 +330,32 @@ export const EditExpenseModal: React.FC<EditExpenseModalProps> = ({
 
   const [contasBancarias, setContasBancarias] = useState<ContaBancariaItem[]>([]);
   const [impostosList, setImpostosList] = useState<ImpostoItem[]>(DEFAULT_IMPOSTOS);
+  const [parcelasSerie, setParcelasSerie] = useState<DespesaParcelaResumo[]>(() => {
+    if (despesa.parcelas && despesa.parcelas.length > 0) {
+      return sortParcelasChronologically(despesa.parcelas);
+    }
+    return [
+      {
+        idParcela: despesa.idParcela || despesa.id,
+        numParcela: despesa.numParcela || '1/1',
+        vencimento: normalizeSuperlogicaDateToIso(despesa.vencimento),
+        valor: despesa.valor ?? initialOriginal,
+        valorOriginal: initialOriginal,
+        valorDesconto: despesa.valorDesconto,
+        valorJuros: despesa.valorJuros,
+        valorMulta: despesa.valorMulta,
+        liquidada: Boolean(despesa.liquidada),
+        dataLiquidacao: despesa.dataLiquidacao,
+        formaPagamento: despesa.formaPagamento,
+        idContaBancaria: despesa.idContaBancaria,
+        codigoBarras: despesa.codigoBarras,
+      },
+    ];
+  });
+  const [valorLiquidoNotaBaseline, setValorLiquidoNotaBaseline] = useState<number>(() =>
+    computeValorLiquidoNotaAlvo(despesa, despesa.parcelas || [], 0)
+  );
+  const notaBaselineLockedRef = useRef<boolean>(false);
   const [loadingDetalhe, setLoadingDetalhe] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -370,7 +414,10 @@ export const EditExpenseModal: React.FC<EditExpenseModalProps> = ({
     Promise.all([
       fetchContasBancarias(accessToken, despesa.idCondominio).catch(() => ({ contasBancarias: [] })),
       fetchImpostos(accessToken).catch(() => ({ impostos: [] })),
-      fetchDespesaDetalhe(accessToken, despesa.idCondominio, idDesp, despesa.idParcela).catch(() => ({ despesa: undefined })),
+      fetchDespesaDetalhe(accessToken, despesa.idCondominio, idDesp, despesa.idParcela).catch(() => ({
+        despesa: undefined,
+        parcelas: undefined,
+      })),
       !isChildRetention
         ? fetchRetencoesVinculadas(
             accessToken,
@@ -388,6 +435,19 @@ export const EditExpenseModal: React.FC<EditExpenseModalProps> = ({
         }
         if (impRes.impostos && impRes.impostos.length > 0) {
           setImpostosList(impRes.impostos);
+        }
+        if (detRes.parcelas && detRes.parcelas.length > 0) {
+          const sortedInit = sortParcelasChronologically(detRes.parcelas);
+          setParcelasSerie(sortedInit);
+          if (!notaBaselineLockedRef.current) {
+            const retidosApi = (retVincRes.retencoes || [])
+              .filter((r) => (r.reterImposto !== undefined ? r.reterImposto : true))
+              .reduce((acc, r) => acc + Math.max(0, Number(r.valorRetido || r.valorOriginal || r.valor || 0)), 0);
+            setValorLiquidoNotaBaseline(
+              computeValorLiquidoNotaAlvo(detRes.despesa || despesa, sortedInit, retidosApi)
+            );
+            notaBaselineLockedRef.current = true;
+          }
         }
         if (detRes.despesa) {
           const det = detRes.despesa;
@@ -765,8 +825,74 @@ export const EditExpenseModal: React.FC<EditExpenseModalProps> = ({
   const vencMs = despesa.vencimento ? new Date(`${despesa.vencimento.split('T')[0]}T00:00:00`).getTime() : NaN;
   const isOverdue = !despesa.liquidada && Number.isFinite(vencMs) && vencMs < todayMs;
 
+  const closingDateIso = useMemo(
+    () => getCondominioClosingDateIso(despesa.idCondominio),
+    [despesa.idCondominio]
+  );
+
+  const isMultiParcelSeries = useMemo(
+    () => parcelasSerie.length > 1 || isInstallmentExpense(despesa),
+    [parcelasSerie.length, despesa]
+  );
+
+  // Quando a emissão original (DT_DESPESA_DES) pertence a um mês fechado mas esta parcela está aberta em mês aberto,
+  // bloqueia apenas a edição da data de emissão e libera a edição da parcela + gestão das parcelas em aberto.
+  const isParcelEmissionLockedByClosing = useMemo(() => {
+    if (!closingDateIso || isLiquidada || !isMultiParcelSeries) return false;
+    const emissionClosed = isDateInClosedPeriod(initialDataDespesa, closingDateIso);
+    const vencOpen = Boolean(vencimento) && !isDateInClosedPeriod(vencimento, closingDateIso);
+    return emissionClosed && vencOpen;
+  }, [closingDateIso, isLiquidada, isMultiParcelSeries, initialDataDespesa, vencimento]);
+
+  const closedPeriodEditBlock = useMemo(() => {
+    if (!closingDateIso) return null;
+    const existingBlock = getDespesaClosedPeriodBlockReason(despesa, closingDateIso, 'editar', {
+      scope: isMultiParcelSeries ? 'parcela' : 'despesa',
+    });
+    if (existingBlock) return existingBlock;
+    const vencBlock = checkDateAgainstClosingPeriod(vencimento, closingDateIso, 'a data de vencimento');
+    if (vencBlock) return vencBlock;
+    if (!isParcelEmissionLockedByClosing) {
+      const despBlock = checkDateAgainstClosingPeriod(dataDespesa, closingDateIso, 'a data da despesa');
+      if (despBlock) return despBlock;
+    }
+    return null;
+  }, [closingDateIso, despesa, isMultiParcelSeries, isParcelEmissionLockedByClosing, vencimento, dataDespesa]);
+
+  const handleParcelasSectionUpdated = (
+    refreshedDespesa: DespesaItem | undefined,
+    refreshedParcelas: DespesaParcelaResumo[]
+  ) => {
+    const sorted = sortParcelasChronologically(refreshedParcelas);
+    if (sorted.length > 0) {
+      setParcelasSerie(sorted);
+      const currId = cleanParcelaNumericId(despesa.idParcela);
+      const matchingCurr =
+        sorted.find((p) => cleanParcelaNumericId(p.idParcela) === currId) || sorted[0];
+      if (matchingCurr && !matchingCurr.liquidada) {
+        const nextVal = Number(matchingCurr.valorOriginal ?? matchingCurr.valor ?? 0);
+        if (nextVal > 0) setValorOriginalStr(nextVal.toFixed(2));
+        const nextVenc = normalizeSuperlogicaDateToIso(matchingCurr.vencimento);
+        if (nextVenc) setVencimento(nextVenc);
+        if (matchingCurr.formaPagamento) setFormaPagamento(String(matchingCurr.formaPagamento));
+        if (matchingCurr.idContaBancaria) setIdContaBancaria(String(matchingCurr.idContaBancaria));
+        if (matchingCurr.codigoBarras !== undefined) {
+          setCodigoBarras(matchingCurr.codigoBarras || '');
+        }
+      }
+    }
+    if (refreshedDespesa?.parcelas && refreshedDespesa.parcelas.length > 0 && sorted.length === 0) {
+      setParcelasSerie(sortParcelasChronologically(refreshedDespesa.parcelas));
+    }
+    onParcelasMutated?.();
+  };
+
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (closedPeriodEditBlock) {
+      setError(closedPeriodEditBlock);
+      return;
+    }
     if (isNaN(principalNum) || principalNum <= 0) {
       setError('Informe um valor principal válido maior que zero.');
       return;
@@ -971,7 +1097,7 @@ export const EditExpenseModal: React.FC<EditExpenseModalProps> = ({
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-sm animate-in fade-in duration-150">
-      <div className="bg-white w-full max-w-2xl rounded-2xl shadow-2xl border border-slate-200 overflow-hidden flex flex-col max-h-[90vh]">
+      <div className="bg-white w-full max-w-3xl rounded-2xl shadow-2xl border border-slate-200 overflow-hidden flex flex-col max-h-[90vh]">
         {/* Modal Header */}
         <div className="px-6 py-4 border-b border-slate-200 flex items-start justify-between gap-4 bg-slate-50">
           <div className="min-w-0">
@@ -1021,6 +1147,15 @@ export const EditExpenseModal: React.FC<EditExpenseModalProps> = ({
         {/* Modal Form */}
         <form onSubmit={handleSave} className="flex flex-col flex-1 min-h-0">
           <div className="p-6 overflow-y-auto space-y-5 flex-1">
+            {closedPeriodEditBlock && (
+              <div className="p-3.5 bg-amber-50 border border-amber-200 rounded-xl flex items-start gap-2.5 text-xs text-amber-950">
+                <Lock className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+                <div className="leading-snug">
+                  <strong className="font-semibold">Período contábil fechado:</strong>{' '}
+                  {closedPeriodEditBlock}
+                </div>
+              </div>
+            )}
             {redirectedFromRetencao && (
               <div className="p-3 bg-indigo-50 border border-indigo-200 rounded-xl flex flex-wrap items-center justify-between gap-2 text-xs text-indigo-950">
                 <div className="flex items-start gap-2 min-w-0">
@@ -1260,6 +1395,26 @@ export const EditExpenseModal: React.FC<EditExpenseModalProps> = ({
               )}
             </div>
 
+            {/* 2.5 Gestão Orgânica de Parcelas (centralizada no modal de edição) */}
+            {!idOrigemRetencao && (
+              <ParcelasManagerSection
+                despesa={despesa}
+                parcelas={parcelasSerie}
+                valorLiquidoNotaAlvo={
+                  valorLiquidoNotaBaseline > 0
+                    ? valorLiquidoNotaBaseline
+                    : computeValorLiquidoNotaAlvo(despesa, parcelasSerie, somaRetidasIniciais)
+                }
+                loadingParcelas={loadingDetalhe}
+                closingDateIso={closingDateIso}
+                contasBancarias={contasBancarias}
+                todasDespesas={todasDespesas}
+                hasRetencoes={retencoesDraft.length > 0 || retencoesCarregadasIniciais.length > 0}
+                accessToken={accessToken}
+                onParcelasUpdated={handleParcelasSectionUpdated}
+              />
+            )}
+
             {/* 3. Plano de Contas & Histórico */}
             <div className="space-y-3">
               <div className="flex items-center gap-1.5 text-xs font-bold text-slate-800 uppercase tracking-wide">
@@ -1357,15 +1512,32 @@ export const EditExpenseModal: React.FC<EditExpenseModalProps> = ({
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1 flex items-center gap-1">
-                    <Calendar className="w-3 h-3 text-slate-400" />
-                    Data da Despesa (Emissão)
+                  <label className="block text-xs font-semibold text-slate-700 mb-1 flex items-center justify-between gap-1">
+                    <span className="inline-flex items-center gap-1">
+                      <Calendar className="w-3 h-3 text-slate-400" />
+                      Data da Despesa (Emissão)
+                    </span>
+                    {isParcelEmissionLockedByClosing && (
+                      <span className="inline-flex items-center gap-1 text-[10px] font-medium text-amber-700">
+                        <Lock className="w-2.5 h-2.5" />
+                        Mês fechado (preservada)
+                      </span>
+                    )}
                   </label>
                   <input
                     type="date"
                     value={dataDespesa}
-                    onChange={(e) => handleDataDespesaChange(e.target.value)}
-                    className="w-full px-3 py-2 text-sm border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-600"
+                    disabled={isParcelEmissionLockedByClosing}
+                    onChange={(e) => {
+                      if (!isParcelEmissionLockedByClosing) {
+                        handleDataDespesaChange(e.target.value);
+                      }
+                    }}
+                    className={`w-full px-3 py-2 text-sm border rounded-xl focus:outline-none ${
+                      isParcelEmissionLockedByClosing
+                        ? 'border-slate-200 bg-slate-100 text-slate-500 cursor-not-allowed'
+                        : 'border-slate-200 focus:ring-2 focus:ring-blue-600'
+                    }`}
                   />
                 </div>
                 <div>
@@ -1376,6 +1548,7 @@ export const EditExpenseModal: React.FC<EditExpenseModalProps> = ({
                   <input
                     type="date"
                     value={vencimento}
+                    min={closingDateIso && !isLiquidada ? getNextOpenDateIso(closingDateIso) || undefined : undefined}
                     onChange={(e) => handleVencimentoChange(e.target.value)}
                     required
                     className="w-full px-3 py-2 text-sm border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-600"
@@ -2025,8 +2198,8 @@ export const EditExpenseModal: React.FC<EditExpenseModalProps> = ({
             </button>
             <button
               type="submit"
-              disabled={saving}
-              className="px-4 py-2 text-xs font-semibold text-white bg-blue-600 hover:bg-blue-700 rounded-xl transition-colors flex items-center gap-1.5 shadow-sm disabled:opacity-50 cursor-pointer"
+              disabled={saving || Boolean(closedPeriodEditBlock)}
+              className="px-4 py-2 text-xs font-semibold text-white bg-blue-600 hover:bg-blue-700 rounded-xl transition-colors flex items-center gap-1.5 shadow-sm disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
             >
               {saving ? (
                 <>

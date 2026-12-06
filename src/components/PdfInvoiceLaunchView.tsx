@@ -73,12 +73,14 @@ import { formatSupplierNamePtBr } from '../lib/cnpjLookup';
 import {
   DraftParcelaRow,
   DraftRetencaoRow,
+  MAX_PDF_BATCH_RAW_BYTES,
+  MAX_PDF_BATCH_SIZE,
   PdfExtractionMode,
   PdfLaunchDraft,
   PdfLaunchItem,
   buildDraftFromItemData,
   createInitialEmptyItem,
-  extractInvoicePdf,
+  extractInvoicePdfBatch,
   formatLinhaDigitavelDisplay,
   formatNumberPtBr,
   getAllBoletosForItem,
@@ -182,7 +184,9 @@ export const PdfInvoiceLaunchView: React.FC<PdfInvoiceLaunchViewProps> = ({
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const uploadOrderSeqRef = useRef<number>(1);
   const inFlightIdsRef = useRef<Set<string>>(new Set());
+  const activeBatchRequestsRef = useRef<number>(0);
   const pendingHighPrecisionIdsRef = useRef<Set<string>>(new Set());
+  const [workerTick, setWorkerTick] = useState<number>(0);
   const condoPickerRef = useRef<HTMLDivElement | null>(null);
   const supplierPickerRef = useRef<HTMLDivElement | null>(null);
 
@@ -346,14 +350,18 @@ export const PdfInvoiceLaunchView: React.FC<PdfInvoiceLaunchViewProps> = ({
       .catch(() => {});
   }, [sessionToken, dupCompetenciaKey]);
 
-  // Worker de extração com concorrência máxima de 2 chamadas simultâneas (compatível com plano Free)
-  const processSingleQueueItem = useCallback(
-    async (item: PdfLaunchItem, mode: PdfExtractionMode) => {
-      inFlightIdsRef.current.add(item.id);
+  // Worker de extração em mini-lotes (até 3 PDFs por chamada ao Gemini, máx. 2 requisições simultâneas)
+  const processQueueBatch = useCallback(
+    async (batchItems: PdfLaunchItem[], mode: PdfExtractionMode) => {
+      if (batchItems.length === 0) return;
+
+      const batchIds = new Set(batchItems.map((it) => it.id));
+      batchItems.forEach((it) => inFlightIdsRef.current.add(it.id));
+      activeBatchRequestsRef.current += 1;
 
       setQueue((prev) =>
         prev.map((it) =>
-          it.id === item.id
+          batchIds.has(it.id)
             ? {
                 ...it,
                 status: 'extraindo',
@@ -365,43 +373,37 @@ export const PdfInvoiceLaunchView: React.FC<PdfInvoiceLaunchViewProps> = ({
       );
 
       try {
-        const result = await extractInvoicePdf({
+        const resultsById = await extractInvoicePdfBatch({
           sessionToken,
-          file: item.file,
+          items: batchItems.map((it) => ({ id: it.id, file: it.file })),
           mode,
         });
 
-        if (!result.success || !result.data) {
-          setQueue((prev) =>
-            prev.map((it) =>
-              it.id === item.id
-                ? {
-                    ...it,
-                    status: 'erro',
-                    errorMessage:
-                      result.error || 'Falha ao extrair dados deste PDF.',
-                    extractionSource: result.source,
-                    extractionModel: result.model,
-                  }
-                : it
-            )
-          );
-          return;
-        }
-
-        const extraction = result.data;
-        const { condominio, codigo3 } = matchCondominioFromExtraction(
-          extraction,
-          condominiosRef.current
-        );
-        const matchedFav = matchFavorecidoFromExtraction(
-          extraction,
-          favorecidosRef.current
-        );
-
         setQueue((prev) => {
           const updated = prev.map((it) => {
-            if (it.id !== item.id) return it;
+            if (!batchIds.has(it.id)) return it;
+            const result = resultsById[it.id];
+
+            if (!result || !result.success || !result.data) {
+              return {
+                ...it,
+                status: 'erro' as const,
+                errorMessage:
+                  result?.error || 'Falha ao extrair dados deste PDF.',
+                extractionSource: result?.source,
+                extractionModel: result?.model,
+              };
+            }
+
+            const extraction = result.data;
+            const { condominio, codigo3 } = matchCondominioFromExtraction(
+              extraction,
+              condominiosRef.current
+            );
+            const matchedFav = matchFavorecidoFromExtraction(
+              extraction,
+              favorecidosRef.current
+            );
             const resolvedCondoId = condominio?.id || it.draft.condominioId || '';
             const built = buildDraftFromItemData({
               extraction,
@@ -411,6 +413,7 @@ export const PdfInvoiceLaunchView: React.FC<PdfInvoiceLaunchViewProps> = ({
               impostosList: impostosRef.current,
               existingDraft: it.draft.dirty ? it.draft : undefined,
             });
+
             return {
               ...it,
               extraction,
@@ -438,7 +441,7 @@ export const PdfInvoiceLaunchView: React.FC<PdfInvoiceLaunchViewProps> = ({
       } catch (err: any) {
         setQueue((prev) =>
           prev.map((it) =>
-            it.id === item.id
+            batchIds.has(it.id)
               ? {
                   ...it,
                   status: 'erro',
@@ -448,33 +451,60 @@ export const PdfInvoiceLaunchView: React.FC<PdfInvoiceLaunchViewProps> = ({
           )
         );
       } finally {
-        inFlightIdsRef.current.delete(item.id);
-        pendingHighPrecisionIdsRef.current.delete(item.id);
+        batchItems.forEach((it) => {
+          inFlightIdsRef.current.delete(it.id);
+          pendingHighPrecisionIdsRef.current.delete(it.id);
+        });
+        activeBatchRequestsRef.current = Math.max(0, activeBatchRequestsRef.current - 1);
+        setWorkerTick((t) => t + 1);
       }
     },
     [sessionToken]
   );
 
-  // Dispara até 2 extrações em paralelo enquanto houver itens 'aguardando' e não estiver pausado
+  // Dispara até 2 requisições simultâneas, agrupando até 3 PDFs por chamada (modo padrão)
   useEffect(() => {
     if (isPaused || !sessionToken) return;
-    const activeCount = inFlightIdsRef.current.size;
-    if (activeCount >= 2) return;
+    if (activeBatchRequestsRef.current >= 2) return;
 
     const waiting = queue.filter(
       (it) => it.status === 'aguardando' && !inFlightIdsRef.current.has(it.id)
     );
     if (waiting.length === 0) return;
 
-    const slotsAvailable = 2 - activeCount;
-    const toStart = waiting.slice(0, slotsAvailable);
-    toStart.forEach((item) => {
-      const mode: PdfExtractionMode = pendingHighPrecisionIdsRef.current.has(item.id)
+    const remaining = [...waiting];
+    let availableSlots = 2 - activeBatchRequestsRef.current;
+
+    while (availableSlots > 0 && remaining.length > 0) {
+      const first = remaining.shift()!;
+      const mode: PdfExtractionMode = pendingHighPrecisionIdsRef.current.has(first.id)
         ? 'high_precision'
         : 'standard';
-      processSingleQueueItem(item, mode);
-    });
-  }, [queue, isPaused, sessionToken, processSingleQueueItem]);
+
+      const batch: PdfLaunchItem[] = [first];
+
+      // No modo padrão, agrupa até 3 PDFs na mesma chamada respeitando o limite de tamanho somado.
+      // Em Alta Precisão (reprocessamento manual), envia 1 PDF dedicado por chamada.
+      if (mode === 'standard') {
+        let totalRawBytes = first.fileSize || first.file.size || 0;
+        for (let i = 0; i < remaining.length && batch.length < MAX_PDF_BATCH_SIZE; ) {
+          const candidate = remaining[i];
+          const candIsHighPrecision = pendingHighPrecisionIdsRef.current.has(candidate.id);
+          const candBytes = candidate.fileSize || candidate.file.size || 0;
+          if (!candIsHighPrecision && totalRawBytes + candBytes <= MAX_PDF_BATCH_RAW_BYTES) {
+            batch.push(candidate);
+            totalRawBytes += candBytes;
+            remaining.splice(i, 1);
+          } else {
+            i += 1;
+          }
+        }
+      }
+
+      availableSlots -= 1;
+      void processQueueBatch(batch, mode);
+    }
+  }, [queue, isPaused, sessionToken, workerTick, processQueueBatch]);
 
   // Adicionar arquivos PDF à fila
   const handleAddFiles = (fileList: FileList | File[]) => {

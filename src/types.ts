@@ -76,7 +76,10 @@ export interface DespesaParcelaResumo {
   totalParcelas?: number;
   vencimento: string; // YYYY-MM-DD
   valor: number; // Valor líquido / final da parcela
-  valorOriginal?: number; // Valor principal da parcela
+  valorOriginal?: number; // Valor principal da parcela (sem juros/multas de atraso)
+  valorDesconto?: number;
+  valorJuros?: number;
+  valorMulta?: number;
   formaPagamento?: string;
   formaPagamentoNome?: string;
   liquidada: boolean;
@@ -84,6 +87,7 @@ export interface DespesaParcelaResumo {
   idCheque?: string;
   codigoBarras?: string;
   nomeRecebedor?: string;
+  idContaBancaria?: string;
 }
 
 export interface DespesaItem {

@@ -527,6 +527,376 @@ export async function extractInvoicePdf(params: {
   return lastResult;
 }
 
+export const MAX_PDF_BATCH_SIZE = 3;
+export const MAX_PDF_BATCH_RAW_BYTES = 14 * 1024 * 1024; // 14 MB brutos somados por lote (mantém JSON/base64 < 20 MB)
+
+interface BatchAttemptResult {
+  success: boolean;
+  source?: 'supabase_edge' | 'local_server';
+  model?: string;
+  itemsByIndex?: Map<number, PdfExtractionPayload>;
+  error?: string;
+  code?: string;
+  status?: number;
+  fallbackToSingle?: boolean;
+}
+
+function mapBatchResponseItems(
+  rawItems: any[],
+  expectedCount: number
+): Map<number, PdfExtractionPayload> {
+  const mapped = new Map<number, PdfExtractionPayload>();
+  if (!Array.isArray(rawItems)) return mapped;
+
+  rawItems.forEach((entry: any, pos: number) => {
+    const rawData = entry?.data && typeof entry.data === 'object' ? entry.data : entry;
+    if (!rawData || typeof rawData !== 'object') return;
+    const rawIdx = Number.isInteger(entry?.documentIndex)
+      ? entry.documentIndex
+      : Number.isInteger(rawData?.documentIndex)
+        ? rawData.documentIndex
+        : pos;
+    if (rawIdx >= 0 && rawIdx < expectedCount && !mapped.has(rawIdx)) {
+      mapped.set(rawIdx, normalizeExtractionData(rawData));
+    }
+  });
+
+  // Fallback posicional caso o modelo retorne exatamente expectedCount itens mas com índices fora do padrão
+  if (mapped.size < expectedCount && rawItems.length === expectedCount) {
+    rawItems.forEach((entry: any, pos: number) => {
+      if (mapped.has(pos)) return;
+      const rawData = entry?.data && typeof entry.data === 'object' ? entry.data : entry;
+      if (rawData && typeof rawData === 'object') {
+        mapped.set(pos, normalizeExtractionData(rawData));
+      }
+    });
+  }
+
+  return mapped;
+}
+
+async function callBatchExtractionAttempt(params: {
+  sessionToken: string;
+  files: Array<{ fileName: string; pdfBase64: string }>;
+  mode: PdfExtractionMode;
+  signal?: AbortSignal;
+}): Promise<BatchAttemptResult> {
+  const { sessionToken, files, mode, signal } = params;
+  const edgeUrl = getEdgeFunctionUrl();
+
+  let shouldFallbackToLocal = false;
+  let edgeBatchUnsupported = false;
+  let edgeErrorResult: BatchAttemptResult | null = null;
+
+  // 1. Tenta primeiro a Supabase Edge Function em modo lote (acao: 'extrair_nf_pdf_lote')
+  if (edgeUrl && sessionToken) {
+    try {
+      const res = await fetch(edgeUrl, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${sessionToken}`,
+          apikey: DEFAULT_SUPABASE_ANON_KEY,
+        },
+        body: JSON.stringify({
+          acao: 'extrair_nf_pdf_lote',
+          mode,
+          files: files.map((f) => ({
+            fileName: f.fileName,
+            mimeType: 'application/pdf',
+            pdfBase64: f.pdfBase64,
+          })),
+        }),
+        signal,
+      });
+
+      const payload = await res.json().catch(() => null);
+
+      if (res.ok && payload?.success && Array.isArray(payload?.items)) {
+        const itemsByIndex = mapBatchResponseItems(payload.items, files.length);
+        if (itemsByIndex.size > 0) {
+          return {
+            success: true,
+            source: 'supabase_edge',
+            model: payload.model,
+            itemsByIndex,
+            status: res.status,
+          };
+        }
+      }
+
+      const errCode = String(payload?.code || '');
+      const errMsg = String(payload?.error || payload?.msg || '');
+      const isEdgeNotUpdatedOrUnconfigured =
+        errCode === 'GEMINI_KEY_NOT_CONFIGURED_IN_SUPABASE' ||
+        res.status === 404 ||
+        res.status === 503 ||
+        /não encontrado|not found|não reconhecida|extrair_nf_pdf_lote|invalid action/i.test(errMsg);
+
+      if (isEdgeNotUpdatedOrUnconfigured) {
+        shouldFallbackToLocal = true;
+        edgeBatchUnsupported = true;
+      } else {
+        edgeErrorResult = {
+          success: false,
+          source: 'supabase_edge',
+          model: payload?.model,
+          error: errMsg || `Erro HTTP ${res.status} na Edge Function do Supabase (lote).`,
+          code: errCode || (res.status === 429 ? 'RATE_LIMIT' : 'EDGE_ERROR'),
+          status: res.status,
+        };
+      }
+    } catch (err: any) {
+      if (err?.name === 'AbortError') throw err;
+      shouldFallbackToLocal = true;
+      edgeBatchUnsupported = true;
+    }
+  } else {
+    shouldFallbackToLocal = true;
+  }
+
+  if (!shouldFallbackToLocal && edgeErrorResult) {
+    return edgeErrorResult;
+  }
+
+  // 2. Fallback para o servidor Express local (/api/nf/extract em modo lote)
+  if (!sessionToken) {
+    return {
+      success: false,
+      error: 'Sessão expirada. Faça login novamente para extrair notas fiscais.',
+      code: 'UNAUTHORIZED',
+      status: 401,
+    };
+  }
+
+  try {
+    const localRes = await fetch('/api/nf/extract', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${sessionToken}`,
+      },
+      body: JSON.stringify({
+        mode,
+        files: files.map((f) => ({
+          fileName: f.fileName,
+          mimeType: 'application/pdf',
+          pdfBase64: f.pdfBase64,
+        })),
+      }),
+      signal,
+    });
+
+    const localPayload = await localRes.json().catch(() => null);
+
+    if (localRes.ok && localPayload?.success && Array.isArray(localPayload?.items)) {
+      const itemsByIndex = mapBatchResponseItems(localPayload.items, files.length);
+      if (itemsByIndex.size > 0) {
+        return {
+          success: true,
+          source: 'local_server',
+          model: localPayload.model,
+          itemsByIndex,
+          status: localRes.status,
+        };
+      }
+    }
+
+    const localCode = String(localPayload?.code || '');
+    // Se a Edge Function ainda não foi republicada com extrair_nf_pdf_lote e o servidor local não tem GEMINI_API_KEY,
+    // faz fallback automático para chamadas individuais (extrair_nf_pdf) para não interromper o usuário.
+    if (edgeBatchUnsupported && (localCode === 'GEMINI_KEY_MISSING' || localRes.status === 503 || localRes.status === 404)) {
+      return {
+        success: false,
+        fallbackToSingle: true,
+        error: localPayload?.error,
+        code: localCode,
+        status: localRes.status,
+      };
+    }
+
+    return {
+      success: false,
+      source: 'local_server',
+      model: localPayload?.model,
+      error:
+        localPayload?.error ||
+        `Falha ao extrair lote de PDFs (HTTP ${localRes.status}). Verifique a chave GEMINI_API_KEY nos Secrets.`,
+      code: localCode || (localRes.status === 429 ? 'RATE_LIMIT' : 'LOCAL_ERROR'),
+      status: localRes.status,
+    };
+  } catch (err: any) {
+    if (err?.name === 'AbortError') throw err;
+    if (edgeBatchUnsupported) {
+      return {
+        success: false,
+        fallbackToSingle: true,
+        error: 'Fallback para extração individual.',
+        code: 'BATCH_FALLBACK_SINGLE',
+      };
+    }
+    return {
+      success: false,
+      error:
+        edgeErrorResult?.error ||
+        'Não foi possível conectar à Edge Function do Supabase nem ao servidor local para extração do lote de PDFs.',
+      code: 'NETWORK_ERROR',
+    };
+  }
+}
+
+/**
+ * Extrai dados estruturados de um lote de 1 a 3 PDFs em uma única requisição ao Gemini.
+ * Quando há apenas 1 arquivo, usa diretamente a rota individual (zero overhead).
+ */
+export async function extractInvoicePdfBatch(params: {
+  sessionToken: string;
+  items: Array<{ id: string; file: File }>;
+  mode?: PdfExtractionMode;
+  signal?: AbortSignal;
+}): Promise<Record<string, PdfExtractionResult>> {
+  const mode = params.mode || 'standard';
+  const results: Record<string, PdfExtractionResult> = {};
+
+  if (params.items.length === 0) return results;
+
+  // Caso de arquivo único (ex.: apenas 1 boleto ou 1 nota): usa diretamente a rota individual
+  if (params.items.length === 1) {
+    const single = params.items[0];
+    results[single.id] = await extractInvoicePdf({
+      sessionToken: params.sessionToken,
+      file: single.file,
+      mode,
+      signal: params.signal,
+    });
+    return results;
+  }
+
+  // Converte cada arquivo para base64 antes de montar o lote
+  const validEntries: Array<{ id: string; file: File; pdfBase64: string }> = [];
+  for (const item of params.items) {
+    try {
+      const pdfBase64 = await fileToPdfBase64(item.file);
+      validEntries.push({ id: item.id, file: item.file, pdfBase64 });
+    } catch (err: any) {
+      results[item.id] = {
+        success: false,
+        error: err?.message || 'Falha ao ler arquivo PDF.',
+        code: 'INVALID_PDF',
+      };
+    }
+  }
+
+  if (validEntries.length === 0) return results;
+
+  if (validEntries.length === 1) {
+    const single = validEntries[0];
+    results[single.id] = await extractInvoicePdf({
+      sessionToken: params.sessionToken,
+      file: single.file,
+      mode,
+      signal: params.signal,
+    });
+    return results;
+  }
+
+  const maxAttempts = 3;
+  let lastAttempt: BatchAttemptResult = {
+    success: false,
+    error: 'Falha desconhecida ao processar lote de PDFs.',
+  };
+
+  for (let attempt = 0; attempt < maxAttempts; attempt++) {
+    if (params.signal?.aborted) {
+      throw new DOMException('Aborted', 'AbortError');
+    }
+
+    const res = await callBatchExtractionAttempt({
+      sessionToken: params.sessionToken,
+      files: validEntries.map((e) => ({
+        fileName: e.file.name,
+        pdfBase64: e.pdfBase64,
+      })),
+      mode,
+      signal: params.signal,
+    });
+
+    if (res.success && res.itemsByIndex) {
+      lastAttempt = res;
+      break;
+    }
+
+    lastAttempt = res;
+
+    if (res.fallbackToSingle) {
+      break;
+    }
+
+    const isRateLimit = res.status === 429 || res.code === 'RATE_LIMIT';
+    if (!isRateLimit || attempt === maxAttempts - 1) {
+      break;
+    }
+
+    const waitMs = attempt === 0 ? 2500 : 6000;
+    await sleep(waitMs);
+  }
+
+  // Fallback transparente para extração individual se a Edge Function de lote ainda não estiver publicada
+  if (lastAttempt.fallbackToSingle) {
+    for (const entry of validEntries) {
+      results[entry.id] = await extractInvoicePdf({
+        sessionToken: params.sessionToken,
+        file: entry.file,
+        mode,
+        signal: params.signal,
+      });
+    }
+    return results;
+  }
+
+  if (lastAttempt.success && lastAttempt.itemsByIndex) {
+    const missingEntries: Array<{ id: string; file: File }> = [];
+    validEntries.forEach((entry, idx) => {
+      const data = lastAttempt.itemsByIndex!.get(idx);
+      if (data) {
+        results[entry.id] = {
+          success: true,
+          source: lastAttempt.source,
+          model: lastAttempt.model,
+          data,
+          status: lastAttempt.status,
+        };
+      } else {
+        missingEntries.push({ id: entry.id, file: entry.file });
+      }
+    });
+
+    // Se por qualquer motivo algum item do lote não veio na resposta consolidada, extrai isoladamente como salvaguarda
+    for (const missing of missingEntries) {
+      results[missing.id] = await extractInvoicePdf({
+        sessionToken: params.sessionToken,
+        file: missing.file,
+        mode,
+        signal: params.signal,
+      });
+    }
+    return results;
+  }
+
+  for (const entry of validEntries) {
+    results[entry.id] = {
+      success: false,
+      source: lastAttempt.source,
+      model: lastAttempt.model,
+      error: lastAttempt.error || 'Falha ao extrair dados deste lote de PDFs.',
+      code: lastAttempt.code,
+      status: lastAttempt.status,
+    };
+  }
+
+  return results;
+}
+
 /**
  * Localiza o condomínio real do Superlógica a partir do CNPJ/razão social do tomador.
  */

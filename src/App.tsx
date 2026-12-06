@@ -41,6 +41,10 @@ import {
   getLaunchedRecurrentMap,
   isRecurrentOccurrenceLaunched
 } from './lib/recurrentExpensesService';
+import {
+  extractCondominioCode3,
+  sortCondominiosByClientCode,
+} from './lib/stringUtils';
 
 export default function App() {
   const [session, setSession] = useState<any>(null);
@@ -55,16 +59,11 @@ export default function App() {
   const [isNewExpenseModalOpen, setIsNewExpenseModalOpen] = useState<boolean>(false);
   const [globalToast, setGlobalToast] = useState<string | null>(null);
 
-  // Condominiums & Active Selection
+  // Condominiums & Active Selection (sempre inicia no condomínio 003 ao abrir o programa)
   const [condominios, setCondominios] = useState<CondominioItem[]>([]);
-  const [selectedCondominioId, setSelectedCondominioId] = useState<string>(() => {
-    return sessionStorage.getItem('sl_active_condominio_id') || '-1';
-  });
+  const [selectedCondominioId, setSelectedCondominioId] = useState<string>('');
   // Condomínio específico lembrado para alternar entre "Condomínio Atual" e "Todos os Condomínios" no modal de filtros
-  const [lastSpecificCondominioId, setLastSpecificCondominioId] = useState<string>(() => {
-    const stored = sessionStorage.getItem('sl_active_condominio_id') || '';
-    return stored && stored !== '-1' && stored !== '0' ? stored : '';
-  });
+  const [lastSpecificCondominioId, setLastSpecificCondominioId] = useState<string>('');
   const [loadingCondominios, setLoadingCondominios] = useState<boolean>(false);
   const [searchingLive, setSearchingLive] = useState<boolean>(false);
 
@@ -210,25 +209,31 @@ export default function App() {
     try {
       const res = await fetchCondominios(token, force);
       if (res.condominios && res.condominios.length > 0) {
-        setCondominios(res.condominios);
-        // Default to first condominium if none or invalid is selected
+        const sortedCondominios = sortCondominiosByClientCode(res.condominios);
+        setCondominios(sortedCondominios);
+
+        const defaultCondo =
+          sortedCondominios.find((c) => extractCondominioCode3(c) === '003') ||
+          sortedCondominios[0];
+        const defaultId = defaultCondo.id;
+
+        // Inicia no condomínio 003 quando nenhum condomínio válido estiver ativo
         setSelectedCondominioId((prev) => {
-          if (prev === '-1' && sessionStorage.getItem('sl_active_condominio_id') === '-1') {
+          if (prev === '-1') {
             return prev;
           }
-          const exists = res.condominios.some((c) => c.id === prev);
+          const exists = sortedCondominios.some((c) => c.id === prev);
           if (exists) {
             setLastSpecificCondominioId(prev);
             return prev;
           }
-          const firstId = res.condominios[0].id;
-          sessionStorage.setItem('sl_active_condominio_id', firstId);
-          setLastSpecificCondominioId(firstId);
-          return firstId;
+          sessionStorage.setItem('sl_active_condominio_id', defaultId);
+          setLastSpecificCondominioId(defaultId);
+          return defaultId;
         });
         setLastSpecificCondominioId((prev) => {
-          if (prev && res.condominios.some((c) => c.id === prev)) return prev;
-          return res.condominios[0].id;
+          if (prev && sortedCondominios.some((c) => c.id === prev)) return prev;
+          return defaultId;
         });
       }
     } catch {
@@ -398,7 +403,7 @@ export default function App() {
             prev.forEach((c) => map.set(c.id, c));
             // Add or overwrite with fresh search results
             res.condominios.forEach((c) => map.set(c.id, c));
-            return Array.from(map.values());
+            return sortCondominiosByClientCode(Array.from(map.values()));
           });
         }
       } catch (err) {
@@ -417,7 +422,7 @@ export default function App() {
       prev.forEach((c) => {
         if (!map.has(c.id)) map.set(c.id, c);
       });
-      return Array.from(map.values());
+      return sortCondominiosByClientCode(Array.from(map.values()));
     });
   }, []);
 
@@ -456,7 +461,10 @@ export default function App() {
     setDespesas([]);
     setContas([]);
     setCondominios([]);
+    setSelectedCondominioId('');
+    setLastSpecificCondominioId('');
     setOfficialPendingRecurrentCount(null);
+    sessionStorage.removeItem('sl_active_condominio_id');
     clearSuperlogicaCache();
     setSession(null);
 

@@ -35,22 +35,84 @@ export function extractCondominioCode3(c: SearchableCondominio): string | null {
 }
 
 /**
+ * Retorna true para condomínios internos que devem ficar ocultos em todo o sistema (ex.: "000 Ebac").
+ */
+export function isHiddenCondominio(c: SearchableCondominio | null | undefined): boolean {
+  if (!c) return false;
+  const code3 = extractCondominioCode3(c);
+  const combined = `${normalizeSearchText(c.nome)} ${normalizeSearchText(c.fantasia)}`;
+  if (code3 === '000' && combined.includes('ebac')) return true;
+  if (/\b000\b/.test(combined) && combined.includes('ebac')) return true;
+  return false;
+}
+
+/**
+ * Extrai o número inteiro do código do cliente para ordenação crescente (001, 002, 003, ...).
+ */
+export function extractCondominioClientCodeNumber(c: SearchableCondominio): number | null {
+  const code3 = extractCondominioCode3(c);
+  if (code3 !== null) {
+    const n = parseInt(code3, 10);
+    if (Number.isFinite(n)) return n;
+  }
+  const fromNome = (c.nome || '').trim().match(/^(\d{1,5})(?=\D|$)/);
+  if (fromNome) {
+    const n = parseInt(fromNome[1], 10);
+    if (Number.isFinite(n)) return n;
+  }
+  const fromFantasia = (c.fantasia || '').trim().match(/^(\d{1,5})(?=\D|$)/);
+  if (fromFantasia) {
+    const n = parseInt(fromFantasia[1], 10);
+    if (Number.isFinite(n)) return n;
+  }
+  const cod = String(c.codigo || '').trim();
+  if (/^\d+$/.test(cod)) {
+    const n = parseInt(cod, 10);
+    if (Number.isFinite(n)) return n;
+  }
+  return null;
+}
+
+/**
+ * Remove condomínios ocultos (como "000 Ebac") e ordena por ordem crescente do código do cliente.
+ */
+export function sortCondominiosByClientCode<T extends SearchableCondominio>(condominios: T[]): T[] {
+  return [...(condominios || [])]
+    .filter((c) => !isHiddenCondominio(c))
+    .sort((a, b) => {
+      const codeA = extractCondominioClientCodeNumber(a);
+      const codeB = extractCondominioClientCodeNumber(b);
+      if (codeA !== null && codeB !== null && codeA !== codeB) {
+        return codeA - codeB;
+      }
+      if (codeA !== null && codeB === null) return -1;
+      if (codeA === null && codeB !== null) return 1;
+      return (a.nome || '').localeCompare(b.nome || '', 'pt-BR', {
+        numeric: true,
+        sensitivity: 'base',
+      });
+    });
+}
+
+/**
  * Filtra e ordena condomínios na busca priorizando correspondência exata do código de 3 dígitos
  * no topo da lista (posição 0), seguido por prefixo do código e demais correspondências.
+ * Sem termo de busca, retorna os condomínios visíveis ordenados pelo código do cliente.
  */
 export function filterAndSortCondominios<T extends SearchableCondominio>(
   condominios: T[],
   rawQuery: string
 ): T[] {
+  const visibleSorted = sortCondominiosByClientCode(condominios);
   const trimmed = (rawQuery || '').trim();
-  if (!trimmed) return condominios;
+  if (!trimmed) return visibleSorted;
 
   const q = normalizeSearchText(trimmed);
   const qNum = trimmed.replace(/\D/g, '');
   const isExactThreeDigits = /^\d{3}$/.test(trimmed);
   const isOnlyDigits = /^\d+$/.test(trimmed);
 
-  const matched = condominios.filter((c) => {
+  const matched = visibleSorted.filter((c) => {
     const nome = normalizeSearchText(c.nome);
     const fantasia = normalizeSearchText(c.fantasia);
     const id = String(c.id || '').trim().toLowerCase();

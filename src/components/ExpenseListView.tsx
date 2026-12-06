@@ -16,6 +16,10 @@ import {
   FetchDespesasOptions,
   normalizeSuperlogicaDateToIso,
 } from '../lib/superlogica';
+import {
+  getCondominioClosingDateIso,
+  getDespesaClosedPeriodBlockReason,
+} from '../lib/closingDateGuard';
 import { EditExpenseModal } from './EditExpenseModal';
 import { ViewExpenseModal } from './ViewExpenseModal';
 import { LiquidarDespesaModal } from './LiquidarDespesaModal';
@@ -37,6 +41,7 @@ import {
   Edit2,
   Trash2,
   Undo2,
+  Lock,
   Plus,
   RefreshCw,
   Layers,
@@ -321,6 +326,11 @@ export const ExpenseListView: React.FC<ExpenseListViewProps> = ({
     successMessage: null,
   });
 
+  const getExpenseClosingDateIso = (desp: DespesaItem): string => {
+    const targetCondoId = String(desp.idCondominio || (condominioId !== '-1' ? condominioId : '')).trim();
+    return getCondominioClosingDateIso(targetCondoId, condominios);
+  };
+
   const handleOpenRecorrenciaModal = (desp: DespesaItem) => {
     const currentTipo: TipoRecorrencia =
       desp.recorrente === 'recorrente_fixa' ||
@@ -425,6 +435,17 @@ export const ExpenseListView: React.FC<ExpenseListViewProps> = ({
 
   // Ao clicar em Editar em um imposto retido, redireciona diretamente para a edição na Nota Fiscal de origem
   const handleOpenEdit = async (desp: DespesaItem) => {
+    const editBlock = getDespesaClosedPeriodBlockReason(
+      desp,
+      getExpenseClosingDateIso(desp),
+      'editar'
+    );
+    if (editBlock) {
+      setActionFeedback({ type: 'error', message: editBlock });
+      setTimeout(() => setActionFeedback(null), 4500);
+      return;
+    }
+
     const originId = cleanNumericId(
       desp.idOrigemRetencao || desp.raw?.id_rv2_origem_des || desp.raw?.id_origemretencao_des
     );
@@ -435,6 +456,16 @@ export const ExpenseListView: React.FC<ExpenseListViewProps> = ({
         (d) => cleanNumericId(d.idDespesa || d.id) === originId
       );
       if (localParent) {
+        const parentBlock = getDespesaClosedPeriodBlockReason(
+          localParent,
+          getExpenseClosingDateIso(localParent),
+          'editar'
+        );
+        if (parentBlock) {
+          setActionFeedback({ type: 'error', message: parentBlock });
+          setTimeout(() => setActionFeedback(null), 4500);
+          return;
+        }
         setEditingChildStandalone(false);
         setRedirectedFromRetencao(desp);
         setEditingExpense(localParent);
@@ -1065,6 +1096,7 @@ export const ExpenseListView: React.FC<ExpenseListViewProps> = ({
 
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [confirmDeleteParcelaId, setConfirmDeleteParcelaId] = useState<string | undefined>(undefined);
+  const [confirmDeleteDespesa, setConfirmDeleteDespesa] = useState<DespesaItem | null>(null);
   const [confirmEstornoDespesa, setConfirmEstornoDespesa] = useState<DespesaItem | null>(null);
   const [estornando, setEstornando] = useState<boolean>(false);
   const [liquidatingExpense, setLiquidatingExpense] = useState<DespesaItem | null>(null);
@@ -1078,20 +1110,40 @@ export const ExpenseListView: React.FC<ExpenseListViewProps> = ({
       setTimeout(() => setActionFeedback(null), 3500);
       return;
     }
+    const delBlock = getDespesaClosedPeriodBlockReason(
+      desp,
+      getExpenseClosingDateIso(desp),
+      'excluir'
+    );
+    if (delBlock) {
+      setActionFeedback({ type: 'error', message: delBlock });
+      setTimeout(() => setActionFeedback(null), 4500);
+      return;
+    }
     setConfirmDeleteId(desp.id);
     setConfirmDeleteParcelaId(desp.idParcela);
+    setConfirmDeleteDespesa(desp);
   };
 
   const confirmDelete = async () => {
     if (!confirmDeleteId) return;
     const id = confirmDeleteId;
     const parcelaId = confirmDeleteParcelaId;
+    const targetDesp = confirmDeleteDespesa;
     
     setConfirmDeleteId(null);
     setConfirmDeleteParcelaId(undefined);
+    setConfirmDeleteDespesa(null);
     setDeletingId(id);
     
-    const res = await deleteDespesa(accessToken, id, parcelaId);
+    const res = await deleteDespesa(accessToken, id, parcelaId, {
+      idCondominio: targetDesp?.idCondominio || (condominioId !== '-1' ? condominioId : undefined),
+      vencimento: targetDesp?.vencimento,
+      dataDespesa: targetDesp?.dataDespesa,
+      dataLiquidacao: targetDesp?.dataLiquidacao,
+      liquidada: targetDesp?.liquidada,
+      raw: targetDesp?.raw,
+    });
     setDeletingId(null);
     if (res.success) {
       setActionFeedback({ type: 'success', message: 'Despesa excluída com sucesso.' });
@@ -1106,11 +1158,28 @@ export const ExpenseListView: React.FC<ExpenseListViewProps> = ({
   const handleConfirmEstorno = async () => {
     const item = confirmEstornoDespesa;
     if (!item || estornando) return;
+    const estornoBlock = getDespesaClosedPeriodBlockReason(
+      item,
+      getExpenseClosingDateIso(item),
+      'estornar'
+    );
+    if (estornoBlock) {
+      setConfirmEstornoDespesa(null);
+      setActionFeedback({ type: 'error', message: estornoBlock });
+      setTimeout(() => setActionFeedback(null), 4500);
+      return;
+    }
     setEstornando(true);
     try {
       const parcelaId = item.idParcela || item.idDespesa;
       if (parcelaId) {
-        const res = await estornarDespesa(accessToken, parcelaId);
+        const res = await estornarDespesa(accessToken, parcelaId, {
+          idCondominio: item.idCondominio || (condominioId !== '-1' ? condominioId : undefined),
+          idDespesa: item.idDespesa,
+          dataLiquidacao: item.dataLiquidacao,
+          vencimento: item.vencimento,
+          raw: item.raw,
+        });
         if (res.success) {
           setActionFeedback({ type: 'success', message: 'Despesa estornada com sucesso na Superlógica.' });
         } else {
@@ -1128,6 +1197,16 @@ export const ExpenseListView: React.FC<ExpenseListViewProps> = ({
 
   const handleToggleLiquidada = (item: DespesaItem) => {
     if (item.liquidada) {
+      const estornoBlock = getDespesaClosedPeriodBlockReason(
+        item,
+        getExpenseClosingDateIso(item),
+        'estornar'
+      );
+      if (estornoBlock) {
+        setActionFeedback({ type: 'error', message: estornoBlock });
+        setTimeout(() => setActionFeedback(null), 4500);
+        return;
+      }
       // Solicitar confirmação explícita antes de estornar uma despesa liquidada
       setConfirmEstornoDespesa(item);
       return;
@@ -2169,67 +2248,92 @@ export const ExpenseListView: React.FC<ExpenseListViewProps> = ({
 
                         {/* Coluna 8: Ações (totalmente visíveis sem corte lateral) */}
                         <td className="py-4 pl-2 pr-4 align-middle text-right whitespace-nowrap">
-                          <div className="inline-flex items-center justify-end gap-1">
-                            {despesa.liquidada ? (
-                              <button
-                                type="button"
-                                onClick={() => handleToggleLiquidada(despesa)}
-                                title="Estornar liquidação"
-                                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-transparent hover:border-slate-200 bg-transparent hover:bg-slate-100 text-xs font-medium text-slate-700 hover:text-slate-900 transition-colors cursor-pointer"
-                              >
-                                <Undo2 className="w-3.5 h-3.5" />
-                                <span>Estornar</span>
-                              </button>
-                            ) : (
-                              <button
-                                type="button"
-                                onClick={() => handleToggleLiquidada(despesa)}
-                                title="Liquidar despesa"
-                                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#2563EB] hover:bg-blue-700 text-xs font-semibold text-white transition-colors shadow-2xs cursor-pointer"
-                              >
-                                <CheckCircle2 className="w-3.5 h-3.5" />
-                                <span>Liquidar</span>
-                              </button>
-                            )}
+                          {(() => {
+                            const rowClosingIso = getExpenseClosingDateIso(despesa);
+                            const estornoBlockedMsg = despesa.liquidada
+                              ? getDespesaClosedPeriodBlockReason(despesa, rowClosingIso, 'estornar')
+                              : null;
+                            const editBlockedMsg = getDespesaClosedPeriodBlockReason(
+                              despesa,
+                              rowClosingIso,
+                              'editar'
+                            );
+                            const deleteBlockedMsg = despesa.liquidada
+                              ? 'Despesa liquidada não pode ser excluída. Estorne a liquidação primeiro.'
+                              : getDespesaClosedPeriodBlockReason(despesa, rowClosingIso, 'excluir');
 
-                            <ActionIconButton
-                              tone="view"
-                              label="Visualizar Despesa"
-                              onClick={() => setViewingExpense(despesa)}
-                            >
-                              <Eye className="w-3.5 h-3.5" />
-                            </ActionIconButton>
+                            return (
+                              <div className="inline-flex items-center justify-end gap-1">
+                                {despesa.liquidada ? (
+                                  <button
+                                    type="button"
+                                    onClick={() => handleToggleLiquidada(despesa)}
+                                    disabled={Boolean(estornoBlockedMsg)}
+                                    title={estornoBlockedMsg || 'Estornar liquidação'}
+                                    className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-xs font-medium transition-colors ${
+                                      estornoBlockedMsg
+                                        ? 'border-amber-200/80 bg-amber-50/60 text-amber-700/80 cursor-not-allowed opacity-80'
+                                        : 'border-transparent hover:border-slate-200 bg-transparent hover:bg-slate-100 text-slate-700 hover:text-slate-900 cursor-pointer'
+                                    }`}
+                                  >
+                                    {estornoBlockedMsg ? (
+                                      <Lock className="w-3.5 h-3.5 text-amber-600" />
+                                    ) : (
+                                      <Undo2 className="w-3.5 h-3.5" />
+                                    )}
+                                    <span>{estornoBlockedMsg ? 'Fechado' : 'Estornar'}</span>
+                                  </button>
+                                ) : (
+                                  <button
+                                    type="button"
+                                    onClick={() => handleToggleLiquidada(despesa)}
+                                    title="Liquidar despesa"
+                                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#2563EB] hover:bg-blue-700 text-xs font-semibold text-white transition-colors shadow-2xs cursor-pointer"
+                                  >
+                                    <CheckCircle2 className="w-3.5 h-3.5" />
+                                    <span>Liquidar</span>
+                                  </button>
+                                )}
 
-                            <ActionIconButton
-                              tone="edit"
-                              label={
-                                despesa.idOrigemRetencao
-                                  ? `Editar retenção na Nota Fiscal de origem #${cleanNumericId(despesa.idOrigemRetencao)}`
-                                  : 'Editar Despesa'
-                              }
-                              disabled={loadingEditId === despesa.id}
-                              onClick={() => handleOpenEdit(despesa)}
-                            >
-                              {loadingEditId === despesa.id ? (
-                                <Loader2 className="w-3.5 h-3.5 animate-spin text-blue-600" />
-                              ) : (
-                                <Edit2 className="w-3.5 h-3.5" />
-                              )}
-                            </ActionIconButton>
+                                <ActionIconButton
+                                  tone="view"
+                                  label="Visualizar Despesa"
+                                  onClick={() => setViewingExpense(despesa)}
+                                >
+                                  <Eye className="w-3.5 h-3.5" />
+                                </ActionIconButton>
 
-                            <ActionIconButton
-                              tone="danger"
-                              label={
-                                despesa.liquidada
-                                  ? 'Despesa liquidada não pode ser excluída. Estorne a liquidação primeiro.'
-                                  : 'Excluir Despesa'
-                              }
-                              disabled={deletingId === despesa.id || despesa.liquidada}
-                              onClick={() => requestDelete(despesa)}
-                            >
-                              <Trash2 className="w-3.5 h-3.5" />
-                            </ActionIconButton>
-                          </div>
+                                <ActionIconButton
+                                  tone="edit"
+                                  label={
+                                    editBlockedMsg ||
+                                    (despesa.idOrigemRetencao
+                                      ? `Editar retenção na Nota Fiscal de origem #${cleanNumericId(despesa.idOrigemRetencao)}`
+                                      : 'Editar Despesa')
+                                  }
+                                  disabled={loadingEditId === despesa.id || Boolean(editBlockedMsg)}
+                                  onClick={() => handleOpenEdit(despesa)}
+                                >
+                                  {loadingEditId === despesa.id ? (
+                                    <Loader2 className="w-3.5 h-3.5 animate-spin text-blue-600" />
+                                  ) : editBlockedMsg ? (
+                                    <Lock className="w-3.5 h-3.5 text-amber-500" />
+                                  ) : (
+                                    <Edit2 className="w-3.5 h-3.5" />
+                                  )}
+                                </ActionIconButton>
+
+                                <ActionIconButton
+                                  tone="danger"
+                                  label={deleteBlockedMsg || 'Excluir Despesa'}
+                                  disabled={deletingId === despesa.id || Boolean(deleteBlockedMsg)}
+                                  onClick={() => requestDelete(despesa)}
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                </ActionIconButton>
+                              </div>
+                            );
+                          })()}
                         </td>
                       </tr>
                     );
@@ -2660,11 +2764,19 @@ export const ExpenseListView: React.FC<ExpenseListViewProps> = ({
           accessToken={accessToken}
           todasDespesas={searchAllMode ? searchAllRawExpenses : despesas}
           onClose={() => setViewingExpense(null)}
-          onEdit={() => {
-            const target = viewingExpense;
-            setViewingExpense(null);
-            handleOpenEdit(target);
-          }}
+          onEdit={
+            getDespesaClosedPeriodBlockReason(
+              viewingExpense,
+              getExpenseClosingDateIso(viewingExpense),
+              'editar'
+            )
+              ? undefined
+              : () => {
+                  const target = viewingExpense;
+                  setViewingExpense(null);
+                  handleOpenEdit(target);
+                }
+          }
         />
       )}
 
@@ -2688,6 +2800,10 @@ export const ExpenseListView: React.FC<ExpenseListViewProps> = ({
             setEditingExpense(target);
             setRedirectedFromRetencao(opts?.fromRetencao ?? null);
             setEditingChildStandalone(!!opts?.standaloneRetention);
+          }}
+          onParcelasMutated={() => {
+            syncWithApi();
+            invalidateAllPeriodCacheAndRefreshIfActive();
           }}
           onSuccess={(updated) => {
             setEditingExpense(null);
@@ -3043,6 +3159,7 @@ export const ExpenseListView: React.FC<ExpenseListViewProps> = ({
         <LiquidarDespesaModal
           despesa={liquidatingExpense}
           accessToken={accessToken}
+          closingDateIso={getExpenseClosingDateIso(liquidatingExpense)}
           onClose={() => setLiquidatingExpense(null)}
           onSuccess={() => {
             setLiquidatingExpense(null);
