@@ -171,6 +171,7 @@ export const PdfInvoiceLaunchView: React.FC<PdfInvoiceLaunchViewProps> = ({
   const [showTributacao, setShowTributacao] = useState<boolean>(false);
   const [manualLinkTargetNfId, setManualLinkTargetNfId] = useState<string>('');
   const [quickSupplierModalOpen, setQuickSupplierModalOpen] = useState<boolean>(false);
+  const [parcelasCountInput, setParcelasCountInput] = useState<string>('');
 
   const [submitting, setSubmitting] = useState<boolean>(false);
   const [submitFeedback, setSubmitFeedback] = useState<{
@@ -875,6 +876,63 @@ export const PdfInvoiceLaunchView: React.FC<PdfInvoiceLaunchViewProps> = ({
     return { bruto, totalRetido, liquido, somaParcelas, parcelasDiff };
   }, [selectedItem]);
 
+  useEffect(() => {
+    if (!selectedItem || selectedItem.draft.modoLancamento !== 'parcelada') {
+      setParcelasCountInput('');
+      return;
+    }
+    setParcelasCountInput(String(selectedItem.draft.parcelas.length || 2));
+  }, [
+    selectedItem?.id,
+    selectedItem?.draft.modoLancamento,
+    selectedItem?.draft.parcelas.length,
+  ]);
+
+  const handleParcelasCountChange = (rawValue: string) => {
+    const digits = rawValue.replace(/\D/g, '').slice(0, 2);
+    setParcelasCountInput(digits);
+    const parsed = parseInt(digits, 10);
+    if (!Number.isFinite(parsed) || parsed < 2 || parsed > 60) return;
+
+    updateSelectedDraft((d) => {
+      if (d.parcelas.length === parsed) return d;
+      const baseList = [...d.parcelas];
+      let resized: DraftParcelaRow[];
+
+      if (parsed < baseList.length) {
+        resized = baseList.slice(0, parsed);
+      } else {
+        resized = [...baseList];
+        while (resized.length < parsed) {
+          const last = resized[resized.length - 1];
+          const nextVenc = last?.vencimento
+            ? addMonthsIso(last.vencimento, 1)
+            : d.vencimento || '';
+          resized.push({
+            id: `parc_n_${Date.now()}_${resized.length + 1}`,
+            numeroParcela: resized.length + 1,
+            totalParcelas: parsed,
+            vencimento: nextVenc,
+            valor: '0,00',
+            formaPagamento: last?.formaPagamento || d.formaPagamento || '0',
+            codigoBarras: '',
+          });
+        }
+      }
+
+      const values = distributeNetEvenly(draftMetrics.liquido, parsed);
+      return {
+        ...d,
+        parcelas: resized.map((p, idx) => ({
+          ...p,
+          numeroParcela: idx + 1,
+          totalParcelas: parsed,
+          valor: formatNumberPtBr(values[idx] ?? 0),
+        })),
+      };
+    });
+  };
+
   // Sugestões reais em 1 clique do histórico do fornecedor no Superlógica (até 3 pares Conta · Complemento)
   const activeContas = useMemo(
     () => (activeCondominioId ? contasByCondo[activeCondominioId] || [] : []),
@@ -1171,7 +1229,6 @@ export const PdfInvoiceLaunchView: React.FC<PdfInvoiceLaunchViewProps> = ({
             : d.formaPagamento || '0',
         ID_TIPO_DOC: d.tipoDocumentoId || '1',
         ST_DOCUMENTO_DES: d.numeroDocumento.trim(),
-        ST_SERIENOTA_DES: d.serieNota.trim(),
         ST_OBSERVACOES_DES: d.observacoes.trim(),
         ST_CODIGOBARRAS_PDES:
           d.modoLancamento === 'unica' && d.formaPagamento === '0' && d.codigoBarras.trim()
@@ -1474,7 +1531,7 @@ export const PdfInvoiceLaunchView: React.FC<PdfInvoiceLaunchViewProps> = ({
         >
           {/* ZONA 1: Coluna Esquerda Recolhível — Fila Ordenada por Código do Condomínio */}
           {!queueCollapsed && (
-            <aside className="w-full lg:w-[300px] xl:w-[320px] shrink-0 border-b lg:border-b-0 lg:border-r border-slate-200 flex flex-col bg-slate-50/50 max-h-[320px] lg:max-h-none">
+            <aside className="w-full lg:w-[250px] xl:w-[265px] shrink-0 border-b lg:border-b-0 lg:border-r border-slate-200 flex flex-col bg-slate-50/50 max-h-[320px] lg:max-h-none">
               {/* Filtros segmentados */}
               <div className="p-2.5 border-b border-slate-200 bg-white">
                 <div className="grid grid-cols-4 gap-1 bg-slate-100 p-0.5 rounded-lg text-[11px]">
@@ -1637,7 +1694,7 @@ export const PdfInvoiceLaunchView: React.FC<PdfInvoiceLaunchViewProps> = ({
           )}
 
           {/* ZONA 2: Painel Central — Visualizador PDF */}
-          <section className="flex-1 min-w-0 min-h-[420px] lg:min-h-0 border-b lg:border-b-0 lg:border-r border-slate-200 flex flex-col">
+          <section className="flex-1 min-w-0 lg:min-w-[340px] min-h-[420px] lg:min-h-0 border-b lg:border-b-0 lg:border-r border-slate-200 flex flex-col">
             <PdfPreviewPane
               documents={previewDocuments}
               onUnlinkBoleto={handleUnlinkBoleto}
@@ -1645,7 +1702,7 @@ export const PdfInvoiceLaunchView: React.FC<PdfInvoiceLaunchViewProps> = ({
           </section>
 
           {/* ZONA 3: Painel Direito — Formulário de Revisão e Lançamento (Soberania Humana) */}
-          <section className="w-full lg:w-[470px] xl:w-[530px] shrink-0 flex flex-col bg-white min-h-0">
+          <section className="w-full lg:w-[540px] xl:w-[610px] 2xl:w-[650px] shrink-0 flex flex-col bg-white min-h-0">
             {!selectedItem ? (
               <div className="flex-1 flex items-center justify-center p-6 text-xs text-slate-400">
                 Selecione um arquivo na fila para revisar os dados.
@@ -2079,7 +2136,7 @@ export const PdfInvoiceLaunchView: React.FC<PdfInvoiceLaunchViewProps> = ({
                       Documento e Pagamento
                     </div>
 
-                    <div className="grid grid-cols-3 gap-2.5">
+                    <div className="grid grid-cols-2 gap-2.5">
                       <div>
                         <label className="block text-xs font-medium text-slate-700 mb-1">
                           Tipo
@@ -2117,24 +2174,6 @@ export const PdfInvoiceLaunchView: React.FC<PdfInvoiceLaunchViewProps> = ({
                           }
                           placeholder="Ex: 64162"
                           className="w-full px-2.5 py-2 text-xs font-mono tabular-nums border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600"
-                        />
-                      </div>
-
-                      <div>
-                        <label className="block text-xs font-medium text-slate-700 mb-1">
-                          Série
-                        </label>
-                        <input
-                          type="text"
-                          value={selectedItem.draft.serieNota}
-                          onChange={(e) =>
-                            updateSelectedDraft((d) => ({
-                              ...d,
-                              serieNota: e.target.value,
-                            }))
-                          }
-                          placeholder="Série"
-                          className="w-full px-2.5 py-2 text-xs font-mono border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600"
                         />
                       </div>
                     </div>
@@ -2649,66 +2688,55 @@ export const PdfInvoiceLaunchView: React.FC<PdfInvoiceLaunchViewProps> = ({
                   {/* SEÇÃO 5: Grade de Parcelas (quando modoLancamento === 'parcelada') */}
                   {selectedItem.draft.modoLancamento === 'parcelada' && (
                     <div className="space-y-2.5 pt-3 border-t border-slate-100">
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
-                          Parcelas Líquidas ({selectedItem.draft.parcelas.length})
-                        </span>
-                        <div className="flex items-center gap-2.5">
-                          <button
-                            type="button"
-                            onClick={() =>
-                              updateSelectedDraft((d) => {
-                                const values = distributeNetEvenly(
-                                  draftMetrics.liquido,
-                                  d.parcelas.length || 2
+                      <div className="flex items-end justify-between gap-3">
+                        <div>
+                          <label
+                            htmlFor="pdf-num-parcelas-input"
+                            className="block text-xs font-medium text-slate-700 mb-1"
+                          >
+                            Nº de Parcelas
+                          </label>
+                          <input
+                            id="pdf-num-parcelas-input"
+                            type="text"
+                            inputMode="numeric"
+                            value={parcelasCountInput}
+                            onChange={(e) => handleParcelasCountChange(e.target.value)}
+                            onBlur={() => {
+                              const parsed = parseInt(parcelasCountInput, 10);
+                              if (!Number.isFinite(parsed) || parsed < 2) {
+                                setParcelasCountInput(
+                                  String(selectedItem.draft.parcelas.length || 2)
                                 );
-                                return {
-                                  ...d,
-                                  parcelas: d.parcelas.map((p, idx) => ({
-                                    ...p,
-                                    valor: formatNumberPtBr(values[idx] ?? 0),
-                                  })),
-                                };
-                              })
-                            }
-                            className="text-xs font-medium text-blue-600 hover:text-blue-800 cursor-pointer"
-                          >
-                            Dividir igualmente
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() =>
-                              updateSelectedDraft((d) => {
-                                const last = d.parcelas[d.parcelas.length - 1];
-                                const nextCount = d.parcelas.length + 1;
-                                const nextVenc = last?.vencimento
-                                  ? addMonthsIso(last.vencimento, 1)
-                                  : d.vencimento || '';
-                                const nextRow: DraftParcelaRow = {
-                                  id: `parc_add_${Date.now()}`,
-                                  numeroParcela: nextCount,
-                                  totalParcelas: nextCount,
-                                  vencimento: nextVenc,
-                                  valor: '0,00',
-                                  formaPagamento: last?.formaPagamento || '0',
-                                  codigoBarras: '',
-                                };
-                                return {
-                                  ...d,
-                                  parcelas: [...d.parcelas, nextRow].map((p, i, arr) => ({
-                                    ...p,
-                                    numeroParcela: i + 1,
-                                    totalParcelas: arr.length,
-                                  })),
-                                };
-                              })
-                            }
-                            className="text-xs font-medium text-slate-700 hover:text-slate-900 inline-flex items-center gap-0.5 cursor-pointer"
-                          >
-                            <Plus className="w-3.5 h-3.5" />
-                            <span>Parcela</span>
-                          </button>
+                              } else if (parsed > 60) {
+                                handleParcelasCountChange('60');
+                              }
+                            }}
+                            placeholder="Ex: 3"
+                            className="w-24 px-2.5 py-1.5 text-xs font-mono tabular-nums border border-slate-200 rounded-lg bg-white text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-600"
+                          />
                         </div>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            updateSelectedDraft((d) => {
+                              const values = distributeNetEvenly(
+                                draftMetrics.liquido,
+                                d.parcelas.length || 2
+                              );
+                              return {
+                                ...d,
+                                parcelas: d.parcelas.map((p, idx) => ({
+                                  ...p,
+                                  valor: formatNumberPtBr(values[idx] ?? 0),
+                                })),
+                              };
+                            })
+                          }
+                          className="text-xs font-medium text-blue-600 hover:text-blue-800 pb-1.5 cursor-pointer"
+                        >
+                          Dividir igualmente
+                        </button>
                       </div>
 
                       <div className="space-y-2">

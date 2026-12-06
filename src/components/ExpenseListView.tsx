@@ -80,6 +80,8 @@ interface ExpenseListViewProps {
   onExpenseUpdatedOptimistic?: (updated: DespesaItem) => void;
   activeMonthRef?: { year: number; month: number };
   onChangeActiveMonthRef?: (monthRef: { year: number; month: number }) => void;
+  sharedSearchTerm?: string;
+  onSharedSearchTermChange?: (value: string) => void;
 }
 
 type DateFilterMode = 'mes' | 'ano' | 'personalizado';
@@ -142,9 +144,45 @@ export const ExpenseListView: React.FC<ExpenseListViewProps> = ({
   onExpenseUpdatedOptimistic,
   activeMonthRef: sharedActiveMonthRef,
   onChangeActiveMonthRef,
+  sharedSearchTerm,
+  onSharedSearchTermChange,
 }) => {
   const [activeTab, setActiveTab] = useState<'avulsas' | 'recorrentes' | 'todas'>(initialTab);
-  const [searchTerm, setSearchTerm] = useState('');
+  const [internalSearchTerm, setInternalSearchTerm] = useState('');
+  const searchTerm = sharedSearchTerm !== undefined ? sharedSearchTerm : internalSearchTerm;
+  const setSearchTerm = (val: string) => {
+    if (onSharedSearchTermChange) {
+      onSharedSearchTermChange(val);
+    } else {
+      setInternalSearchTerm(val);
+    }
+  };
+  const isAllCondominios = !condominioId || condominioId === '-1' || condominioId === '0';
+  const [debouncedSearchTerm, setDebouncedSearchTerm] = useState<string>(searchTerm);
+  const searchDebounceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    if (searchDebounceTimerRef.current) {
+      clearTimeout(searchDebounceTimerRef.current);
+      searchDebounceTimerRef.current = null;
+    }
+    if (!isAllCondominios) {
+      setDebouncedSearchTerm(searchTerm);
+      return;
+    }
+    searchDebounceTimerRef.current = setTimeout(() => {
+      setDebouncedSearchTerm(searchTerm);
+      searchDebounceTimerRef.current = null;
+    }, 2000);
+    return () => {
+      if (searchDebounceTimerRef.current) {
+        clearTimeout(searchDebounceTimerRef.current);
+        searchDebounceTimerRef.current = null;
+      }
+    };
+  }, [searchTerm, isAllCondominios]);
+
+  const effectiveSearchTerm = isAllCondominios ? debouncedSearchTerm : searchTerm;
   const [searchAllMode, setSearchAllMode] = useState(false);
   const [searchAllLoading, setSearchAllLoading] = useState(false);
   const [searchAllError, setSearchAllError] = useState<string | null>(null);
@@ -153,7 +191,6 @@ export const ExpenseListView: React.FC<ExpenseListViewProps> = ({
   const searchAllAbortRef = useRef<AbortController | null>(null);
   const searchInputRef = useRef<HTMLInputElement>(null);
   const [statusFilter, setStatusFilter] = useState<'todos' | 'pendentes' | 'liquidadas' | 'vencidas'>('todos');
-  const [contaFilter, setContaFilter] = useState<string>('todas');
 
   // "Nova ▾" action dropdown menu state
   const [isNovaMenuOpen, setIsNovaMenuOpen] = useState<boolean>(false);
@@ -485,16 +522,21 @@ export const ExpenseListView: React.FC<ExpenseListViewProps> = ({
 
   // Pesquisa normal: filtra apenas os dados carregados na tela (período atual)
   const handleSearchLocal = () => {
+    if (searchDebounceTimerRef.current) {
+      clearTimeout(searchDebounceTimerRef.current);
+      searchDebounceTimerRef.current = null;
+    }
+    setDebouncedSearchTerm(searchTerm);
     exitSearchAllMode();
   };
 
   // Pesquisa em tudo: busca em todos os meses na Superlógica para o condomínio atual
   const handleSearchAllMonths = async (forceFresh: boolean = false) => {
-    if (!searchTerm.trim() && contaFilter === 'todas') {
+    if (!searchTerm.trim()) {
       searchInputRef.current?.focus();
       setActionFeedback({
         type: 'error',
-        message: 'Digite um parâmetro na busca ou selecione uma conta contábil para buscar em todos os meses.',
+        message: 'Digite um parâmetro na busca para pesquisar em todos os meses.',
       });
       setTimeout(() => setActionFeedback(null), 3500);
       return;
@@ -565,6 +607,11 @@ export const ExpenseListView: React.FC<ExpenseListViewProps> = ({
   };
 
   const handleClearSearch = () => {
+    if (searchDebounceTimerRef.current) {
+      clearTimeout(searchDebounceTimerRef.current);
+      searchDebounceTimerRef.current = null;
+    }
+    setDebouncedSearchTerm('');
     setSearchTerm('');
     exitSearchAllMode();
     searchInputRef.current?.focus();
@@ -590,7 +637,6 @@ export const ExpenseListView: React.FC<ExpenseListViewProps> = ({
       setSearchAllLoading(false);
       setSearchAllError(null);
       setSearchAllRawExpenses([]);
-      setContaFilter('todas');
       setViewingExpense(null);
       setEditingExpense(null);
       setRedirectedFromRetencao(null);
@@ -797,11 +843,11 @@ export const ExpenseListView: React.FC<ExpenseListViewProps> = ({
   // Base ativa: no modo "Buscar em tudo" usa todos os meses filtrados pela pesquisa; no modo normal usa os dados da tela
   const activeSourceExpenses = useMemo(() => {
     if (searchAllMode) {
-      return searchAllRawExpenses.filter((d) => matchesExpenseSearch(d, searchTerm));
+      return searchAllRawExpenses.filter((d) => matchesExpenseSearch(d, effectiveSearchTerm));
     }
     return despesas;
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [searchAllMode, searchAllRawExpenses, searchTerm, despesas]);
+  }, [searchAllMode, searchAllRawExpenses, effectiveSearchTerm, despesas]);
 
   // Tab filtering: separate recurring expenses from one-off expenses
   const tabFiltered = useMemo(() => {
@@ -828,18 +874,13 @@ export const ExpenseListView: React.FC<ExpenseListViewProps> = ({
     return isNaN(t) ? null : t;
   };
 
-  // Base filtrada por aba, conta, período e busca textual (sem statusFilter, para manter o resumo Financeiro sempre clicável)
+  // Base filtrada por aba, período e busca textual (sem statusFilter, para manter o resumo Financeiro sempre clicável)
   const baseFilteredExpenses = useMemo(() => {
     const startTimestamp = !searchAllMode && startDate ? new Date(`${startDate}T00:00:00`).getTime() : null;
     const endTimestamp = !searchAllMode && endDate ? new Date(`${endDate}T23:59:59`).getTime() : null;
 
     return tabFiltered.filter((d) => {
-      // 1. Conta Contábil Filter
-      if (contaFilter !== 'todas' && d.contaContabil !== contaFilter) {
-        return false;
-      }
-
-      // 1.1 Forma de Pagamento Filter (quando todas estão marcadas, não descarta códigos novos/desconhecidos)
+      // 1. Forma de Pagamento Filter (quando todas estão marcadas, não descarta códigos novos/desconhecidos)
       if (selectedFormasPag.size < FORMAS_PAGAMENTO.length) {
         const itemFormaId = String(d.formaPagamento ?? '0').trim() || '0';
         if (!selectedFormasPag.has(itemFormaId)) {
@@ -868,10 +909,10 @@ export const ExpenseListView: React.FC<ExpenseListViewProps> = ({
 
       // 3. Text Search Filter (no modo "Buscar em tudo" já foi aplicado em activeSourceExpenses)
       if (searchAllMode) return true;
-      return matchesExpenseSearch(d, searchTerm);
+      return matchesExpenseSearch(d, effectiveSearchTerm);
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [tabFiltered, searchTerm, contaFilter, selectedFormasPag, startDate, endDate, filtrarPorDateType, searchAllMode]);
+  }, [tabFiltered, effectiveSearchTerm, selectedFormasPag, startDate, endDate, filtrarPorDateType, searchAllMode]);
 
   // Lista final aplicada ao statusFilter selecionado
   const displayedExpenses = useMemo(() => {
@@ -902,9 +943,8 @@ export const ExpenseListView: React.FC<ExpenseListViewProps> = ({
     condominioId,
     activeTab,
     statusFilter,
-    contaFilter,
     selectedFormasPag,
-    searchTerm,
+    effectiveSearchTerm,
     searchAllMode,
     startDate,
     endDate,
@@ -1023,39 +1063,6 @@ export const ExpenseListView: React.FC<ExpenseListViewProps> = ({
     };
   }, [baseFilteredExpenses, displayedExpenses]);
 
-  const groupedContas = useMemo(() => {
-    const map = new Map<string, ContaAnalitica[]>();
-    const despesaContas = (contas || []).filter((c) => {
-      if (c.categoria === 'receita') return false;
-      if (c.categoria === 'despesa') return true;
-      const cod = (c.codigo || '').trim();
-      if (cod.startsWith('1.') || cod.startsWith('1')) {
-        const nomeLower = (c.nome || '').toLowerCase();
-        if (
-          nomeLower.includes('receita') ||
-          nomeLower.includes('taxa') ||
-          nomeLower.includes('arrecada') ||
-          nomeLower.includes('condominial')
-        ) {
-          return false;
-        }
-      }
-      return true;
-    });
-
-    despesaContas.forEach((c) => {
-      const parts = (c.codigo || '').split('.');
-      const groupKey = parts.length >= 2 ? `${parts[0]}.${parts[1]}` : parts[0] || 'Outras';
-      if (!map.has(groupKey)) {
-        map.set(groupKey, []);
-      }
-      map.get(groupKey)!.push(c);
-    });
-    return Array.from(map.entries()).sort((a, b) =>
-      a[0].localeCompare(b[0], undefined, { numeric: true, sensitivity: 'base' })
-    );
-  }, [contas]);
-
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [confirmDeleteParcelaId, setConfirmDeleteParcelaId] = useState<string | undefined>(undefined);
   const [confirmEstornoDespesa, setConfirmEstornoDespesa] = useState<DespesaItem | null>(null);
@@ -1159,257 +1166,226 @@ export const ExpenseListView: React.FC<ExpenseListViewProps> = ({
 
   return (
     <div className="space-y-4 animate-in fade-in duration-200">
-      {/* Cabeçalho da Página */}
-      <div className="space-y-3.5">
-        <div className="min-w-0">
-          <h1 className="text-xl sm:text-[24px] font-semibold text-slate-900 tracking-tight leading-tight flex flex-wrap items-center gap-x-2 gap-y-1">
-            <span className="font-normal text-slate-500">Despesas</span>
-            <button
-              type="button"
-              onClick={openFilterModal}
-              title="Clique para personalizar período, condomínio e filtros"
-              className="group inline-flex items-center gap-2 font-semibold text-slate-900 hover:text-blue-700 transition-colors cursor-pointer tabular-nums text-left"
-            >
-              {searchAllMode ? (
-                <span>em todos os meses</span>
-              ) : startDate || endDate ? (
-                <span>
-                  de {startDate ? formatDate(startDate) : 'Início'} até {endDate ? formatDate(endDate) : 'Fim'}
-                </span>
-              ) : (
-                <span>do condomínio</span>
-              )}
-              <Calendar className="w-4 h-4 text-slate-400 group-hover:text-blue-600 transition-colors shrink-0" />
-            </button>
-          </h1>
+      {/* Cabeçalho da Página (estilo limpo e leve) */}
+      <div className="space-y-4">
+        <div className="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-3">
+          <div className="min-w-0">
+            <div className="flex flex-wrap items-center gap-3">
+              <h1 className="text-2xl sm:text-[28px] font-bold text-slate-900 tracking-tight leading-tight">
+                Despesas
+              </h1>
 
-          <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-slate-500 mt-1">
-            <span className="font-medium text-slate-600">{condominioNome}</span>
-            <span aria-hidden="true">·</span>
-            <span>
-              Por{' '}
-              {filtrarPorDateType === 'vencimento'
-                ? 'Vencimento'
-                : filtrarPorDateType === 'liquidacao'
-                ? 'Liquidação'
-                : 'Competência'}
-            </span>
-            <span aria-hidden="true">·</span>
-            <span>
-              Status:{' '}
-              {activeTab === 'recorrentes'
-                ? 'Recorrentes'
-                : activeTab === 'avulsas'
-                ? 'Avulsas'
-                : apiStatusFilter === 'liquidadas'
-                ? 'Liquidadas'
-                : apiStatusFilter === 'pendentes'
-                ? 'Pendentes'
-                : statusFilter === 'todos'
-                ? 'Todas'
-                : statusFilter === 'pendentes'
-                ? 'A vencer'
-                : statusFilter === 'liquidadas'
-                ? 'Pagas'
-                : 'Em atraso'}
-            </span>
-            {selectedFormasPag.size < FORMAS_PAGAMENTO.length && (
-              <>
-                <span aria-hidden="true">·</span>
-                <span className="font-medium text-blue-700">
-                  {selectedFormasPag.size === 0
-                    ? 'Forma: Nenhuma'
-                    : selectedFormasPag.size === 1
-                    ? `Forma: ${getFormaPagamentoNome(Array.from<string>(selectedFormasPag)[0] || '')}`
-                    : `Formas: ${selectedFormasPag.size} de ${FORMAS_PAGAMENTO.length}`}
-                </span>
-              </>
-            )}
-            <span aria-hidden="true">·</span>
-            <span className="tabular-nums">
-              {summaryMetrics.countExibido}{' '}
-              {summaryMetrics.countExibido === 1 ? 'lançamento' : 'lançamentos'}
-            </span>
-            {(loading || searchAllLoading) && (
-              <>
-                <span aria-hidden="true">·</span>
-                <span className="inline-flex items-center gap-1 text-blue-600 font-medium tabular-nums">
-                  <Loader2 className="w-3 h-3 animate-spin" />
-                  <span>
-                    {loadingProgress && loadingProgress.total > 1
-                      ? `Atualizando (${loadingProgress.done}/${loadingProgress.total} condomínios)...`
-                      : 'Atualizando...'}
-                  </span>
-                </span>
-              </>
-            )}
-          </div>
-        </div>
-
-        {/* Barra de Ações Rápidas Unificada */}
-        <div className="flex flex-wrap items-center justify-between gap-2.5 pt-0.5">
-          {/* Esquerda: + Nova Despesa & Navegador de Meses */}
-          <div className="flex flex-wrap items-center gap-2.5">
-            {/* Botão "+ Nova Despesa" com menu dropdown */}
-            <div ref={novaMenuRef} className="relative">
               <button
                 type="button"
-                id="btn-nova-despesa-from-list"
-                onClick={() => setIsNovaMenuOpen((prev) => !prev)}
-                aria-expanded={isNovaMenuOpen}
-                aria-haspopup="menu"
-                className="px-3.5 py-2 text-xs sm:text-[13px] font-semibold text-white bg-[#059669] hover:bg-emerald-700 rounded-lg transition-colors shadow-2xs inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+                onClick={openFilterModal}
+                title="Clique para personalizar período, condomínio e filtros"
+                className="group inline-flex items-center gap-2 px-3.5 py-1.5 rounded-xl bg-white border border-slate-200 hover:border-slate-300 hover:bg-slate-50/70 text-xs sm:text-[13px] font-medium text-slate-700 transition-colors cursor-pointer tabular-nums shadow-2xs"
               >
-                <Plus className="w-4 h-4" />
-                <span>Nova Despesa</span>
-                <ChevronDown
-                  className={`w-3.5 h-3.5 opacity-90 transition-transform duration-150 ${
-                    isNovaMenuOpen ? 'rotate-180' : ''
-                  }`}
-                />
+                <Calendar className="w-4 h-4 text-slate-400 group-hover:text-[#2563EB] transition-colors shrink-0" />
+                {searchAllMode ? (
+                  <span>Em todos os meses</span>
+                ) : startDate || endDate ? (
+                  <span>
+                    {startDate ? formatDate(startDate) : 'Início'} até {endDate ? formatDate(endDate) : 'Fim'}
+                  </span>
+                ) : (
+                  <span>Todo o período</span>
+                )}
+                <ChevronDown className="w-3.5 h-3.5 text-slate-400 group-hover:text-slate-600 transition-colors shrink-0" />
               </button>
+            </div>
 
-              {isNovaMenuOpen && (
-                <div
-                  role="menu"
-                  className="absolute left-0 top-full mt-1.5 w-64 bg-white rounded-xl border border-slate-200 shadow-xl py-1.5 z-40 animate-in fade-in zoom-in-95 duration-100"
+            <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs sm:text-[13px] text-slate-500 mt-1.5">
+              <span>{condominioNome}</span>
+              <span aria-hidden="true">·</span>
+              <span>
+                Por{' '}
+                {filtrarPorDateType === 'vencimento'
+                  ? 'Vencimento'
+                  : filtrarPorDateType === 'liquidacao'
+                  ? 'Liquidação'
+                  : 'Competência'}
+              </span>
+              <span aria-hidden="true">·</span>
+              <span>
+                {activeTab === 'recorrentes'
+                  ? 'Recorrentes'
+                  : activeTab === 'avulsas'
+                  ? 'Avulsas'
+                  : apiStatusFilter === 'liquidadas'
+                  ? 'Liquidadas'
+                  : apiStatusFilter === 'pendentes'
+                  ? 'Pendentes'
+                  : statusFilter === 'todos'
+                  ? 'Todas'
+                  : statusFilter === 'pendentes'
+                  ? 'A vencer'
+                  : statusFilter === 'liquidadas'
+                  ? 'Pagas'
+                  : 'Em atraso'}
+              </span>
+              {selectedFormasPag.size < FORMAS_PAGAMENTO.length && (
+                <>
+                  <span aria-hidden="true">·</span>
+                  <span className="font-medium text-blue-700">
+                    {selectedFormasPag.size === 0
+                      ? 'Forma: Nenhuma'
+                      : selectedFormasPag.size === 1
+                      ? `Forma: ${getFormaPagamentoNome(Array.from<string>(selectedFormasPag)[0] || '')}`
+                      : `Formas: ${selectedFormasPag.size} de ${FORMAS_PAGAMENTO.length}`}
+                  </span>
+                </>
+              )}
+              <span aria-hidden="true">·</span>
+              <span className="tabular-nums">
+                {summaryMetrics.countExibido}{' '}
+                {summaryMetrics.countExibido === 1 ? 'lançamento' : 'lançamentos'}
+              </span>
+              {(loading || searchAllLoading) && (
+                <>
+                  <span aria-hidden="true">·</span>
+                  <span className="inline-flex items-center gap-1 text-blue-600 font-medium tabular-nums">
+                    <Loader2 className="w-3 h-3 animate-spin" />
+                    <span>
+                      {loadingProgress && loadingProgress.total > 1
+                        ? `Atualizando (${loadingProgress.done}/${loadingProgress.total} condomínios)...`
+                        : 'Atualizando...'}
+                    </span>
+                  </span>
+                </>
+              )}
+            </div>
+          </div>
+
+          {/* Botão "+ Nova Despesa" com menu dropdown à direita */}
+          <div ref={novaMenuRef} className="relative shrink-0 self-start">
+            <button
+              type="button"
+              id="btn-nova-despesa-from-list"
+              onClick={() => setIsNovaMenuOpen((prev) => !prev)}
+              aria-expanded={isNovaMenuOpen}
+              aria-haspopup="menu"
+              className="px-4 py-2.5 text-xs sm:text-[13px] font-semibold text-white bg-[#10B981] hover:bg-[#059669] rounded-xl transition-colors shadow-2xs inline-flex items-center gap-2 cursor-pointer whitespace-nowrap"
+            >
+              <Plus className="w-4 h-4" />
+              <span>Nova Despesa</span>
+              <ChevronDown
+                className={`w-3.5 h-3.5 opacity-90 transition-transform duration-150 ${
+                  isNovaMenuOpen ? 'rotate-180' : ''
+                }`}
+              />
+            </button>
+
+            {isNovaMenuOpen && (
+              <div
+                role="menu"
+                className="absolute right-0 top-full mt-1.5 w-64 bg-white rounded-xl border border-slate-200 shadow-xl py-1.5 z-40 animate-in fade-in zoom-in-95 duration-100"
+              >
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setIsNovaMenuOpen(false);
+                    onNavigateToForm();
+                  }}
+                  className="w-full text-left px-3.5 py-2.5 hover:bg-slate-50 transition-colors flex items-start gap-2.5 cursor-pointer"
                 >
+                  <FilePlus2 className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
+                  <div className="min-w-0">
+                    <span className="block text-xs font-semibold text-slate-900">
+                      Apenas uma despesa
+                    </span>
+                    <span className="block text-[11px] text-slate-500 mt-0.5">
+                      Abrir formulário sobreposto de lançamento
+                    </span>
+                  </div>
+                </button>
+
+                {onOpenInstallmentForm && (
                   <button
                     type="button"
                     role="menuitem"
                     onClick={() => {
                       setIsNovaMenuOpen(false);
-                      onNavigateToForm();
+                      onOpenInstallmentForm();
                     }}
                     className="w-full text-left px-3.5 py-2.5 hover:bg-slate-50 transition-colors flex items-start gap-2.5 cursor-pointer"
                   >
-                    <FilePlus2 className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
+                    <Layers className="w-4 h-4 text-indigo-600 shrink-0 mt-0.5" />
                     <div className="min-w-0">
                       <span className="block text-xs font-semibold text-slate-900">
-                        Apenas uma despesa
+                        Despesa parcelada
                       </span>
                       <span className="block text-[11px] text-slate-500 mt-0.5">
-                        Abrir formulário sobreposto de lançamento
+                        Dividir lançamento em várias parcelas
                       </span>
                     </div>
                   </button>
+                )}
 
-                  {onOpenInstallmentForm && (
+                {onOpenBatchImport && (
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setIsNovaMenuOpen(false);
+                      onOpenBatchImport();
+                    }}
+                    className="w-full text-left px-3.5 py-2.5 hover:bg-slate-50 transition-colors flex items-start gap-2.5 cursor-pointer"
+                  >
+                    <FileSpreadsheet className="w-4 h-4 text-blue-600 shrink-0 mt-0.5" />
+                    <div className="min-w-0">
+                      <span className="block text-xs font-semibold text-slate-900">
+                        Várias despesas
+                      </span>
+                      <span className="block text-[11px] text-slate-500 mt-0.5">
+                        Importar em lote (Excel, DARF ou FGTS)
+                      </span>
+                    </div>
+                  </button>
+                )}
+
+                {onOpenPendingRecurrent && (
+                  <>
+                    <div className="my-1 border-t border-slate-100" />
                     <button
                       type="button"
                       role="menuitem"
                       onClick={() => {
                         setIsNovaMenuOpen(false);
-                        onOpenInstallmentForm();
+                        onOpenPendingRecurrent();
                       }}
-                      className="w-full text-left px-3.5 py-2.5 hover:bg-slate-50 transition-colors flex items-start gap-2.5 cursor-pointer"
+                      className="w-full text-left px-3.5 py-2.5 hover:bg-slate-50 transition-colors flex items-start justify-between gap-2 cursor-pointer"
                     >
-                      <Layers className="w-4 h-4 text-indigo-600 shrink-0 mt-0.5" />
-                      <div className="min-w-0">
-                        <span className="block text-xs font-semibold text-slate-900">
-                          Despesa parcelada
-                        </span>
-                        <span className="block text-[11px] text-slate-500 mt-0.5">
-                          Dividir lançamento em várias parcelas
-                        </span>
-                      </div>
-                    </button>
-                  )}
-
-                  {onOpenBatchImport && (
-                    <button
-                      type="button"
-                      role="menuitem"
-                      onClick={() => {
-                        setIsNovaMenuOpen(false);
-                        onOpenBatchImport();
-                      }}
-                      className="w-full text-left px-3.5 py-2.5 hover:bg-slate-50 transition-colors flex items-start gap-2.5 cursor-pointer"
-                    >
-                      <FileSpreadsheet className="w-4 h-4 text-blue-600 shrink-0 mt-0.5" />
-                      <div className="min-w-0">
-                        <span className="block text-xs font-semibold text-slate-900">
-                          Várias despesas
-                        </span>
-                        <span className="block text-[11px] text-slate-500 mt-0.5">
-                          Importar em lote (Excel, DARF ou FGTS)
-                        </span>
-                      </div>
-                    </button>
-                  )}
-
-                  {onOpenPendingRecurrent && (
-                    <>
-                      <div className="my-1 border-t border-slate-100" />
-                      <button
-                        type="button"
-                        role="menuitem"
-                        onClick={() => {
-                          setIsNovaMenuOpen(false);
-                          onOpenPendingRecurrent();
-                        }}
-                        className="w-full text-left px-3.5 py-2.5 hover:bg-slate-50 transition-colors flex items-start justify-between gap-2 cursor-pointer"
-                      >
-                        <div className="flex items-start gap-2.5 min-w-0">
-                          <Repeat className="w-4 h-4 text-indigo-600 shrink-0 mt-0.5" />
-                          <div className="min-w-0">
-                            <span className="block text-xs font-semibold text-slate-900">
-                              Despesas não lançadas
-                            </span>
-                            <span className="block text-[11px] text-slate-500 mt-0.5">
-                              Lançar contratos recorrentes pendentes
-                            </span>
-                          </div>
-                        </div>
-                        {countPendingRecurrent > 0 && (
-                          <span className="text-xs font-semibold tabular-nums text-amber-700 shrink-0">
-                            {countPendingRecurrent}
+                      <div className="flex items-start gap-2.5 min-w-0">
+                        <Repeat className="w-4 h-4 text-indigo-600 shrink-0 mt-0.5" />
+                        <div className="min-w-0">
+                          <span className="block text-xs font-semibold text-slate-900">
+                            Despesas não lançadas
                           </span>
-                        )}
-                      </button>
-                    </>
-                  )}
-                </div>
-              )}
-            </div>
-
-            {/* Navegação rápida por mês (< Nov/2026 | Dez/2026 | Jan/2027 >) */}
-            <div className="inline-flex items-center rounded-lg border border-slate-200 bg-white overflow-hidden divide-x divide-slate-200 shadow-2xs">
-              <button
-                type="button"
-                onClick={() => navigateMonth(-1)}
-                className="px-2.5 py-2 text-xs font-medium text-slate-600 hover:bg-slate-50 hover:text-slate-900 transition-colors inline-flex items-center gap-1 cursor-pointer whitespace-nowrap tabular-nums"
-                title="Filtrar mês anterior"
-              >
-                <ChevronLeft className="w-3.5 h-3.5 text-slate-400" />
-                <span>{formatShortMonthLabel(activeMonthRef.year, activeMonthRef.month - 1)}</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={handleCenterMonthClick}
-                className="px-3.5 py-2 text-xs font-semibold bg-blue-50/90 text-blue-700 hover:bg-blue-100/70 transition-colors cursor-pointer whitespace-nowrap tabular-nums"
-                title="Personalizar período e filtros"
-              >
-                {formatShortMonthLabel(activeMonthRef.year, activeMonthRef.month)}
-              </button>
-
-              <button
-                type="button"
-                onClick={() => navigateMonth(1)}
-                className="px-2.5 py-2 text-xs font-medium text-slate-600 hover:bg-slate-50 hover:text-slate-900 transition-colors inline-flex items-center gap-1 cursor-pointer whitespace-nowrap tabular-nums"
-                title="Filtrar próximo mês"
-              >
-                <span>{formatShortMonthLabel(activeMonthRef.year, activeMonthRef.month + 1)}</span>
-                <ChevronRight className="w-3.5 h-3.5 text-slate-400" />
-              </button>
-            </div>
+                          <span className="block text-[11px] text-slate-500 mt-0.5">
+                            Lançar contratos recorrentes pendentes
+                          </span>
+                        </div>
+                      </div>
+                      {countPendingRecurrent > 0 && (
+                        <span className="text-xs font-semibold tabular-nums text-amber-700 shrink-0">
+                          {countPendingRecurrent}
+                        </span>
+                      )}
+                    </button>
+                  </>
+                )}
+              </div>
+            )}
           </div>
+        </div>
 
-          {/* Direita: Filtros rápidos em pílula (visíveis na aba Despesas) */}
-          {workspaceSection === 'despesas' && (
-            <div className="flex flex-wrap items-center gap-1.5">
-              <span className="text-xs text-slate-500 font-medium mr-0.5">Status:</span>
+        {/* Linha de Filtros Rápidos (esquerda) + Navegador de Meses (direita) */}
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          {/* Esquerda: Filtros rápidos segmentados (visíveis na aba Despesas) */}
+          {workspaceSection === 'despesas' ? (
+            <div className="inline-flex flex-wrap items-center gap-1 p-1 rounded-xl bg-white border border-slate-200 shadow-2xs">
               {(
                 [
                   { id: 'todos', label: 'Todas' },
@@ -1427,10 +1403,10 @@ export const ExpenseListView: React.FC<ExpenseListViewProps> = ({
                       setActiveTab('todas');
                       setStatusFilter(st.id);
                     }}
-                    className={`px-3 py-1.5 text-xs font-medium rounded-lg border transition-colors cursor-pointer whitespace-nowrap ${
+                    className={`px-3.5 py-1.5 text-xs sm:text-[13px] font-medium rounded-lg transition-colors cursor-pointer whitespace-nowrap ${
                       isActive
-                        ? 'bg-[#0F172A] text-white border-[#0F172A] shadow-2xs'
-                        : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50 hover:text-slate-900'
+                        ? 'bg-[#0F172A] text-white shadow-2xs'
+                        : 'text-slate-600 hover:bg-slate-50 hover:text-slate-900'
                     }`}
                   >
                     {st.label}
@@ -1449,14 +1425,13 @@ export const ExpenseListView: React.FC<ExpenseListViewProps> = ({
                     setStatusFilter('todos');
                   }
                 }}
-                className={`px-3 py-1.5 text-xs font-medium rounded-lg border transition-colors cursor-pointer whitespace-nowrap inline-flex items-center gap-1.5 ${
+                className={`px-3.5 py-1.5 text-xs sm:text-[13px] font-medium rounded-lg transition-colors cursor-pointer whitespace-nowrap ${
                   activeTab === 'recorrentes'
-                    ? 'bg-[#0F172A] text-white border-[#0F172A] shadow-2xs'
-                    : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50 hover:text-slate-900'
+                    ? 'bg-[#0F172A] text-white shadow-2xs'
+                    : 'text-slate-600 hover:bg-slate-50 hover:text-slate-900'
                 }`}
               >
-                <Repeat className="w-3 h-3" />
-                <span>Recorrentes</span>
+                Recorrentes
               </button>
 
               {activeTab === 'avulsas' && (
@@ -1464,7 +1439,7 @@ export const ExpenseListView: React.FC<ExpenseListViewProps> = ({
                   type="button"
                   id="tab-despesas-avulsas"
                   onClick={() => setActiveTab('todas')}
-                  className="px-3 py-1.5 text-xs font-medium rounded-lg border bg-[#0F172A] text-white border-[#0F172A] shadow-2xs transition-colors cursor-pointer whitespace-nowrap inline-flex items-center gap-1"
+                  className="px-3.5 py-1.5 text-xs sm:text-[13px] font-medium rounded-lg bg-[#0F172A] text-white shadow-2xs transition-colors cursor-pointer whitespace-nowrap inline-flex items-center gap-1"
                   title="Clique para voltar a exibir todas"
                 >
                   <span>Avulsas</span>
@@ -1472,29 +1447,63 @@ export const ExpenseListView: React.FC<ExpenseListViewProps> = ({
                 </button>
               )}
             </div>
+          ) : (
+            <div />
           )}
+
+          {/* Direita: Navegação rápida por mês (< Nov/2026 | Dez/2026 | Jan/2027 >) */}
+          <div className="inline-flex items-center rounded-xl border border-slate-200 bg-white p-1 gap-0.5 shadow-2xs">
+            <button
+              type="button"
+              onClick={() => navigateMonth(-1)}
+              className="px-2.5 py-1.5 text-xs sm:text-[13px] font-medium text-slate-600 hover:bg-slate-50 hover:text-slate-900 rounded-lg transition-colors inline-flex items-center gap-1 cursor-pointer whitespace-nowrap tabular-nums"
+              title="Filtrar mês anterior"
+            >
+              <ChevronLeft className="w-3.5 h-3.5 text-slate-400" />
+              <span>{formatShortMonthLabel(activeMonthRef.year, activeMonthRef.month - 1)}</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={handleCenterMonthClick}
+              className="px-3.5 py-1.5 text-xs sm:text-[13px] font-semibold bg-slate-100 text-slate-900 hover:bg-slate-200/80 rounded-lg transition-colors cursor-pointer whitespace-nowrap tabular-nums"
+              title="Personalizar período e filtros"
+            >
+              {formatShortMonthLabel(activeMonthRef.year, activeMonthRef.month)}
+            </button>
+
+            <button
+              type="button"
+              onClick={() => navigateMonth(1)}
+              className="px-2.5 py-1.5 text-xs sm:text-[13px] font-medium text-slate-600 hover:bg-slate-50 hover:text-slate-900 rounded-lg transition-colors inline-flex items-center gap-1 cursor-pointer whitespace-nowrap tabular-nums"
+              title="Filtrar próximo mês"
+            >
+              <span>{formatShortMonthLabel(activeMonthRef.year, activeMonthRef.month + 1)}</span>
+              <ChevronRight className="w-3.5 h-3.5 text-slate-400" />
+            </button>
+          </div>
         </div>
 
-        {/* Barra de Busca + Contas Contábeis (na aba Despesas) */}
+        {/* Barra de Busca (sem dropdown de Contas Contábeis) */}
         {workspaceSection === 'despesas' && (
           <div className="space-y-2">
-            <div className="flex flex-col lg:flex-row items-stretch lg:items-center gap-2.5">
+            <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5">
               <form
                 onSubmit={(e) => {
                   e.preventDefault();
                   handleSearchLocal();
                 }}
-                className="flex-1 flex items-stretch rounded-lg overflow-hidden border border-slate-200 focus-within:border-blue-500 focus-within:ring-2 focus-within:ring-blue-500/15 bg-white shadow-2xs transition-all"
+                className="flex-1 flex items-stretch rounded-xl overflow-hidden border border-slate-200 focus-within:border-blue-500 focus-within:ring-2 focus-within:ring-blue-500/15 bg-white shadow-2xs transition-all"
               >
                 <div className="relative flex-1 min-w-0">
-                  <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                  <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
                   <input
                     ref={searchInputRef}
                     type="text"
                     value={searchTerm}
                     onChange={(e) => setSearchTerm(e.target.value)}
                     placeholder="Pesquisar por fornecedor, complemento, conta ou documento..."
-                    className="w-full h-full pl-9 pr-3 py-2 text-xs sm:text-[13px] bg-white text-slate-800 placeholder:text-slate-400 focus:outline-none"
+                    className="w-full h-full pl-10 pr-3 py-2.5 text-xs sm:text-[13px] bg-white text-slate-800 placeholder:text-slate-400 focus:outline-none"
                   />
                 </div>
 
@@ -1513,50 +1522,30 @@ export const ExpenseListView: React.FC<ExpenseListViewProps> = ({
                 <button
                   type="submit"
                   title="Pesquisar nas despesas do período atual"
-                  className="px-4 py-2 text-xs sm:text-[13px] font-semibold text-slate-800 bg-slate-50 hover:bg-slate-100 border-l border-slate-200 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                  className="px-4 py-2 text-xs sm:text-[13px] font-semibold text-slate-800 bg-white hover:bg-slate-50 border-l border-slate-200 transition-colors cursor-pointer whitespace-nowrap shrink-0"
                 >
                   Buscar
                 </button>
               </form>
 
-              <div className="flex flex-wrap sm:flex-nowrap items-center gap-2.5">
-                <button
-                  type="button"
-                  onClick={() => void handleSearchAllMonths()}
-                  disabled={searchAllLoading}
-                  title="Pesquisar em todos os meses para este condomínio na Superlógica"
-                  className={`px-3 py-2 text-xs font-semibold rounded-lg border transition-colors cursor-pointer whitespace-nowrap shrink-0 inline-flex items-center gap-1.5 disabled:opacity-70 ${
-                    searchAllMode
-                      ? 'bg-[#0F172A] text-white border-[#0F172A]'
-                      : 'bg-white text-blue-600 border-slate-200 hover:bg-blue-50 hover:border-blue-200'
-                  }`}
-                >
-                  {searchAllLoading && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
-                  <span>Buscar em tudo</span>
-                </button>
-
-                <select
-                  value={contaFilter}
-                  onChange={(e) => setContaFilter(e.target.value)}
-                  aria-label="Filtrar por conta contábil"
-                  className="flex-1 sm:w-60 px-3 py-2 text-xs font-medium bg-white border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 transition-all text-slate-700 shadow-2xs cursor-pointer"
-                >
-                  <option value="todas">Todas as Contas Contábeis</option>
-                  {groupedContas.map(([groupKey, groupList]) => (
-                    <optgroup key={groupKey} label={`Grupo ${groupKey}`}>
-                      {groupList.map((c) => (
-                        <option key={c.codigo} value={c.codigo}>
-                          {c.codigo} - {c.nome}
-                        </option>
-                      ))}
-                    </optgroup>
-                  ))}
-                </select>
-              </div>
+              <button
+                type="button"
+                onClick={() => void handleSearchAllMonths()}
+                disabled={searchAllLoading}
+                title="Pesquisar em todos os meses para este condomínio na Superlógica"
+                className={`px-4 py-2.5 text-xs sm:text-[13px] font-semibold rounded-xl border transition-colors cursor-pointer whitespace-nowrap shrink-0 inline-flex items-center justify-center gap-1.5 shadow-2xs disabled:opacity-70 ${
+                  searchAllMode
+                    ? 'bg-[#0F172A] text-white border-[#0F172A]'
+                    : 'bg-white text-[#2563EB] border-slate-200 hover:bg-blue-50/70 hover:border-blue-200'
+                }`}
+              >
+                {searchAllLoading && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                <span>Buscar em tudo</span>
+              </button>
             </div>
 
             {searchAllMode && (
-              <div className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2 rounded-lg bg-blue-50/70 border border-blue-200/80 text-xs text-slate-700">
+              <div className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2 rounded-xl bg-blue-50/70 border border-blue-200/80 text-xs text-slate-700">
                 <div className="flex items-center gap-2 min-w-0">
                   {searchAllLoading ? (
                     <>
@@ -1592,7 +1581,7 @@ export const ExpenseListView: React.FC<ExpenseListViewProps> = ({
             )}
 
             {searchAllError && (
-              <div className="flex items-center justify-between gap-2 px-3.5 py-2 rounded-lg bg-rose-50 border border-rose-200 text-xs text-rose-700">
+              <div className="flex items-center justify-between gap-2 px-3.5 py-2 rounded-xl bg-rose-50 border border-rose-200 text-xs text-rose-700">
                 <span>{searchAllError}</span>
                 <button
                   type="button"
@@ -1792,7 +1781,7 @@ export const ExpenseListView: React.FC<ExpenseListViewProps> = ({
       {workspaceSection === 'despesas' && (
         <div
           ref={listCardRef}
-          className="bg-white rounded-xl border border-slate-200 shadow-2xs overflow-hidden"
+          className="bg-white rounded-2xl border border-slate-200 shadow-2xs overflow-hidden"
         >
           {/* Barra contextual de seleção */}
           {selectedVisibleSummary.count > 0 && (
@@ -1848,14 +1837,13 @@ export const ExpenseListView: React.FC<ExpenseListViewProps> = ({
                       activeTab !== 'todas' ||
                       startDate ||
                       endDate ||
-                      contaFilter !== 'todas' ||
                       selectedFormasPag.size < FORMAS_PAGAMENTO.length
                     ? 'Nenhum lançamento corresponde aos filtros ativos no momento. Tente buscar em todos os meses ou redefinir os filtros.'
                     : 'Nenhuma despesa registrada para este condomínio no período.'
               }
               actions={
                 <>
-                  {!searchAllMode && (searchTerm.trim() || contaFilter !== 'todas') && (
+                  {!searchAllMode && searchTerm.trim() && (
                     <button
                       type="button"
                       onClick={() => void handleSearchAllMonths()}
@@ -1869,11 +1857,15 @@ export const ExpenseListView: React.FC<ExpenseListViewProps> = ({
                     onClick={() => {
                       const now = new Date();
                       const range = getMonthIsoRange(now.getFullYear(), now.getMonth());
+                      if (searchDebounceTimerRef.current) {
+                        clearTimeout(searchDebounceTimerRef.current);
+                        searchDebounceTimerRef.current = null;
+                      }
+                      setDebouncedSearchTerm('');
                       setSearchTerm('');
                       exitSearchAllMode();
                       setActiveTab('todas');
                       setStatusFilter('todos');
-                      setContaFilter('todas');
                       setSelectedFormasPag(new Set(FORMAS_PAGAMENTO.map((f) => f.id)));
                       setApiStatusFilter('todas');
                       setFiltrarPorDateType('vencimento');
@@ -1907,8 +1899,8 @@ export const ExpenseListView: React.FC<ExpenseListViewProps> = ({
             <div className="overflow-x-auto">
               <table className="w-full text-left border-collapse">
                 <thead>
-                  <tr className="bg-slate-50/90 border-b border-slate-200 text-xs font-medium text-slate-500">
-                    <th className="py-3 pl-4 pr-2 w-10">
+                  <tr className="bg-slate-50/70 border-b border-slate-200 text-xs font-medium text-slate-500">
+                    <th className="py-3.5 pl-4 pr-2 w-10">
                       <input
                         type="checkbox"
                         checked={allVisibleChecked}
@@ -1917,13 +1909,13 @@ export const ExpenseListView: React.FC<ExpenseListViewProps> = ({
                         className="w-4 h-4 rounded border-slate-300 text-blue-600 focus:ring-2 focus:ring-blue-500/30 cursor-pointer"
                       />
                     </th>
-                    <th className="py-3 px-2.5 whitespace-nowrap">Status</th>
-                    <th className="py-3 px-3">Fornecedor & Descrição</th>
-                    <th className="py-3 px-3 text-right whitespace-nowrap">Valor</th>
-                    <th className="py-3 px-3 whitespace-nowrap">Documento</th>
-                    <th className="py-3 px-3 whitespace-nowrap">Vencimento</th>
-                    <th className="py-3 px-3 whitespace-nowrap">Forma & Conta</th>
-                    <th className="py-3 pl-3 pr-4 text-right whitespace-nowrap">Ações</th>
+                    <th className="py-3.5 px-2 whitespace-nowrap">Status</th>
+                    <th className="py-3.5 px-3">Fornecedor & Descrição</th>
+                    <th className="py-3.5 px-2.5 text-right whitespace-nowrap">Valor</th>
+                    <th className="py-3.5 px-2.5 whitespace-nowrap">Documento</th>
+                    <th className="py-3.5 px-2.5 whitespace-nowrap">Vencimento</th>
+                    <th className="py-3.5 px-2.5 whitespace-nowrap">Forma & Conta</th>
+                    <th className="py-3.5 pl-2 pr-4 text-right whitespace-nowrap">Ações</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -1983,17 +1975,21 @@ export const ExpenseListView: React.FC<ExpenseListViewProps> = ({
                       .filter(Boolean)
                       .join(' · ');
 
+                    const formaContaFull = despesa.descricaoContaBancaria
+                      ? `${cleanForma} · ${despesa.descricaoContaBancaria}`
+                      : cleanForma;
+
                     return (
                       <tr
                         key={`${rowKey}_${rowIdx}`}
-                        className={`border-b-2 border-slate-200 last:border-b-0 transition-colors ${
+                        className={`group/row border-b border-slate-100 last:border-b-0 transition-colors ${
                           isChecked
                             ? 'bg-blue-50/45'
-                            : 'bg-white even:bg-slate-50/50 hover:bg-blue-50/25'
+                            : 'bg-white hover:bg-slate-50/70'
                         }`}
                       >
                         {/* Coluna 1: Checkbox + Barra Lateral de Status 4px */}
-                        <td className="relative py-3.5 pl-4 pr-2 align-middle">
+                        <td className="relative py-4 pl-4 pr-2 align-middle">
                           <StatusSidebar status={semanticStatus} />
                           <input
                             type="checkbox"
@@ -2005,7 +2001,7 @@ export const ExpenseListView: React.FC<ExpenseListViewProps> = ({
                         </td>
 
                         {/* Coluna 2: Tag de Status */}
-                        <td className="py-3.5 px-2.5 align-middle whitespace-nowrap">
+                        <td className="py-4 px-2 align-middle whitespace-nowrap">
                           {despesa.liquidada ? (
                             <SoftBadge
                               variant="success"
@@ -2040,24 +2036,26 @@ export const ExpenseListView: React.FC<ExpenseListViewProps> = ({
                           )}
                         </td>
 
-                        {/* Coluna 3: Fornecedor & Descrição */}
-                        <td className="py-3.5 px-3 align-middle min-w-[260px]">
+                        {/* Coluna 3: Fornecedor & Descrição (hierarquia leve e organizada) */}
+                        <td className="py-4 px-3 align-middle min-w-[210px] max-w-[380px]">
                           <div className="flex flex-wrap items-center gap-1.5">
                             {rowCondoNome && (
                               <SoftBadge
                                 variant="info"
                                 shape="rounded"
                                 icon={<Building2 className="w-3 h-3" />}
-                                className="text-[11px] px-1.5 py-0 max-w-[200px] truncate"
+                                className="text-[11px] px-1.5 py-0 max-w-[190px] truncate"
                               >
                                 {rowCondoNome}
                               </SoftBadge>
                             )}
 
-                            <span className="text-[13px] sm:text-sm font-semibold text-slate-900 leading-snug">
+                            <span className="text-[13px] sm:text-[14px] font-semibold text-slate-900 leading-snug">
                               {despesa.fornecedor}
                             </span>
+                          </div>
 
+                          <div className="flex flex-wrap items-center gap-1.5 mt-1">
                             {recLabel ? (
                               <button
                                 type="button"
@@ -2068,7 +2066,7 @@ export const ExpenseListView: React.FC<ExpenseListViewProps> = ({
                                 <SoftBadge
                                   variant={recVariant}
                                   shape="rounded"
-                                  className="text-[11px] px-2 py-0"
+                                  className="text-[11px] px-2 py-0.5 border-transparent"
                                 >
                                   {recLabel}
                                 </SoftBadge>
@@ -2078,7 +2076,7 @@ export const ExpenseListView: React.FC<ExpenseListViewProps> = ({
                                 type="button"
                                 onClick={() => handleOpenRecorrenciaModal(despesa)}
                                 title="Clique para definir recorrência"
-                                className="opacity-0 hover:opacity-100 focus:opacity-100 transition-opacity text-[11px] text-slate-400 hover:text-slate-600 px-1.5 py-0.5 rounded border border-dashed border-slate-300 cursor-pointer"
+                                className="opacity-0 group-hover/row:opacity-100 focus:opacity-100 transition-opacity text-[11px] text-slate-400 hover:text-slate-600 px-1.5 py-0.5 rounded border border-dashed border-slate-300 cursor-pointer"
                               >
                                 + Tipo
                               </button>
@@ -2089,7 +2087,7 @@ export const ExpenseListView: React.FC<ExpenseListViewProps> = ({
                                 variant="purple"
                                 shape="rounded"
                                 title="Parcela do lançamento"
-                                className="text-[11px] px-1.5 py-0"
+                                className="text-[11px] px-1.5 py-0.5 border-transparent"
                               >
                                 {despesa.numParcela}
                               </SoftBadge>
@@ -2098,7 +2096,7 @@ export const ExpenseListView: React.FC<ExpenseListViewProps> = ({
 
                           {descriptionLine && (
                             <p
-                              className="text-xs text-slate-500 mt-0.5 line-clamp-1"
+                              className="text-xs text-slate-500 mt-1 line-clamp-1"
                               title={descriptionLine}
                             >
                               {descriptionLine}
@@ -2106,9 +2104,9 @@ export const ExpenseListView: React.FC<ExpenseListViewProps> = ({
                           )}
                         </td>
 
-                        {/* Coluna 4: VALOR (Centralizado / Próximo ao Contexto do Fornecedor) */}
-                        <td className="py-3.5 px-3 align-middle text-right whitespace-nowrap">
-                          <div className="text-[14px] font-semibold text-slate-900 tabular-nums">
+                        {/* Coluna 4: VALOR */}
+                        <td className="py-4 px-2.5 align-middle text-right whitespace-nowrap">
+                          <div className="text-[13px] sm:text-[14px] font-semibold text-slate-900 tabular-nums">
                             {formatCurrency(despesa.valor)}
                           </div>
                           {((despesa.valorDesconto ?? 0) > 0 ||
@@ -2135,7 +2133,7 @@ export const ExpenseListView: React.FC<ExpenseListViewProps> = ({
                         </td>
 
                         {/* Coluna 5: Documento */}
-                        <td className="py-3.5 px-3 align-middle text-xs text-slate-600 whitespace-nowrap tabular-nums">
+                        <td className="py-4 px-2.5 align-middle text-xs text-slate-600 whitespace-nowrap tabular-nums">
                           {despesa.numeroDocumento ? (
                             <span>Doc: {despesa.numeroDocumento}</span>
                           ) : (
@@ -2144,7 +2142,7 @@ export const ExpenseListView: React.FC<ExpenseListViewProps> = ({
                         </td>
 
                         {/* Coluna 6: Vencimento */}
-                        <td className="py-3.5 px-3 align-middle text-xs whitespace-nowrap tabular-nums">
+                        <td className="py-4 px-2.5 align-middle text-xs whitespace-nowrap tabular-nums">
                           <span
                             className={
                               isOverdue
@@ -2157,7 +2155,10 @@ export const ExpenseListView: React.FC<ExpenseListViewProps> = ({
                         </td>
 
                         {/* Coluna 7: Forma & Conta */}
-                        <td className="py-3.5 px-3 align-middle text-xs text-slate-500 whitespace-nowrap">
+                        <td
+                          className="py-4 px-2.5 align-middle text-xs text-slate-500 max-w-[175px] truncate"
+                          title={formaContaFull}
+                        >
                           <span>{cleanForma}</span>
                           {despesa.descricaoContaBancaria && (
                             <span className="text-slate-400">
@@ -2166,15 +2167,15 @@ export const ExpenseListView: React.FC<ExpenseListViewProps> = ({
                           )}
                         </td>
 
-                        {/* Coluna 8: Ações (Extrema Direita) */}
-                        <td className="py-3.5 pl-3 pr-4 align-middle text-right whitespace-nowrap">
-                          <div className="inline-flex items-center justify-end gap-1.5">
+                        {/* Coluna 8: Ações (totalmente visíveis sem corte lateral) */}
+                        <td className="py-4 pl-2 pr-4 align-middle text-right whitespace-nowrap">
+                          <div className="inline-flex items-center justify-end gap-1">
                             {despesa.liquidada ? (
                               <button
                                 type="button"
                                 onClick={() => handleToggleLiquidada(despesa)}
                                 title="Estornar liquidação"
-                                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white hover:bg-emerald-50 hover:border-emerald-300 text-xs font-medium text-slate-700 hover:text-emerald-700 transition-colors cursor-pointer"
+                                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-transparent hover:border-slate-200 bg-transparent hover:bg-slate-100 text-xs font-medium text-slate-700 hover:text-slate-900 transition-colors cursor-pointer"
                               >
                                 <Undo2 className="w-3.5 h-3.5" />
                                 <span>Estornar</span>

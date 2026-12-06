@@ -64,7 +64,6 @@ export interface PdfExtractionPayload {
   documento: {
     tipoDocumento: string;
     numero: string;
-    serie: string;
     dataEmissao: string;
     dataVencimentoNota: string;
     descricaoServicos: string;
@@ -129,7 +128,6 @@ export interface PdfLaunchDraft {
   fornecedorCpfCnpj: string;
   tipoDocumentoId: string;
   numeroDocumento: string;
-  serieNota: string;
   dataEmissao: string; // YYYY-MM-DD
   vencimento: string; // YYYY-MM-DD (vazio se NF isolada sem vencimento)
   formaPagamento: string; // '0' Boleto | '12' Pix | ...
@@ -322,7 +320,6 @@ function normalizeExtractionData(raw: any): PdfExtractionPayload {
     documento: {
       tipoDocumento: String(raw?.documento?.tipoDocumento || 'Nota Fiscal').trim(),
       numero: String(raw?.documento?.numero || '').trim(),
-      serie: String(raw?.documento?.serie || '').trim(),
       dataEmissao: sanitizeIsoDate(raw?.documento?.dataEmissao),
       dataVencimentoNota: sanitizeIsoDate(raw?.documento?.dataVencimentoNota),
       descricaoServicos: String(raw?.documento?.descricaoServicos || '').trim(),
@@ -773,7 +770,6 @@ export function buildDraftFromItemData(params: {
     tipoDocumentoId,
     numeroDocumento:
       extraction.documento.numero || primaryBoleto?.numeroDocumentoRef || '',
-    serieNota: extraction.documento.serie || '',
     dataEmissao,
     vencimento,
     formaPagamento,
@@ -839,7 +835,6 @@ export function createInitialEmptyItem(file: File, uploadOrder: number): PdfLaun
       fornecedorCpfCnpj: '',
       tipoDocumentoId: '1',
       numeroDocumento: '',
-      serieNota: '',
       dataEmissao: new Date().toISOString().split('T')[0],
       vencimento: '',
       formaPagamento: '12',

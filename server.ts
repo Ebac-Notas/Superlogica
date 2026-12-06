@@ -72,7 +72,6 @@ const PDF_RESPONSE_SCHEMA = {
       properties: {
         tipoDocumento: { type: Type.STRING },
         numero: { type: Type.STRING },
-        serie: { type: Type.STRING },
         dataEmissao: { type: Type.STRING },
         dataVencimentoNota: { type: Type.STRING },
         descricaoServicos: { type: Type.STRING },
@@ -82,7 +81,6 @@ const PDF_RESPONSE_SCHEMA = {
       required: [
         'tipoDocumento',
         'numero',
-        'serie',
         'dataEmissao',
         'dataVencimentoNota',
         'descricaoServicos',

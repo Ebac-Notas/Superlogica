@@ -79,11 +79,12 @@ export default function App() {
   const [recurrentBaixaVersion, setRecurrentBaixaVersion] = useState<number>(0);
   const [pendingRecurrentSyncTick, setPendingRecurrentSyncTick] = useState<number>(0);
 
-  // Mês de referência compartilhado entre Geral, Despesas e Recorrentes a Lançar
+  // Mês de referência e busca textual compartilhados entre Geral, Despesas e Recorrentes a Lançar
   const [sharedMonthRef, setSharedMonthRef] = useState<{ year: number; month: number }>(() => {
     const now = new Date();
     return { year: now.getFullYear(), month: now.getMonth() };
   });
+  const [sharedSearchTerm, setSharedSearchTerm] = useState<string>('');
   const [officialPendingRecurrentCount, setOfficialPendingRecurrentCount] = useState<number | null>(null);
 
   // Refs para sincronização sem race conditions (inicializa no mês atual)
@@ -606,21 +607,21 @@ export default function App() {
 
       {/* Abas superiores de navegação fluida: Geral | Despesas | Recorrentes a Lançar */}
       {isExpensesWorkspace && (
-        <div className="bg-slate-100/80 border-b border-slate-200">
+        <div className="bg-white border-b border-slate-200">
           <div
             role="tablist"
             aria-label="Visualização de despesas"
-            className="max-w-7xl mx-auto px-4 sm:px-6 pt-2 flex items-end gap-1"
+            className="max-w-[1480px] mx-auto px-4 sm:px-6 flex items-end gap-6"
           >
             <button
               type="button"
               role="tab"
               aria-selected={activeView === 'expenses_overview'}
               onClick={() => setActiveView('expenses_overview')}
-              className={`px-4 py-2 text-xs sm:text-sm font-medium rounded-t-xl border-x border-t transition-colors cursor-pointer whitespace-nowrap relative ${
+              className={`py-3 text-xs sm:text-sm font-medium border-b-2 transition-colors cursor-pointer whitespace-nowrap -mb-px ${
                 activeView === 'expenses_overview'
-                  ? 'bg-white text-slate-900 font-semibold border-slate-200 -mb-px pb-[9px] after:content-[""] after:absolute after:bottom-0 after:left-3 after:right-3 after:h-[2px] after:bg-blue-600 after:rounded-full'
-                  : 'bg-transparent text-slate-600 border-transparent hover:bg-white/70 hover:text-slate-900'
+                  ? 'text-[#2563EB] font-semibold border-[#2563EB]'
+                  : 'text-slate-600 border-transparent hover:text-slate-900'
               }`}
             >
               Geral
@@ -635,12 +636,12 @@ export default function App() {
                 activeView === 'list_recorrentes'
               }
               onClick={() => setActiveView('list_all')}
-              className={`px-4 py-2 text-xs sm:text-sm font-medium rounded-t-xl border-x border-t transition-colors cursor-pointer whitespace-nowrap relative ${
+              className={`py-3 text-xs sm:text-sm font-medium border-b-2 transition-colors cursor-pointer whitespace-nowrap -mb-px ${
                 activeView === 'list_all' ||
                 activeView === 'list_avulsas' ||
                 activeView === 'list_recorrentes'
-                  ? 'bg-white text-slate-900 font-semibold border-slate-200 -mb-px pb-[9px] after:content-[""] after:absolute after:bottom-0 after:left-3 after:right-3 after:h-[2px] after:bg-blue-600 after:rounded-full'
-                  : 'bg-transparent text-slate-600 border-transparent hover:bg-white/70 hover:text-slate-900'
+                  ? 'text-[#2563EB] font-semibold border-[#2563EB]'
+                  : 'text-slate-600 border-transparent hover:text-slate-900'
               }`}
             >
               Despesas
@@ -651,22 +652,18 @@ export default function App() {
               role="tab"
               aria-selected={activeView === 'pending_recurrent'}
               onClick={() => setActiveView('pending_recurrent')}
-              className={`px-4 py-2 text-xs sm:text-sm font-medium rounded-t-xl border-x border-t transition-colors cursor-pointer whitespace-nowrap inline-flex items-center gap-2 relative ${
+              className={`py-3 text-xs sm:text-sm font-medium border-b-2 transition-colors cursor-pointer whitespace-nowrap inline-flex items-center gap-2 -mb-px ${
                 activeView === 'pending_recurrent'
-                  ? 'bg-white text-slate-900 font-semibold border-slate-200 -mb-px pb-[9px] after:content-[""] after:absolute after:bottom-0 after:left-3 after:right-3 after:h-[2px] after:bg-blue-600 after:rounded-full'
-                  : 'bg-transparent text-slate-600 border-transparent hover:bg-white/70 hover:text-slate-900'
+                  ? 'text-[#2563EB] font-semibold border-[#2563EB]'
+                  : 'text-slate-600 border-transparent hover:text-slate-900'
               }`}
             >
               <span>Recorrentes a Lançar</span>
-              <span
-                className={`inline-flex items-center justify-center min-w-[20px] h-5 px-1.5 rounded-full text-[11px] font-semibold tabular-nums ${
-                  countPendingRecurrent > 0
-                    ? 'bg-amber-400 text-amber-950'
-                    : 'bg-amber-100 text-amber-800 border border-amber-200'
-                }`}
-              >
-                {countPendingRecurrent}
-              </span>
+              {countPendingRecurrent > 0 && (
+                <span className="inline-flex items-center justify-center min-w-[20px] h-5 px-1.5 rounded-full text-[11px] font-semibold tabular-nums bg-amber-100 text-amber-800">
+                  {countPendingRecurrent}
+                </span>
+              )}
             </button>
           </div>
         </div>
@@ -674,8 +671,10 @@ export default function App() {
 
       {/* Main Content Area */}
       <main
-        className={`flex-1 w-full mx-auto px-4 sm:px-6 py-5 sm:py-6 ${
-          activeView === 'pdf_launch' ? 'max-w-[1560px]' : 'max-w-7xl'
+        className={`flex-1 w-full mx-auto py-5 sm:py-6 ${
+          activeView === 'pdf_launch'
+            ? 'max-w-[1780px] px-3 sm:px-5'
+            : 'max-w-[1480px] px-4 sm:px-6'
         }`}
       >
         {activeView === 'debug_proxy' ? (
@@ -806,6 +805,8 @@ export default function App() {
                 onExpenseUpdatedOptimistic={handleExpenseUpdatedOptimistic}
                 activeMonthRef={sharedMonthRef}
                 onChangeActiveMonthRef={setSharedMonthRef}
+                sharedSearchTerm={sharedSearchTerm}
+                onSharedSearchTermChange={setSharedSearchTerm}
               />
             </div>
 
@@ -824,6 +825,8 @@ export default function App() {
                 refreshTrigger={pendingRecurrentSyncTick}
                 activeMonthRef={sharedMonthRef}
                 onChangeActiveMonthRef={setSharedMonthRef}
+                sharedSearchTerm={sharedSearchTerm}
+                onSharedSearchTermChange={setSharedSearchTerm}
                 onPendingCountChange={setOfficialPendingRecurrentCount}
                 onLaunchRecurrent={(prefill) => {
                   if (prefill.idCondominio && prefill.idCondominio !== selectedCondominioId) {

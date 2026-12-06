@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useRef, useState, useCallback } from 'react';
 import * as pdfjsLib from 'pdfjs-dist';
 import {
   ChevronLeft,
@@ -10,6 +10,7 @@ import {
   Unlink,
   Loader2,
   AlertCircle,
+  Search,
 } from 'lucide-react';
 
 if (typeof window !== 'undefined' && !pdfjsLib.GlobalWorkerOptions.workerSrc) {
@@ -30,6 +31,9 @@ interface PdfPreviewPaneProps {
   onUnlinkBoleto?: (linkedBoletoId: string) => void;
 }
 
+const LENS_SIZE = 220;
+const LENS_MAGNIFICATION = 1.5; // 150% no local ao passar o mouse
+
 export const PdfPreviewPane: React.FC<PdfPreviewPaneProps> = ({
   documents,
   onUnlinkBoleto,
@@ -37,12 +41,27 @@ export const PdfPreviewPane: React.FC<PdfPreviewPaneProps> = ({
   const [activeDocId, setActiveDocId] = useState<string>(documents[0]?.id || '');
   const [numPages, setNumPages] = useState<number>(1);
   const [currentPage, setCurrentPage] = useState<number>(1);
-  const [scale, setScale] = useState<number>(1.15);
+  const [scale, setScale] = useState<number>(1.3);
   const [rotation, setRotation] = useState<number>(0);
   const [loading, setLoading] = useState<boolean>(false);
   const [renderError, setRenderError] = useState<string | null>(null);
+  const [magnifierEnabled, setMagnifierEnabled] = useState<boolean>(true);
+  const [lensPos, setLensPos] = useState<{
+    visible: boolean;
+    x: number;
+    y: number;
+    canvasW: number;
+    canvasH: number;
+  }>({
+    visible: false,
+    x: 0,
+    y: 0,
+    canvasW: 0,
+    canvasH: 0,
+  });
 
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const magnifierCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const pdfDocRef = useRef<pdfjsLib.PDFDocumentProxy | null>(null);
   const loadingTaskRef = useRef<pdfjsLib.PDFDocumentLoadingTask | null>(null);
   const renderTaskRef = useRef<any>(null);
@@ -69,6 +88,7 @@ export const PdfPreviewPane: React.FC<PdfPreviewPaneProps> = ({
     setRenderError(null);
     setCurrentPage(1);
     setNumPages(1);
+    setLensPos((prev) => (prev.visible ? { ...prev, visible: false } : prev));
 
     if (!activeDoc?.file) {
       if (loadingTaskRef.current) {
@@ -126,13 +146,14 @@ export const PdfPreviewPane: React.FC<PdfPreviewPaneProps> = ({
     };
   }, []);
 
-  // Renderiza a página selecionada no canvas
+  // Renderiza a página selecionada no canvas em alta resolução (>=2x) para manter a lupa 150% nítida
   useEffect(() => {
     const pdf = pdfDocRef.current;
     const canvas = canvasRef.current;
     if (!pdf || !canvas || loading || renderError) return;
 
     let cancelled = false;
+    setLensPos((prev) => (prev.visible ? { ...prev, visible: false } : prev));
 
     const renderPage = async () => {
       try {
@@ -149,9 +170,9 @@ export const PdfPreviewPane: React.FC<PdfPreviewPaneProps> = ({
         const page = await pdf.getPage(safePageNum);
         if (cancelled) return;
 
-        const dpr = Math.min(window.devicePixelRatio || 1, 2);
+        const renderDpr = Math.min(Math.max(window.devicePixelRatio || 1, 2), 3);
         const viewport = page.getViewport({ scale, rotation });
-        const outputViewport = page.getViewport({ scale: scale * dpr, rotation });
+        const outputViewport = page.getViewport({ scale: scale * renderDpr, rotation });
 
         const ctx = canvas.getContext('2d');
         if (!ctx) return;
@@ -189,6 +210,96 @@ export const PdfPreviewPane: React.FC<PdfPreviewPaneProps> = ({
     };
   }, [activeDoc?.id, currentPage, scale, rotation, numPages, loading, renderError]);
 
+  const drawMagnifierLens = useCallback((cx: number, cy: number, cssW: number, cssH: number) => {
+    const srcCanvas = canvasRef.current;
+    const magCanvas = magnifierCanvasRef.current;
+    if (!srcCanvas || !magCanvas || cssW <= 0 || cssH <= 0 || srcCanvas.width === 0 || srcCanvas.height === 0) {
+      return;
+    }
+
+    const lensDpr = Math.min(window.devicePixelRatio || 1, 2);
+    const targetPx = Math.floor(LENS_SIZE * lensDpr);
+    if (magCanvas.width !== targetPx || magCanvas.height !== targetPx) {
+      magCanvas.width = targetPx;
+      magCanvas.height = targetPx;
+    }
+
+    const ctx = magCanvas.getContext('2d');
+    if (!ctx) return;
+
+    ctx.fillStyle = '#FFFFFF';
+    ctx.fillRect(0, 0, targetPx, targetPx);
+
+    const scaleX = srcCanvas.width / cssW;
+    const scaleY = srcCanvas.height / cssH;
+
+    const viewCssSize = LENS_SIZE / LENS_MAGNIFICATION;
+    const desiredSrcW = viewCssSize * scaleX;
+    const desiredSrcH = viewCssSize * scaleY;
+    const desiredSrcX = cx * scaleX - desiredSrcW / 2;
+    const desiredSrcY = cy * scaleY - desiredSrcH / 2;
+
+    // Clamping limpo nas bordas do PDF para evitar distorção nos cantos
+    const clampedSrcX = Math.max(0, desiredSrcX);
+    const clampedSrcY = Math.max(0, desiredSrcY);
+    const clampedSrcRight = Math.min(srcCanvas.width, desiredSrcX + desiredSrcW);
+    const clampedSrcBottom = Math.min(srcCanvas.height, desiredSrcY + desiredSrcH);
+
+    const actualSrcW = clampedSrcRight - clampedSrcX;
+    const actualSrcH = clampedSrcBottom - clampedSrcY;
+    if (actualSrcW <= 0 || actualSrcH <= 0) return;
+
+    const destX = ((clampedSrcX - desiredSrcX) / desiredSrcW) * targetPx;
+    const destY = ((clampedSrcY - desiredSrcY) / desiredSrcH) * targetPx;
+    const destW = (actualSrcW / desiredSrcW) * targetPx;
+    const destH = (actualSrcH / desiredSrcH) * targetPx;
+
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = 'high';
+    ctx.drawImage(
+      srcCanvas,
+      clampedSrcX,
+      clampedSrcY,
+      actualSrcW,
+      actualSrcH,
+      destX,
+      destY,
+      destW,
+      destH
+    );
+  }, []);
+
+  useEffect(() => {
+    if (!magnifierEnabled || !lensPos.visible) return;
+    drawMagnifierLens(lensPos.x, lensPos.y, lensPos.canvasW, lensPos.canvasH);
+  }, [magnifierEnabled, lensPos, drawMagnifierLens]);
+
+  const handleCanvasMouseMove = (e: React.MouseEvent<HTMLDivElement>) => {
+    if (!magnifierEnabled || loading || renderError) return;
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const rect = canvas.getBoundingClientRect();
+    const x = e.clientX - rect.left;
+    const y = e.clientY - rect.top;
+
+    if (x < 0 || y < 0 || x > rect.width || y > rect.height) {
+      setLensPos((prev) => (prev.visible ? { ...prev, visible: false } : prev));
+      return;
+    }
+
+    setLensPos({
+      visible: true,
+      x,
+      y,
+      canvasW: rect.width,
+      canvasH: rect.height,
+    });
+  };
+
+  const handleCanvasMouseLeave = () => {
+    setLensPos((prev) => (prev.visible ? { ...prev, visible: false } : prev));
+  };
+
   if (!activeDoc) {
     return (
       <div className="h-full flex flex-col items-center justify-center bg-slate-50 text-slate-400 p-6 text-center">
@@ -197,6 +308,16 @@ export const PdfPreviewPane: React.FC<PdfPreviewPaneProps> = ({
       </div>
     );
   }
+
+  // Mantém a lupa quadrada centralizada sobre o cursor e visível dentro dos limites do canvas
+  const lensLeft = Math.max(
+    0,
+    Math.min(lensPos.canvasW - LENS_SIZE, lensPos.x - LENS_SIZE / 2)
+  );
+  const lensTop = Math.max(
+    0,
+    Math.min(lensPos.canvasH - LENS_SIZE, lensPos.y - LENS_SIZE / 2)
+  );
 
   return (
     <div className="h-full flex flex-col bg-slate-100/70 min-w-0">
@@ -252,6 +373,28 @@ export const PdfPreviewPane: React.FC<PdfPreviewPaneProps> = ({
         </div>
 
         <div className="flex items-center gap-1 shrink-0">
+          {/* Lupa quadrada 150% */}
+          <button
+            type="button"
+            onClick={() => {
+              setMagnifierEnabled((v) => !v);
+              setLensPos((prev) => ({ ...prev, visible: false }));
+            }}
+            className={`px-2 py-1 border rounded-md text-[11px] font-medium inline-flex items-center gap-1 transition-colors cursor-pointer ${
+              magnifierEnabled
+                ? 'bg-blue-50 border-blue-200 text-blue-700'
+                : 'bg-slate-50/70 border-slate-200 text-slate-600 hover:text-slate-900'
+            }`}
+            title={
+              magnifierEnabled
+                ? 'Lupa quadrada 150% ativa ao passar o mouse (clique para desativar)'
+                : 'Ativar lupa quadrada 150% ao passar o mouse'
+            }
+          >
+            <Search className="w-3 h-3" />
+            <span>Lupa 150%</span>
+          </button>
+
           {/* Paginação */}
           <div className="flex items-center border border-slate-200 rounded-md bg-slate-50/70">
             <button
@@ -324,10 +467,38 @@ export const PdfPreviewPane: React.FC<PdfPreviewPaneProps> = ({
             <p className="text-xs font-medium text-rose-800">{renderError}</p>
           </div>
         ) : (
-          <canvas
-            ref={canvasRef}
-            className="bg-white border border-slate-200 shadow-xs block"
-          />
+          <div
+            className={`relative inline-block ${magnifierEnabled ? 'cursor-crosshair' : ''}`}
+            onMouseMove={handleCanvasMouseMove}
+            onMouseLeave={handleCanvasMouseLeave}
+          >
+            <canvas
+              ref={canvasRef}
+              className="bg-white border border-slate-200 shadow-xs block"
+            />
+
+            {/* Lupa quadrada 150% ao passar o mouse */}
+            {magnifierEnabled && lensPos.visible && (
+              <div
+                aria-hidden="true"
+                className="pointer-events-none absolute z-30 rounded-md border-2 border-[#2563EB]/85 shadow-2xl bg-white overflow-hidden"
+                style={{
+                  width: `${LENS_SIZE}px`,
+                  height: `${LENS_SIZE}px`,
+                  left: `${lensLeft}px`,
+                  top: `${lensTop}px`,
+                }}
+              >
+                <canvas
+                  ref={magnifierCanvasRef}
+                  className="block w-full h-full"
+                />
+                <span className="absolute bottom-1.5 right-1.5 px-1.5 py-0.5 rounded bg-slate-900/75 text-white text-[10px] font-mono font-semibold leading-none tabular-nums">
+                  150%
+                </span>
+              </div>
+            )}
+          </div>
         )}
       </div>
     </div>

@@ -234,7 +234,6 @@ const PDF_EXTRACTION_RESPONSE_SCHEMA = {
       properties: {
         tipoDocumento: { type: "STRING" },
         numero: { type: "STRING" },
-        serie: { type: "STRING" },
         dataEmissao: { type: "STRING" },
         dataVencimentoNota: { type: "STRING" },
         descricaoServicos: { type: "STRING" },
@@ -244,7 +243,6 @@ const PDF_EXTRACTION_RESPONSE_SCHEMA = {
       required: [
         "tipoDocumento",
         "numero",
-        "serie",
         "dataEmissao",
         "dataVencimentoNota",
         "descricaoServicos",

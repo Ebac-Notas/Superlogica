@@ -271,14 +271,7 @@ export const SidebarOption3TwoTier: React.FC<SidebarVariantProps> = ({
     <div className="w-[312px] h-full flex select-none border-r border-slate-200 bg-white">
       {/* Tier 1: Slim Dark Navy Icon Rail */}
       <div className="w-[68px] bg-[#0F172A] text-slate-300 flex flex-col items-center py-3.5 justify-between shrink-0">
-        <div className="flex flex-col items-center gap-3 w-full px-1.5">
-          <div
-            className="w-9 h-9 rounded-lg bg-blue-600 flex items-center justify-center text-white mb-1"
-            title="Superlógica Gestão de Despesas"
-          >
-            <Building2 className="w-4 h-4" />
-          </div>
-
+        <div className="flex flex-col items-center gap-2 w-full px-1.5">
           <div className="flex flex-col gap-1 w-full">
             {/* Botão direto para Todas as Despesas */}
             <button

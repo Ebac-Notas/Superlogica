@@ -69,11 +69,13 @@ interface PendingRecurrentExpensesViewProps {
   baixaVersion?: number;
   activeMonthRef?: { year: number; month: number };
   onChangeActiveMonthRef?: (monthRef: { year: number; month: number }) => void;
+  sharedSearchTerm?: string;
+  onSharedSearchTermChange?: (value: string) => void;
   onPendingCountChange?: (count: number) => void;
   refreshTrigger?: number;
 }
 
-type TabType = 'fixas' | 'variaveis' | 'sindico' | 'todas';
+type TabType = 'todas' | 'fixas' | 'variaveis';
 type DatePreset = 'mes_atual' | 'mes_anterior' | 'proximo_mes' | 'custom';
 
 /**
@@ -99,11 +101,13 @@ export const PendingRecurrentExpensesView: React.FC<PendingRecurrentExpensesView
   baixaVersion = 0,
   activeMonthRef: sharedActiveMonthRef,
   onChangeActiveMonthRef,
+  sharedSearchTerm,
+  onSharedSearchTermChange,
   onPendingCountChange,
   refreshTrigger = 0,
 }) => {
-  // Abas estilo Superlógica: 'fixas' | 'variaveis' | 'sindico' | 'todas'
-  const [activeTab, setActiveTab] = useState<TabType>('fixas');
+  // Abas: 'todas' (padrão) | 'fixas' | 'variaveis'
+  const [activeTab, setActiveTab] = useState<TabType>('todas');
 
   // Data helpers
   const formatDateIso = (d: Date) => {
@@ -186,8 +190,42 @@ export const PendingRecurrentExpensesView: React.FC<PendingRecurrentExpensesView
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [sharedActiveMonthRef?.year, sharedActiveMonthRef?.month]);
 
-  // Busca textual
-  const [searchTerm, setSearchTerm] = useState<string>('');
+  // Busca textual sincronizada com a tela de Despesas
+  const [internalSearchTerm, setInternalSearchTerm] = useState<string>('');
+  const searchTerm = sharedSearchTerm !== undefined ? sharedSearchTerm : internalSearchTerm;
+  const setSearchTerm = (val: string) => {
+    if (onSharedSearchTermChange) {
+      onSharedSearchTermChange(val);
+    } else {
+      setInternalSearchTerm(val);
+    }
+  };
+  const isAllCondominios = !selectedCondominioId || selectedCondominioId === '-1' || selectedCondominioId === '0';
+  const [debouncedSearchTerm, setDebouncedSearchTerm] = useState<string>(searchTerm);
+  const searchDebounceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    if (searchDebounceTimerRef.current) {
+      clearTimeout(searchDebounceTimerRef.current);
+      searchDebounceTimerRef.current = null;
+    }
+    if (!isAllCondominios) {
+      setDebouncedSearchTerm(searchTerm);
+      return;
+    }
+    searchDebounceTimerRef.current = setTimeout(() => {
+      setDebouncedSearchTerm(searchTerm);
+      searchDebounceTimerRef.current = null;
+    }, 2000);
+    return () => {
+      if (searchDebounceTimerRef.current) {
+        clearTimeout(searchDebounceTimerRef.current);
+        searchDebounceTimerRef.current = null;
+      }
+    };
+  }, [searchTerm, isAllCondominios]);
+
+  const effectiveSearchTerm = isAllCondominios ? debouncedSearchTerm : searchTerm;
 
   // Filtro de Formas de Pagamento (Multi-select)
   const [selectedFormasPag, setSelectedFormasPag] = useState<Set<string>>(() => {
@@ -493,8 +531,6 @@ export const PendingRecurrentExpensesView: React.FC<PendingRecurrentExpensesView
       list = list.filter((item) => item.tipoRecorrencia === 'recorrente_fixa');
     } else if (activeTab === 'variaveis') {
       list = list.filter((item) => item.tipoRecorrencia === 'recorrente_variavel');
-    } else if (activeTab === 'sindico') {
-      list = list.filter((item) => item.tipoRecorrencia === 'sindico');
     }
 
     // 4. Filtro por Forma de Pagamento (quando todas estão selecionadas, não descarta códigos novos/desconhecidos)
@@ -506,8 +542,8 @@ export const PendingRecurrentExpensesView: React.FC<PendingRecurrentExpensesView
     }
 
     // 5. Filtro textual (insensível a acentos e maiúsculas/minúsculas)
-    if (searchTerm.trim()) {
-      list = list.filter((item) => matchesRecurrentSearch(item, searchTerm));
+    if (effectiveSearchTerm.trim()) {
+      list = list.filter((item) => matchesRecurrentSearch(item, effectiveSearchTerm));
     }
 
     // 6. Ordenação cronológica por data de vencimento prevista
@@ -519,7 +555,7 @@ export const PendingRecurrentExpensesView: React.FC<PendingRecurrentExpensesView
     });
 
     return list;
-  }, [recorrentesApi, launchedMap, isDateInSelectedRange, activeTab, selectedFormasPag, searchTerm, matchesRecurrentSearch]);
+  }, [recorrentesApi, launchedMap, isDateInSelectedRange, activeTab, selectedFormasPag, effectiveSearchTerm, matchesRecurrentSearch]);
 
   // Paginação de 30 itens ativa somente quando "Todos os Condomínios" está selecionado
   const ALL_CONDOS_PAGE_SIZE = 30;
@@ -533,7 +569,7 @@ export const PendingRecurrentExpensesView: React.FC<PendingRecurrentExpensesView
 
   useEffect(() => {
     setCurrentPage(1);
-  }, [selectedCondominioId, activeTab, searchTerm, appliedStartDate, appliedEndDate, selectedFormasPag]);
+  }, [selectedCondominioId, activeTab, effectiveSearchTerm, appliedStartDate, appliedEndDate, selectedFormasPag]);
 
   const paginatedItems = useMemo(() => {
     if (!isAllCondosPagination) return displayedItems;
@@ -547,7 +583,7 @@ export const PendingRecurrentExpensesView: React.FC<PendingRecurrentExpensesView
     listContainerRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
   };
 
-  const hasActiveFilter = Boolean(searchTerm.trim()) || selectedFormasPag.size < FORMAS_PAGAMENTO.length;
+  const hasActiveFilter = Boolean(effectiveSearchTerm.trim()) || selectedFormasPag.size < FORMAS_PAGAMENTO.length;
 
   // Base pendente do período (sem filtro de aba, busca ou forma de pagamento)
   const pendingInRange = useMemo(() => {
@@ -568,11 +604,11 @@ export const PendingRecurrentExpensesView: React.FC<PendingRecurrentExpensesView
         return selectedFormasPag.has(formaId);
       });
     }
-    if (searchTerm.trim()) {
-      list = list.filter((item) => matchesRecurrentSearch(item, searchTerm));
+    if (effectiveSearchTerm.trim()) {
+      list = list.filter((item) => matchesRecurrentSearch(item, effectiveSearchTerm));
     }
     return list;
-  }, [pendingInRange, selectedFormasPag, searchTerm, matchesRecurrentSearch]);
+  }, [pendingInRange, selectedFormasPag, effectiveSearchTerm, matchesRecurrentSearch]);
 
   // Contagens totais por aba (respeitando o período selecionado e excluindo itens já baixados)
   const countFixas = useMemo(
@@ -582,11 +618,6 @@ export const PendingRecurrentExpensesView: React.FC<PendingRecurrentExpensesView
 
   const countVariaveis = useMemo(
     () => pendingInRange.filter((item) => item.tipoRecorrencia === 'recorrente_variavel').length,
-    [pendingInRange]
-  );
-
-  const countSindico = useMemo(
-    () => pendingInRange.filter((item) => item.tipoRecorrencia === 'sindico').length,
     [pendingInRange]
   );
 
@@ -600,11 +631,6 @@ export const PendingRecurrentExpensesView: React.FC<PendingRecurrentExpensesView
 
   const filteredCountVariaveis = useMemo(
     () => filteredPendingInRange.filter((item) => item.tipoRecorrencia === 'recorrente_variavel').length,
-    [filteredPendingInRange]
-  );
-
-  const filteredCountSindico = useMemo(
-    () => filteredPendingInRange.filter((item) => item.tipoRecorrencia === 'sindico').length,
     [filteredPendingInRange]
   );
 
@@ -1505,12 +1531,26 @@ export const PendingRecurrentExpensesView: React.FC<PendingRecurrentExpensesView
               type="text"
               value={searchTerm}
               onChange={(e) => setSearchTerm(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') {
+                  if (searchDebounceTimerRef.current) {
+                    clearTimeout(searchDebounceTimerRef.current);
+                    searchDebounceTimerRef.current = null;
+                  }
+                  setDebouncedSearchTerm(searchTerm);
+                }
+              }}
               placeholder="Buscar por fornecedor, complemento, condomínio..."
               className="w-full text-xs bg-slate-50 border border-slate-200 rounded-xl pl-8 pr-16 py-2 focus:ring-2 focus:ring-blue-500 focus:bg-white focus:outline-none"
             />
             <button
               type="button"
               onClick={() => {
+                if (searchDebounceTimerRef.current) {
+                  clearTimeout(searchDebounceTimerRef.current);
+                  searchDebounceTimerRef.current = null;
+                }
+                setDebouncedSearchTerm('');
                 setSearchTerm('');
                 if (selectedFormasPag.size < FORMAS_PAGAMENTO.length) {
                   selectAllFormasPag();
@@ -1598,6 +1638,29 @@ export const PendingRecurrentExpensesView: React.FC<PendingRecurrentExpensesView
           <div className="flex items-center gap-1 overflow-x-auto">
             <button
               type="button"
+              onClick={() => setActiveTab('todas')}
+              className={`px-4 py-2 text-xs font-bold rounded-t-xl transition-colors cursor-pointer border-b-2 flex items-center gap-2 ${
+                activeTab === 'todas'
+                  ? 'border-purple-600 text-purple-700 bg-white shadow-2xs'
+                  : 'border-transparent text-slate-600 hover:text-slate-900 hover:bg-slate-100'
+              }`}
+            >
+              <span>Todas</span>
+              <span
+                className={`px-2 py-0.2 rounded-full text-[10px] font-extrabold ${
+                  hasActiveFilter
+                    ? filteredCountTodas > 0
+                      ? 'bg-purple-100 text-purple-800'
+                      : 'bg-slate-100 text-slate-400'
+                    : 'bg-slate-200 text-slate-700'
+                }`}
+              >
+                {hasActiveFilter ? `${filteredCountTodas}/${totalPendingCount}` : totalPendingCount}
+              </span>
+            </button>
+
+            <button
+              type="button"
               onClick={() => setActiveTab('fixas')}
               className={`px-4 py-2 text-xs font-bold rounded-t-xl transition-colors cursor-pointer border-b-2 flex items-center gap-2 ${
                 activeTab === 'fixas'
@@ -1639,54 +1702,6 @@ export const PendingRecurrentExpensesView: React.FC<PendingRecurrentExpensesView
                 }`}
               >
                 {hasActiveFilter ? `${filteredCountVariaveis}/${countVariaveis}` : countVariaveis}
-              </span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => setActiveTab('sindico')}
-              className={`px-4 py-2 text-xs font-bold rounded-t-xl transition-colors cursor-pointer border-b-2 flex items-center gap-2 ${
-                activeTab === 'sindico'
-                  ? 'border-purple-600 text-purple-700 bg-white shadow-2xs'
-                  : 'border-transparent text-slate-600 hover:text-slate-900 hover:bg-slate-100'
-              }`}
-            >
-              <span>Síndico</span>
-              {countSindico > 0 && (
-                <span
-                  className={`px-2 py-0.2 rounded-full text-[10px] font-extrabold ${
-                    hasActiveFilter
-                      ? filteredCountSindico > 0
-                        ? 'bg-purple-100 text-purple-800'
-                        : 'bg-slate-100 text-slate-400'
-                      : 'bg-purple-100 text-purple-800'
-                  }`}
-                >
-                  {hasActiveFilter ? `${filteredCountSindico}/${countSindico}` : countSindico}
-                </span>
-              )}
-            </button>
-
-            <button
-              type="button"
-              onClick={() => setActiveTab('todas')}
-              className={`px-4 py-2 text-xs font-bold rounded-t-xl transition-colors cursor-pointer border-b-2 flex items-center gap-2 ${
-                activeTab === 'todas'
-                  ? 'border-purple-600 text-purple-700 bg-white shadow-2xs'
-                  : 'border-transparent text-slate-600 hover:text-slate-900 hover:bg-slate-100'
-              }`}
-            >
-              <span>Todas</span>
-              <span
-                className={`px-2 py-0.2 rounded-full text-[10px] font-extrabold ${
-                  hasActiveFilter
-                    ? filteredCountTodas > 0
-                      ? 'bg-purple-100 text-purple-800'
-                      : 'bg-slate-100 text-slate-400'
-                    : 'bg-slate-200 text-slate-700'
-                }`}
-              >
-                {hasActiveFilter ? `${filteredCountTodas}/${totalPendingCount}` : totalPendingCount}
               </span>
             </button>
           </div>
@@ -1740,9 +1755,6 @@ export const PendingRecurrentExpensesView: React.FC<PendingRecurrentExpensesView
             if (activeTab !== 'variaveis' && filteredCountVariaveis > 0) {
               otherTabsWithMatches.push({ tab: 'variaveis', label: 'Recorrente variável', count: filteredCountVariaveis });
             }
-            if (activeTab !== 'sindico' && filteredCountSindico > 0) {
-              otherTabsWithMatches.push({ tab: 'sindico', label: 'Síndico', count: filteredCountSindico });
-            }
 
             if (hasActiveFilter && otherTabsWithMatches.length > 0) {
               return (
@@ -1756,8 +1768,8 @@ export const PendingRecurrentExpensesView: React.FC<PendingRecurrentExpensesView
                       : `Há ${filteredCountTodas} despesas correspondentes em outras abas`}
                   </h3>
                   <p className="text-xs text-slate-500 max-w-md mx-auto mt-1">
-                    {searchTerm.trim()
-                      ? `A busca "${searchTerm.trim()}" encontrou pendências fora desta aba.`
+                    {effectiveSearchTerm.trim()
+                      ? `A busca "${effectiveSearchTerm.trim()}" encontrou pendências fora desta aba.`
                       : 'Os filtros aplicados encontraram pendências fora desta aba.'}
                   </p>
                   <div className="mt-4 flex flex-wrap items-center justify-center gap-2">
@@ -1792,12 +1804,12 @@ export const PendingRecurrentExpensesView: React.FC<PendingRecurrentExpensesView
                     <Search className="w-5 h-5" />
                   </div>
                   <h3 className="text-sm font-bold text-slate-800">
-                    {searchTerm.trim()
-                      ? `Nenhuma pendência para "${searchTerm.trim()}" neste condomínio`
+                    {effectiveSearchTerm.trim()
+                      ? `Nenhuma pendência para "${effectiveSearchTerm.trim()}" neste condomínio`
                       : 'Nenhuma despesa encontrada para os filtros selecionados'}
                   </h3>
                   <p className="text-xs text-slate-500 max-w-md mx-auto mt-1">
-                    {searchTerm.trim()
+                    {effectiveSearchTerm.trim()
                       ? `A busca permanece ativa para você continuar nos próximos condomínios. Ainda há ${totalPendingCount} ${
                           totalPendingCount === 1 ? 'outra despesa pendente' : 'outras despesas pendentes'
                         } neste período.`
@@ -1808,6 +1820,11 @@ export const PendingRecurrentExpensesView: React.FC<PendingRecurrentExpensesView
                   <button
                     type="button"
                     onClick={() => {
+                      if (searchDebounceTimerRef.current) {
+                        clearTimeout(searchDebounceTimerRef.current);
+                        searchDebounceTimerRef.current = null;
+                      }
+                      setDebouncedSearchTerm('');
                       setSearchTerm('');
                       selectAllFormasPag();
                     }}

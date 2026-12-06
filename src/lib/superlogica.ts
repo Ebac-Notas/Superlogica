@@ -2669,6 +2669,64 @@ function buildParcelasResumoList(items: DespesaItem[]): DespesaParcelaResumo[] {
   });
 }
 
+function enrichSiblingParcelas(items: DespesaItem[]): DespesaItem[] {
+  if (items.length < 2) return items;
+
+  const groups = new Map<string, DespesaItem[]>();
+  for (const item of items) {
+    const rawId = String(item.idDespesa || '').trim();
+    if (!rawId || !/^\d+$/.test(rawId) || rawId === '0') continue;
+    const normalizedId = String(Number(rawId));
+    const condoKey = String(item.idCondominio || '').trim();
+    const key = `${condoKey}::${normalizedId}`;
+    const arr = groups.get(key);
+    if (arr) {
+      arr.push(item);
+    } else {
+      groups.set(key, [item]);
+    }
+  }
+
+  for (const group of groups.values()) {
+    if (group.length < 2) continue;
+
+    const distinctKeys = new Set(
+      group.map((g) => String(g.idParcela || g.vencimento || g.id).trim())
+    );
+    if (distinctKeys.size < 2) continue;
+
+    const sorted = [...group].sort((a, b) => {
+      if (a.parcelaAtual && b.parcelaAtual && a.parcelaAtual !== b.parcelaAtual) {
+        return a.parcelaAtual - b.parcelaAtual;
+      }
+      const ta = new Date(a.vencimento || 0).getTime();
+      const tb = new Date(b.vencimento || 0).getTime();
+      if (!isNaN(ta) && !isNaN(tb) && ta !== tb) return ta - tb;
+      return String(a.idParcela || '').localeCompare(String(b.idParcela || ''), undefined, {
+        numeric: true,
+      });
+    });
+
+    const maxTotal = sorted.reduce(
+      (acc, it) => Math.max(acc, it.totalParcelas || 0),
+      sorted.length
+    );
+
+    sorted.forEach((it, idx) => {
+      const atual = it.parcelaAtual && it.parcelaAtual > 0 ? it.parcelaAtual : idx + 1;
+      const total = Math.max(maxTotal, atual);
+      const label = formatParcelaLabel(atual, total);
+      if (label && (!it.numParcela || !it.totalParcelas || it.totalParcelas < total)) {
+        it.parcelaAtual = atual;
+        it.totalParcelas = total;
+        it.numParcela = label;
+      }
+    });
+  }
+
+  return items;
+}
+
 function parseApiDespesaRaw(raw: any, idCondominio: string, indexOffset: number): DespesaItem[] {
   if (!raw || typeof raw !== 'object') return [];
 
@@ -3628,6 +3686,8 @@ export async function fetchDespesas(
         }
       }
 
+      enrichSiblingParcelas(list);
+
       list.sort((a, b) => new Date(b.vencimento).getTime() - new Date(a.vencimento).getTime());
 
       const pendentesCount = list.filter((d) => !d.liquidada).length;
@@ -3838,6 +3898,8 @@ export async function fetchAllDespesasCondominio(
         deduped.push(item);
       }
     }
+
+    enrichSiblingParcelas(deduped);
 
     deduped.sort((a, b) => {
       const ta = new Date(a.vencimento || 0).getTime();
