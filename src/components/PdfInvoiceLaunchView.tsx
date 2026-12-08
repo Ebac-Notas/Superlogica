@@ -73,14 +73,12 @@ import { formatSupplierNamePtBr } from '../lib/cnpjLookup';
 import {
   DraftParcelaRow,
   DraftRetencaoRow,
-  MAX_PDF_BATCH_RAW_BYTES,
-  MAX_PDF_BATCH_SIZE,
   PdfExtractionMode,
   PdfLaunchDraft,
   PdfLaunchItem,
   buildDraftFromItemData,
   createInitialEmptyItem,
-  extractInvoicePdfBatch,
+  extractInvoicePdf,
   formatLinhaDigitavelDisplay,
   formatNumberPtBr,
   getAllBoletosForItem,
@@ -184,7 +182,6 @@ export const PdfInvoiceLaunchView: React.FC<PdfInvoiceLaunchViewProps> = ({
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const uploadOrderSeqRef = useRef<number>(1);
   const inFlightIdsRef = useRef<Set<string>>(new Set());
-  const activeBatchRequestsRef = useRef<number>(0);
   const pendingHighPrecisionIdsRef = useRef<Set<string>>(new Set());
   const [workerTick, setWorkerTick] = useState<number>(0);
   const condoPickerRef = useRef<HTMLDivElement | null>(null);
@@ -350,18 +347,14 @@ export const PdfInvoiceLaunchView: React.FC<PdfInvoiceLaunchViewProps> = ({
       .catch(() => {});
   }, [sessionToken, dupCompetenciaKey]);
 
-  // Worker de extração em mini-lotes (até 3 PDFs por chamada ao Gemini, máx. 2 requisições simultâneas)
-  const processQueueBatch = useCallback(
-    async (batchItems: PdfLaunchItem[], mode: PdfExtractionMode) => {
-      if (batchItems.length === 0) return;
-
-      const batchIds = new Set(batchItems.map((it) => it.id));
-      batchItems.forEach((it) => inFlightIdsRef.current.add(it.id));
-      activeBatchRequestsRef.current += 1;
+  // Worker de extração individual (1 PDF por chamada ao Gemini, máx. 2 requisições simultâneas)
+  const processQueueItem = useCallback(
+    async (item: PdfLaunchItem, mode: PdfExtractionMode) => {
+      inFlightIdsRef.current.add(item.id);
 
       setQueue((prev) =>
         prev.map((it) =>
-          batchIds.has(it.id)
+          it.id === item.id
             ? {
                 ...it,
                 status: 'extraindo',
@@ -373,16 +366,15 @@ export const PdfInvoiceLaunchView: React.FC<PdfInvoiceLaunchViewProps> = ({
       );
 
       try {
-        const resultsById = await extractInvoicePdfBatch({
+        const result = await extractInvoicePdf({
           sessionToken,
-          items: batchItems.map((it) => ({ id: it.id, file: it.file })),
+          file: item.file,
           mode,
         });
 
         setQueue((prev) => {
           const updated = prev.map((it) => {
-            if (!batchIds.has(it.id)) return it;
-            const result = resultsById[it.id];
+            if (it.id !== item.id) return it;
 
             if (!result || !result.success || !result.data) {
               return {
@@ -441,7 +433,7 @@ export const PdfInvoiceLaunchView: React.FC<PdfInvoiceLaunchViewProps> = ({
       } catch (err: any) {
         setQueue((prev) =>
           prev.map((it) =>
-            batchIds.has(it.id)
+            it.id === item.id
               ? {
                   ...it,
                   status: 'erro',
@@ -451,60 +443,34 @@ export const PdfInvoiceLaunchView: React.FC<PdfInvoiceLaunchViewProps> = ({
           )
         );
       } finally {
-        batchItems.forEach((it) => {
-          inFlightIdsRef.current.delete(it.id);
-          pendingHighPrecisionIdsRef.current.delete(it.id);
-        });
-        activeBatchRequestsRef.current = Math.max(0, activeBatchRequestsRef.current - 1);
+        inFlightIdsRef.current.delete(item.id);
+        pendingHighPrecisionIdsRef.current.delete(item.id);
         setWorkerTick((t) => t + 1);
       }
     },
     [sessionToken]
   );
 
-  // Dispara até 2 requisições simultâneas, agrupando até 3 PDFs por chamada (modo padrão)
+  // Dispara até 2 extrações individuais simultâneas (1 arquivo PDF por chamada)
   useEffect(() => {
     if (isPaused || !sessionToken) return;
-    if (activeBatchRequestsRef.current >= 2) return;
+    if (inFlightIdsRef.current.size >= 2) return;
 
     const waiting = queue.filter(
       (it) => it.status === 'aguardando' && !inFlightIdsRef.current.has(it.id)
     );
     if (waiting.length === 0) return;
 
-    const remaining = [...waiting];
-    let availableSlots = 2 - activeBatchRequestsRef.current;
+    const availableSlots = 2 - inFlightIdsRef.current.size;
+    const toStart = waiting.slice(0, availableSlots);
 
-    while (availableSlots > 0 && remaining.length > 0) {
-      const first = remaining.shift()!;
-      const mode: PdfExtractionMode = pendingHighPrecisionIdsRef.current.has(first.id)
+    for (const item of toStart) {
+      const mode: PdfExtractionMode = pendingHighPrecisionIdsRef.current.has(item.id)
         ? 'high_precision'
         : 'standard';
-
-      const batch: PdfLaunchItem[] = [first];
-
-      // No modo padrão, agrupa até 3 PDFs na mesma chamada respeitando o limite de tamanho somado.
-      // Em Alta Precisão (reprocessamento manual), envia 1 PDF dedicado por chamada.
-      if (mode === 'standard') {
-        let totalRawBytes = first.fileSize || first.file.size || 0;
-        for (let i = 0; i < remaining.length && batch.length < MAX_PDF_BATCH_SIZE; ) {
-          const candidate = remaining[i];
-          const candIsHighPrecision = pendingHighPrecisionIdsRef.current.has(candidate.id);
-          const candBytes = candidate.fileSize || candidate.file.size || 0;
-          if (!candIsHighPrecision && totalRawBytes + candBytes <= MAX_PDF_BATCH_RAW_BYTES) {
-            batch.push(candidate);
-            totalRawBytes += candBytes;
-            remaining.splice(i, 1);
-          } else {
-            i += 1;
-          }
-        }
-      }
-
-      availableSlots -= 1;
-      void processQueueBatch(batch, mode);
+      void processQueueItem(item, mode);
     }
-  }, [queue, isPaused, sessionToken, workerTick, processQueueBatch]);
+  }, [queue, isPaused, sessionToken, workerTick, processQueueItem]);
 
   // Adicionar arquivos PDF à fila
   const handleAddFiles = (fileList: FileList | File[]) => {

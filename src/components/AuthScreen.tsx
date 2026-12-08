@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { supabase } from '../lib/supabase';
 import { Eye, EyeOff, AlertCircle } from 'lucide-react';
-import loginBgImage from '../assets/images/login-bg.jpg';
+import { LOGIN_BG_DATA_URI } from '../assets/loginBgData';
 
 interface TurnstileRenderOptions {
   sitekey: string;
@@ -62,7 +62,7 @@ interface AuthScreenProps {
   onLoginSuccess: (session: any) => void;
 }
 
-const LOGIN_BG_IMAGE_SRC = loginBgImage;
+const LOGIN_BG_IMAGE_SRC = LOGIN_BG_DATA_URI;
 
 export const AuthScreen: React.FC<AuthScreenProps> = ({ onLoginSuccess }) => {
   const turnstileSiteKey = (import.meta.env.VITE_TURNSTILE_SITE_KEY || '').trim();

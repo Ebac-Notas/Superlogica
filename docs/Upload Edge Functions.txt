@@ -174,8 +174,6 @@ async function verifyAuthenticatedUser(
 }
 
 const MAX_PDF_BYTES = 15 * 1024 * 1024; // 15 MB por arquivo
-const MAX_BATCH_FILES = 3;
-const MAX_BATCH_TOTAL_BYTES = 18 * 1024 * 1024; // 18 MB somados por requisição
 
 const PDF_EXTRACTION_SYSTEM_INSTRUCTION = `Você é um especialista contábil e fiscal em administradoras de condomínios no Brasil.
 Analise cuidadosamente TODAS as páginas do PDF enviado (pode ser uma Nota Fiscal de Serviços NFS-e, NF-e/DANFE, Fatura, Recibo, Boleto bancário isolado, ou um único PDF contendo Nota Fiscal + 1 ou mais Boletos).
@@ -327,24 +325,6 @@ const PDF_EXTRACTION_RESPONSE_SCHEMA = {
     "impostos",
     "boletos",
   ],
-};
-
-const PDF_BATCH_EXTRACTION_RESPONSE_SCHEMA = {
-  type: "OBJECT",
-  properties: {
-    documentos: {
-      type: "ARRAY",
-      items: {
-        type: "OBJECT",
-        properties: {
-          documentIndex: { type: "INTEGER" },
-          ...PDF_EXTRACTION_RESPONSE_SCHEMA.properties,
-        },
-        required: ["documentIndex", ...PDF_EXTRACTION_RESPONSE_SCHEMA.required],
-      },
-    },
-  },
-  required: ["documentos"],
 };
 
 function validateBase64PdfPayload(
@@ -905,7 +885,8 @@ serve(async (req: Request) => {
 
       // Extração estruturada de Nota Fiscal / Boleto em PDF via Google Gemini API (Secret no Supabase)
       if (bodyAcao === "extrair_nf_pdf") {
-        if (!GEMINI_API_KEY) {
+        const activeGeminiKey = (Deno.env.get("GEMINI_API_KEY") || GEMINI_API_KEY || "").trim();
+        if (!activeGeminiKey) {
           return new Response(
             JSON.stringify({
               error: "GEMINI_API_KEY não configurada nos Secrets da Edge Function no Supabase.",
@@ -955,7 +936,7 @@ serve(async (req: Request) => {
           method: "POST",
           headers: {
             "Content-Type": "application/json",
-            "x-goog-api-key": GEMINI_API_KEY,
+            "x-goog-api-key": activeGeminiKey,
             "User-Agent": "aistudio-build",
           },
           body: JSON.stringify({
@@ -1020,11 +1001,16 @@ serve(async (req: Request) => {
           );
         }
 
-        const rawOutputText =
+        const rawOutputText = (
           geminiJson?.candidates?.[0]?.content?.parts
-            ?.map((p: any) => (typeof p?.text === "string" ? p.text : ""))
-            .join("")
-            .trim() || "";
+            ?.filter((p: any) => !p?.thought && typeof p?.text === "string")
+            .map((p: any) => p.text)
+            .join("") || ""
+        )
+          .trim()
+          .replace(/^```(?:json)?\s*/i, "")
+          .replace(/\s*```$/i, "")
+          .trim();
 
         if (!rawOutputText) {
           return new Response(
@@ -1063,227 +1049,6 @@ serve(async (req: Request) => {
             source: "supabase_edge",
             model: resolvedModel,
             data: extractedData,
-          }),
-          {
-            status: 200,
-            headers: { ...corsHeaders, "Content-Type": "application/json" },
-          }
-        );
-      }
-
-      // Extração estruturada em lote (até 3 PDFs por chamada ao Google Gemini API)
-      if (bodyAcao === "extrair_nf_pdf_lote") {
-        if (!GEMINI_API_KEY) {
-          return new Response(
-            JSON.stringify({
-              error: "GEMINI_API_KEY não configurada nos Secrets da Edge Function no Supabase.",
-              code: "GEMINI_KEY_NOT_CONFIGURED_IN_SUPABASE",
-            }),
-            {
-              status: 503,
-              headers: { ...corsHeaders, "Content-Type": "application/json" },
-            }
-          );
-        }
-
-        const rawFiles = Array.isArray(bodyData.files) ? bodyData.files : [];
-        if (rawFiles.length === 0 || rawFiles.length > MAX_BATCH_FILES) {
-          return new Response(
-            JSON.stringify({
-              error: `Informe entre 1 e ${MAX_BATCH_FILES} arquivos PDF por lote.`,
-            }),
-            {
-              status: 400,
-              headers: { ...corsHeaders, "Content-Type": "application/json" },
-            }
-          );
-        }
-
-        const validatedFiles: Array<{ fileName: string; cleanBase64: string }> = [];
-        let totalBatchBytes = 0;
-
-        for (let idx = 0; idx < rawFiles.length; idx++) {
-          const entry = rawFiles[idx] || {};
-          const entryMime = String(entry.mimeType || "application/pdf").trim().toLowerCase();
-          if (entryMime !== "application/pdf") {
-            return new Response(
-              JSON.stringify({
-                error: `Arquivo ${idx + 1}: apenas arquivos application/pdf são aceitos.`,
-              }),
-              {
-                status: 400,
-                headers: { ...corsHeaders, "Content-Type": "application/json" },
-              }
-            );
-          }
-          const validation = validateBase64PdfPayload(String(entry.pdfBase64 || ""));
-          if ("error" in validation) {
-            return new Response(
-              JSON.stringify({ error: `Arquivo ${idx + 1}: ${validation.error}` }),
-              {
-                status: 400,
-                headers: { ...corsHeaders, "Content-Type": "application/json" },
-              }
-            );
-          }
-          totalBatchBytes += validation.estimatedBytes;
-          if (totalBatchBytes > MAX_BATCH_TOTAL_BYTES) {
-            return new Response(
-              JSON.stringify({
-                error: "O tamanho somado dos PDFs no lote excede o limite máximo de 18 MB.",
-              }),
-              {
-                status: 400,
-                headers: { ...corsHeaders, "Content-Type": "application/json" },
-              }
-            );
-          }
-          const safeName = String(entry.fileName || `documento_${idx + 1}.pdf`)
-            .replace(/[\r\n\t]+/g, " ")
-            .slice(0, 180);
-          validatedFiles.push({
-            fileName: safeName,
-            cleanBase64: validation.cleanBase64,
-          });
-        }
-
-        const mode = bodyData.mode === "high_precision" ? "high_precision" : "standard";
-        const resolvedModel =
-          mode === "high_precision"
-            ? "gemini-4-hydrogen"
-            : ALLOWED_GEMINI_MODELS.has(GEMINI_DEFAULT_MODEL)
-              ? GEMINI_DEFAULT_MODEL
-              : "gemini-3.1-flash-lite";
-        const thinkingLevel = resolvedModel === "gemini-4-hydrogen" ? "MEDIUM" : "HIGH";
-
-        const parts: any[] = [];
-        validatedFiles.forEach((vf, idx) => {
-          parts.push({
-            text: `=== DOCUMENTO ${idx + 1} (documentIndex: ${idx}) | Arquivo: "${vf.fileName}" ===`,
-          });
-          parts.push({
-            inlineData: {
-              mimeType: "application/pdf",
-              data: vf.cleanBase64,
-            },
-          });
-        });
-        parts.push({
-          text: `Analise separadamente cada um dos ${validatedFiles.length} arquivos PDF enviados acima (documentIndex 0 até ${validatedFiles.length - 1}). Para cada arquivo, extraia todos os dados fiscais, retenções de impostos (ISS, PCC/PIS-COFINS-CSLL, INSS e IR) e boletos seguindo rigorosamente o schema JSON. Retorne no array "documentos" EXATAMENTE ${validatedFiles.length} objetos (um por arquivo), preservando o "documentIndex" correto e NUNCA misturando valores, CNPJs, impostos ou linhas digitáveis entre arquivos diferentes.`,
-        });
-
-        const geminiEndpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(resolvedModel)}:generateContent`;
-        const geminiRes = await fetch(geminiEndpoint, {
-          method: "POST",
-          headers: {
-            "Content-Type": "application/json",
-            "x-goog-api-key": GEMINI_API_KEY,
-            "User-Agent": "aistudio-build",
-          },
-          body: JSON.stringify({
-            systemInstruction: {
-              parts: [{ text: PDF_EXTRACTION_SYSTEM_INSTRUCTION }],
-            },
-            contents: [
-              {
-                role: "user",
-                parts,
-              },
-            ],
-            generationConfig: {
-              responseMimeType: "application/json",
-              responseSchema: PDF_BATCH_EXTRACTION_RESPONSE_SCHEMA,
-              thinkingConfig: {
-                thinkingLevel,
-              },
-            },
-          }),
-        });
-
-        const geminiText = await geminiRes.text();
-        let geminiJson: any = null;
-        try {
-          geminiJson = JSON.parse(geminiText);
-        } catch {
-          geminiJson = null;
-        }
-
-        if (!geminiRes.ok) {
-          const upstreamMsg =
-            geminiJson?.error?.message ||
-            geminiText.slice(0, 300) ||
-            `Erro HTTP ${geminiRes.status} na Gemini API`;
-          const code =
-            geminiRes.status === 429
-              ? "RATE_LIMIT"
-              : geminiRes.status === 401 || geminiRes.status === 403
-                ? "API_KEY_INVALID"
-                : "GEMINI_UPSTREAM_ERROR";
-          return new Response(
-            JSON.stringify({
-              error: upstreamMsg,
-              code,
-              model: resolvedModel,
-            }),
-            {
-              status: geminiRes.status,
-              headers: { ...corsHeaders, "Content-Type": "application/json" },
-            }
-          );
-        }
-
-        const rawOutputText =
-          geminiJson?.candidates?.[0]?.content?.parts
-            ?.map((p: any) => (typeof p?.text === "string" ? p.text : ""))
-            .join("")
-            .trim() || "";
-
-        if (!rawOutputText) {
-          return new Response(
-            JSON.stringify({
-              error: "A API Gemini não retornou conteúdo estruturado para este lote de PDFs.",
-              code: "EMPTY_GEMINI_RESPONSE",
-              model: resolvedModel,
-            }),
-            {
-              status: 502,
-              headers: { ...corsHeaders, "Content-Type": "application/json" },
-            }
-          );
-        }
-
-        let parsedBatch: any;
-        try {
-          parsedBatch = JSON.parse(rawOutputText);
-        } catch {
-          return new Response(
-            JSON.stringify({
-              error: "Resposta JSON inválida retornada pela API Gemini para o lote.",
-              code: "INVALID_GEMINI_JSON",
-              model: resolvedModel,
-            }),
-            {
-              status: 502,
-              headers: { ...corsHeaders, "Content-Type": "application/json" },
-            }
-          );
-        }
-
-        const docsArray = Array.isArray(parsedBatch?.documentos)
-          ? parsedBatch.documentos
-          : Array.isArray(parsedBatch)
-            ? parsedBatch
-            : [];
-
-        return new Response(
-          JSON.stringify({
-            success: true,
-            source: "supabase_edge",
-            model: resolvedModel,
-            items: docsArray.map((doc: any, pos: number) => ({
-              documentIndex: Number.isInteger(doc?.documentIndex) ? doc.documentIndex : pos,
-              data: doc,
-            })),
           }),
           {
             status: 200,
