@@ -45,6 +45,7 @@ export function setSuperlogicaTokens(appToken: string, accessToken: string): voi
 }
 
 export const SUPABASE_AUTH_STORAGE_KEY = 'sb-superlogica-session-auth';
+export const PENDING_PASSWORD_SETUP_KEY = 'sb-superlogica-pending-password-setup';
 
 function clearLegacyLocalSupabaseTokens(): void {
   try {
@@ -69,7 +70,12 @@ export function clearAllSupabaseSessionStorage(): void {
       const keysToRemove: string[] = [];
       for (let i = 0; i < store.length; i++) {
         const k = store.key(i);
-        if (k && ((k.startsWith('sb-') && k.includes('auth-token')) || k === SUPABASE_AUTH_STORAGE_KEY)) {
+        if (
+          k &&
+          ((k.startsWith('sb-') && k.includes('auth-token')) ||
+            k === SUPABASE_AUTH_STORAGE_KEY ||
+            k === PENDING_PASSWORD_SETUP_KEY)
+        ) {
           keysToRemove.push(k);
         }
       }

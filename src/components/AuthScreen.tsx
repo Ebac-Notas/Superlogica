@@ -1,7 +1,6 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { supabase } from '../lib/supabase';
 import { Eye, EyeOff, AlertCircle } from 'lucide-react';
-import { LOGIN_BG_DATA_URI } from '../assets/loginBgData';
 
 interface TurnstileRenderOptions {
   sitekey: string;
@@ -60,13 +59,23 @@ function loadTurnstileApi(): Promise<TurnstileApi | null> {
 
 interface AuthScreenProps {
   onLoginSuccess: (session: any) => void;
+  initialError?: string | null;
+  passwordSetupMode?: 'invite' | 'recovery' | null;
+  invitedUserEmail?: string;
+  onPasswordSetupComplete?: (session: any) => void;
+  onCancelPasswordSetup?: () => void;
 }
 
-const LOGIN_BG_IMAGE_SRC = LOGIN_BG_DATA_URI;
-
-export const AuthScreen: React.FC<AuthScreenProps> = ({ onLoginSuccess }) => {
+export const AuthScreen: React.FC<AuthScreenProps> = ({
+  onLoginSuccess,
+  initialError = null,
+  passwordSetupMode = null,
+  invitedUserEmail = '',
+  onPasswordSetupComplete,
+  onCancelPasswordSetup,
+}) => {
   const turnstileSiteKey = (import.meta.env.VITE_TURNSTILE_SITE_KEY || '').trim();
-  const isTurnstileEnabled = turnstileSiteKey.length > 0;
+  const isTurnstileEnabled = turnstileSiteKey.length > 0 && !passwordSetupMode;
 
   const [email, setEmail] = useState(() => {
     try {
@@ -77,16 +86,28 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onLoginSuccess }) => {
   });
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
+
+  // Estado exclusivo do modo de criação/redefinição de senha (convite por e-mail)
+  const [newPassword, setNewPassword] = useState('');
+  const [confirmPassword, setConfirmPassword] = useState('');
+  const [showNewPassword, setShowNewPassword] = useState(false);
+  const [showConfirmPassword, setShowConfirmPassword] = useState(false);
+
   const [loading, setLoading] = useState(false);
-  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [errorMsg, setErrorMsg] = useState<string | null>(initialError);
   const [captchaToken, setCaptchaToken] = useState<string | null>(null);
 
   const emailInputRef = useRef<HTMLInputElement>(null);
   const passwordInputRef = useRef<HTMLInputElement>(null);
+  const newPasswordInputRef = useRef<HTMLInputElement>(null);
   const turnstileContainerRef = useRef<HTMLDivElement>(null);
   const turnstileWidgetIdRef = useRef<string | null>(null);
   const captchaTokenRef = useRef<string | null>(null);
   const tokenWaitersRef = useRef<Array<(token: string | null) => void>>([]);
+
+  useEffect(() => {
+    setErrorMsg(initialError);
+  }, [initialError]);
 
   const resolveTokenWaiters = useCallback((token: string | null) => {
     const waiters = tokenWaitersRef.current.splice(0, tokenWaitersRef.current.length);
@@ -106,13 +127,15 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onLoginSuccess }) => {
   }, []);
 
   useEffect(() => {
-    if (email.trim()) {
+    if (passwordSetupMode) {
+      newPasswordInputRef.current?.focus();
+    } else if (email.trim()) {
       passwordInputRef.current?.focus();
     } else {
       emailInputRef.current?.focus();
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [passwordSetupMode]);
 
   useEffect(() => {
     if (!isTurnstileEnabled) return;
@@ -252,115 +275,369 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onLoginSuccess }) => {
     }
   };
 
+  const handleSetPassword = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setErrorMsg(null);
+
+    if (newPassword.length < 8) {
+      setErrorMsg('A senha deve ter no mínimo 8 caracteres.');
+      return;
+    }
+    if (!/[A-Za-z]/.test(newPassword) || !/\d/.test(newPassword)) {
+      setErrorMsg('A senha deve conter pelo menos uma letra e um número.');
+      return;
+    }
+    if (newPassword !== confirmPassword) {
+      setErrorMsg('As senhas digitadas não coincidem.');
+      return;
+    }
+
+    setLoading(true);
+    try {
+      const { error } = await supabase.auth.updateUser({ password: newPassword });
+      if (error) {
+        setErrorMsg(
+          error.message || 'Não foi possível salvar a senha. O link pode ter expirado.'
+        );
+        setLoading(false);
+        return;
+      }
+
+      const { data: refreshed } = await supabase.auth.getSession();
+      const confirmedEmail = refreshed.session?.user?.email || invitedUserEmail;
+      if (confirmedEmail) {
+        try {
+          localStorage.setItem('superlogica_saved_email', confirmedEmail);
+        } catch {
+          // ignore storage errors
+        }
+      }
+
+      setNewPassword('');
+      setConfirmPassword('');
+      onPasswordSetupComplete?.(refreshed.session);
+    } catch (err: any) {
+      setErrorMsg(`Erro de conexão: ${err?.message || 'tente novamente.'}`);
+    } finally {
+      setLoading(false);
+    }
+  };
+
   return (
-    <div className="relative min-h-screen bg-slate-50 text-slate-900 flex items-center justify-center md:justify-start px-4 md:pl-[12%] lg:pl-[15%] py-12 overflow-hidden">
-      {/* Imagem de fundo da tela de login com saturação suavizada */}
+    <div className="relative min-h-screen bg-gradient-to-br from-white via-slate-50 to-slate-200/80 text-slate-900 flex items-center justify-center px-4 py-12 overflow-hidden">
+      {/* Fundo nativo leve: gradiente suave branco-cinza com luz ambiente e traços arquitetônicos discretos */}
       <div
         aria-hidden="true"
         className="pointer-events-none select-none fixed inset-0 overflow-hidden"
       >
-        <img
-          src={LOGIN_BG_IMAGE_SRC}
-          alt=""
-          className="w-full h-full object-cover object-center saturate-[0.45] brightness-[1.04] opacity-85"
-        />
-        <div className="absolute inset-0 bg-white/15" />
+        <div className="absolute -top-32 -left-24 w-[34rem] h-[34rem] rounded-full bg-white/90 blur-3xl" />
+        <div className="absolute top-1/3 -right-28 w-[36rem] h-[36rem] rounded-full bg-slate-200/60 blur-3xl" />
+        <div className="absolute -bottom-36 left-1/4 w-[30rem] h-[30rem] rounded-full bg-slate-300/35 blur-3xl" />
+
+        <svg
+          className="absolute inset-0 w-full h-full opacity-70"
+          xmlns="http://www.w3.org/2000/svg"
+          preserveAspectRatio="none"
+          viewBox="0 0 1440 900"
+        >
+          <defs>
+            <pattern
+              id="auth-subtle-grid"
+              width="72"
+              height="72"
+              patternUnits="userSpaceOnUse"
+            >
+              <path
+                d="M 72 0 L 0 0 0 72"
+                fill="none"
+                stroke="#cbd5e1"
+                strokeOpacity="0.38"
+                strokeWidth="0.75"
+              />
+            </pattern>
+            <radialGradient id="auth-grid-fade" cx="50%" cy="45%" r="60%">
+              <stop offset="0%" stopColor="white" stopOpacity="1" />
+              <stop offset="75%" stopColor="white" stopOpacity="0.35" />
+              <stop offset="100%" stopColor="white" stopOpacity="0" />
+            </radialGradient>
+            <mask id="auth-grid-mask">
+              <rect width="1440" height="900" fill="url(#auth-grid-fade)" />
+            </mask>
+            <linearGradient id="auth-arc-stroke" x1="0%" y1="0%" x2="100%" y2="100%">
+              <stop offset="0%" stopColor="#ffffff" stopOpacity="0.9" />
+              <stop offset="50%" stopColor="#cbd5e1" stopOpacity="0.45" />
+              <stop offset="100%" stopColor="#94a3b8" stopOpacity="0.18" />
+            </linearGradient>
+          </defs>
+
+          <rect width="1440" height="900" fill="url(#auth-subtle-grid)" mask="url(#auth-grid-mask)" />
+
+          <path
+            d="M -120 760 Q 420 520 860 660 T 1560 320"
+            fill="none"
+            stroke="url(#auth-arc-stroke)"
+            strokeWidth="1.5"
+          />
+          <path
+            d="M -80 830 Q 480 590 920 720 T 1580 410"
+            fill="none"
+            stroke="url(#auth-arc-stroke)"
+            strokeWidth="1"
+          />
+          <circle
+            cx="1180"
+            cy="210"
+            r="220"
+            fill="none"
+            stroke="#cbd5e1"
+            strokeOpacity="0.32"
+            strokeWidth="1"
+          />
+          <circle
+            cx="1180"
+            cy="210"
+            r="310"
+            fill="none"
+            stroke="#cbd5e1"
+            strokeOpacity="0.2"
+            strokeWidth="1"
+          />
+        </svg>
       </div>
 
-      {/* Card clean semi-translúcido de login */}
+      {/* Card clean de autenticação */}
       <div className="relative z-10 w-full max-w-sm">
-        <div className="bg-white/75 backdrop-blur-md border border-white/80 rounded-2xl shadow-lg shadow-slate-900/10 p-8">
-          <h1 className="text-xl font-bold tracking-tight text-slate-900 text-center mb-7">
+        <div className="bg-white/90 backdrop-blur-md border border-slate-200/80 rounded-2xl shadow-[0_24px_48px_-24px_rgba(15,23,42,0.16)] p-8">
+          <div className="w-10 h-1 rounded-full bg-slate-900 mx-auto mb-5" />
+          <h1 className="text-xl font-bold tracking-tight text-slate-900 text-center">
             EBAC - Superlógica
           </h1>
 
-          {errorMsg && (
-            <div
-              role="alert"
-              className="mb-5 p-3 bg-rose-50/90 border border-rose-200 text-rose-800 rounded-lg text-xs flex items-start gap-2"
-            >
-              <AlertCircle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
-              <span>{errorMsg}</span>
-            </div>
-          )}
+          {passwordSetupMode ? (
+            <>
+              <p className="text-xs text-slate-600 text-center mt-1.5 mb-6">
+                {passwordSetupMode === 'recovery'
+                  ? 'Defina sua nova senha para recuperar o acesso.'
+                  : 'Crie sua senha pessoal para concluir o cadastro.'}
+              </p>
 
-          <form onSubmit={handleLogin} className="space-y-4">
-            <div>
-              <label
-                htmlFor="auth-email"
-                className="block text-sm font-medium text-slate-800 mb-1.5"
-              >
-                Login
-              </label>
-              <input
-                ref={emailInputRef}
-                id="auth-email"
-                type="email"
-                autoComplete="username"
-                value={email}
-                onChange={(e) => setEmail(e.target.value)}
-                required
-                className="block w-full px-3.5 py-2.5 bg-white/75 border border-slate-300/90 rounded-lg text-sm text-slate-900 focus:outline-none focus:bg-white/95 focus:ring-2 focus:ring-slate-900/15 focus:border-slate-900 transition-colors"
-              />
-            </div>
-
-            <div>
-              <label
-                htmlFor="auth-password"
-                className="block text-sm font-medium text-slate-800 mb-1.5"
-              >
-                Senha
-              </label>
-              <div className="relative">
-                <input
-                  ref={passwordInputRef}
-                  id="auth-password"
-                  type={showPassword ? 'text' : 'password'}
-                  autoComplete="current-password"
-                  value={password}
-                  onChange={(e) => setPassword(e.target.value)}
-                  required
-                  className="block w-full pl-3.5 pr-10 py-2.5 bg-white/75 border border-slate-300/90 rounded-lg text-sm text-slate-900 focus:outline-none focus:bg-white/95 focus:ring-2 focus:ring-slate-900/15 focus:border-slate-900 transition-colors"
-                />
-                <button
-                  type="button"
-                  tabIndex={-1}
-                  onClick={() => setShowPassword((prev) => !prev)}
-                  aria-label={showPassword ? 'Ocultar senha' : 'Mostrar senha'}
-                  className="absolute inset-y-0 right-0 pr-3 flex items-center text-slate-400 hover:text-slate-700 transition-colors cursor-pointer"
+              {errorMsg && (
+                <div
+                  role="alert"
+                  className="mb-5 p-3 bg-rose-50/90 border border-rose-200 text-rose-800 rounded-lg text-xs flex items-start gap-2"
                 >
-                  {showPassword ? (
-                    <EyeOff className="w-4 h-4" />
+                  <AlertCircle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+                  <span>{errorMsg}</span>
+                </div>
+              )}
+
+              <form onSubmit={handleSetPassword} className="space-y-4">
+                {invitedUserEmail && (
+                  <div>
+                    <label className="block text-sm font-medium text-slate-800 mb-1.5">
+                      E-mail
+                    </label>
+                    <input
+                      type="email"
+                      value={invitedUserEmail}
+                      readOnly
+                      disabled
+                      className="block w-full px-3.5 py-2.5 bg-slate-100/85 border border-slate-200 rounded-lg text-sm text-slate-600 cursor-not-allowed"
+                    />
+                  </div>
+                )}
+
+                <div>
+                  <label
+                    htmlFor="auth-new-password"
+                    className="block text-sm font-medium text-slate-800 mb-1.5"
+                  >
+                    Nova senha
+                  </label>
+                  <div className="relative">
+                    <input
+                      ref={newPasswordInputRef}
+                      id="auth-new-password"
+                      type={showNewPassword ? 'text' : 'password'}
+                      autoComplete="new-password"
+                      value={newPassword}
+                      onChange={(e) => setNewPassword(e.target.value)}
+                      required
+                      minLength={8}
+                      placeholder="Mínimo 8 caracteres (letras e números)"
+                      className="block w-full pl-3.5 pr-10 py-2.5 bg-white/75 border border-slate-300/90 rounded-lg text-sm text-slate-900 focus:outline-none focus:bg-white/95 focus:ring-2 focus:ring-slate-900/15 focus:border-slate-900 transition-colors"
+                    />
+                    <button
+                      type="button"
+                      tabIndex={-1}
+                      onClick={() => setShowNewPassword((prev) => !prev)}
+                      aria-label={showNewPassword ? 'Ocultar senha' : 'Mostrar senha'}
+                      className="absolute inset-y-0 right-0 pr-3 flex items-center text-slate-400 hover:text-slate-700 transition-colors cursor-pointer"
+                    >
+                      {showNewPassword ? (
+                        <EyeOff className="w-4 h-4" />
+                      ) : (
+                        <Eye className="w-4 h-4" />
+                      )}
+                    </button>
+                  </div>
+                </div>
+
+                <div>
+                  <label
+                    htmlFor="auth-confirm-password"
+                    className="block text-sm font-medium text-slate-800 mb-1.5"
+                  >
+                    Confirmar senha
+                  </label>
+                  <div className="relative">
+                    <input
+                      id="auth-confirm-password"
+                      type={showConfirmPassword ? 'text' : 'password'}
+                      autoComplete="new-password"
+                      value={confirmPassword}
+                      onChange={(e) => setConfirmPassword(e.target.value)}
+                      required
+                      minLength={8}
+                      placeholder="Repita a nova senha"
+                      className="block w-full pl-3.5 pr-10 py-2.5 bg-white/75 border border-slate-300/90 rounded-lg text-sm text-slate-900 focus:outline-none focus:bg-white/95 focus:ring-2 focus:ring-slate-900/15 focus:border-slate-900 transition-colors"
+                    />
+                    <button
+                      type="button"
+                      tabIndex={-1}
+                      onClick={() => setShowConfirmPassword((prev) => !prev)}
+                      aria-label={showConfirmPassword ? 'Ocultar confirmação' : 'Mostrar confirmação'}
+                      className="absolute inset-y-0 right-0 pr-3 flex items-center text-slate-400 hover:text-slate-700 transition-colors cursor-pointer"
+                    >
+                      {showConfirmPassword ? (
+                        <EyeOff className="w-4 h-4" />
+                      ) : (
+                        <Eye className="w-4 h-4" />
+                      )}
+                    </button>
+                  </div>
+                </div>
+
+                <button
+                  type="submit"
+                  disabled={loading}
+                  className="w-full mt-2 py-2.5 px-4 rounded-lg text-sm font-semibold text-white bg-slate-900 hover:bg-slate-800 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-slate-900 disabled:opacity-60 transition-colors cursor-pointer flex items-center justify-center gap-2"
+                >
+                  {loading ? (
+                    <>
+                      <div className="w-4 h-4 border-2 border-white/30 border-t-white rounded-full animate-spin" />
+                      <span>Salvando senha...</span>
+                    </>
                   ) : (
-                    <Eye className="w-4 h-4" />
+                    <span>Salvar senha e acessar</span>
                   )}
                 </button>
-              </div>
-            </div>
 
-            {isTurnstileEnabled && (
-              <div
-                ref={turnstileContainerRef}
-                className="flex justify-center empty:hidden"
-              />
-            )}
+                {onCancelPasswordSetup && (
+                  <button
+                    type="button"
+                    disabled={loading}
+                    onClick={onCancelPasswordSetup}
+                    className="w-full py-2 text-xs font-medium text-slate-600 hover:text-slate-900 transition-colors cursor-pointer disabled:opacity-50"
+                  >
+                    Cancelar e voltar ao login
+                  </button>
+                )}
+              </form>
+            </>
+          ) : (
+            <>
+              <div className="mb-7" />
 
-            <button
-              type="submit"
-              disabled={loading}
-              id="btn-submit-login"
-              className="w-full mt-2 py-2.5 px-4 rounded-lg text-sm font-semibold text-white bg-slate-900 hover:bg-slate-800 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-slate-900 disabled:opacity-60 transition-colors cursor-pointer flex items-center justify-center gap-2"
-            >
-              {loading ? (
-                <>
-                  <div className="w-4 h-4 border-2 border-white/30 border-t-white rounded-full animate-spin" />
-                  <span>Entrando...</span>
-                </>
-              ) : (
-                <span>Entrar</span>
+              {errorMsg && (
+                <div
+                  role="alert"
+                  className="mb-5 p-3 bg-rose-50/90 border border-rose-200 text-rose-800 rounded-lg text-xs flex items-start gap-2"
+                >
+                  <AlertCircle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+                  <span>{errorMsg}</span>
+                </div>
               )}
-            </button>
-          </form>
+
+              <form onSubmit={handleLogin} className="space-y-4">
+                <div>
+                  <label
+                    htmlFor="auth-email"
+                    className="block text-sm font-medium text-slate-800 mb-1.5"
+                  >
+                    Login
+                  </label>
+                  <input
+                    ref={emailInputRef}
+                    id="auth-email"
+                    type="email"
+                    autoComplete="username"
+                    value={email}
+                    onChange={(e) => setEmail(e.target.value)}
+                    required
+                    className="block w-full px-3.5 py-2.5 bg-white/75 border border-slate-300/90 rounded-lg text-sm text-slate-900 focus:outline-none focus:bg-white/95 focus:ring-2 focus:ring-slate-900/15 focus:border-slate-900 transition-colors"
+                  />
+                </div>
+
+                <div>
+                  <label
+                    htmlFor="auth-password"
+                    className="block text-sm font-medium text-slate-800 mb-1.5"
+                  >
+                    Senha
+                  </label>
+                  <div className="relative">
+                    <input
+                      ref={passwordInputRef}
+                      id="auth-password"
+                      type={showPassword ? 'text' : 'password'}
+                      autoComplete="current-password"
+                      value={password}
+                      onChange={(e) => setPassword(e.target.value)}
+                      required
+                      className="block w-full pl-3.5 pr-10 py-2.5 bg-white/75 border border-slate-300/90 rounded-lg text-sm text-slate-900 focus:outline-none focus:bg-white/95 focus:ring-2 focus:ring-slate-900/15 focus:border-slate-900 transition-colors"
+                    />
+                    <button
+                      type="button"
+                      tabIndex={-1}
+                      onClick={() => setShowPassword((prev) => !prev)}
+                      aria-label={showPassword ? 'Ocultar senha' : 'Mostrar senha'}
+                      className="absolute inset-y-0 right-0 pr-3 flex items-center text-slate-400 hover:text-slate-700 transition-colors cursor-pointer"
+                    >
+                      {showPassword ? (
+                        <EyeOff className="w-4 h-4" />
+                      ) : (
+                        <Eye className="w-4 h-4" />
+                      )}
+                    </button>
+                  </div>
+                </div>
+
+                {isTurnstileEnabled && (
+                  <div
+                    ref={turnstileContainerRef}
+                    className="flex justify-center empty:hidden"
+                  />
+                )}
+
+                <button
+                  type="submit"
+                  disabled={loading}
+                  id="btn-submit-login"
+                  className="w-full mt-2 py-2.5 px-4 rounded-lg text-sm font-semibold text-white bg-slate-900 hover:bg-slate-800 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-slate-900 disabled:opacity-60 transition-colors cursor-pointer flex items-center justify-center gap-2"
+                >
+                  {loading ? (
+                    <>
+                      <div className="w-4 h-4 border-2 border-white/30 border-t-white rounded-full animate-spin" />
+                      <span>Entrando...</span>
+                    </>
+                  ) : (
+                    <span>Entrar</span>
+                  )}
+                </button>
+              </form>
+            </>
+          )}
         </div>
       </div>
     </div>

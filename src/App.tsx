@@ -1,5 +1,9 @@
 import React, { useState, useEffect, useCallback, useRef } from 'react';
-import { supabase, clearAllSupabaseSessionStorage } from './lib/supabase';
+import {
+  supabase,
+  clearAllSupabaseSessionStorage,
+  PENDING_PASSWORD_SETUP_KEY,
+} from './lib/supabase';
 import { SidebarDrawer } from './components/SidebarDrawer';
 import { AppView } from './components/Navbar';
 import { CondominioHeader } from './components/CondominioHeader';
@@ -49,6 +53,8 @@ import {
 export default function App() {
   const [session, setSession] = useState<any>(null);
   const [authLoading, setAuthLoading] = useState<boolean>(true);
+  const [passwordSetupMode, setPasswordSetupMode] = useState<'invite' | 'recovery' | null>(null);
+  const [authUrlError, setAuthUrlError] = useState<string | null>(null);
 
   // Sidebar Drawer state
   const [isSidebarOpen, setIsSidebarOpen] = useState<boolean>(false);
@@ -110,7 +116,7 @@ export default function App() {
   const prevActiveViewRef = useRef<AppView>(activeView);
   const sessionTokenRef = useRef<string>(session?.access_token || '');
   sessionTokenRef.current = session?.access_token || '';
-  const sessionUserId = session?.user?.id || '';
+  const sessionUserId = !passwordSetupMode ? session?.user?.id || '' : '';
 
   const [newExpenseMode, setNewExpenseMode] = useState<'single' | 'installment'>('single');
 
@@ -154,22 +160,139 @@ export default function App() {
     return () => clearTimeout(timer);
   }, [sessionUserId]);
 
-  // Supabase Auth listener (exige sessão autenticada real na sessão atual do navegador)
+  // Supabase Auth listener (exige sessão autenticada real na sessão atual do navegador
+  // e trata exclusivamente links verificados de convite/redefinição de senha antes de liberar acesso)
   useEffect(() => {
     let isMounted = true;
+
+    const scrubAuthUrl = () => {
+      try {
+        if (typeof window !== 'undefined' && (window.location.hash || window.location.search)) {
+          window.history.replaceState(null, '', window.location.pathname);
+        }
+      } catch {
+        // ignore history errors
+      }
+    };
+
+    const readPendingSetupFlag = (): 'invite' | 'recovery' | null => {
+      try {
+        const flag = window.sessionStorage.getItem(PENDING_PASSWORD_SETUP_KEY);
+        return flag === 'invite' || flag === 'recovery' ? flag : null;
+      } catch {
+        return null;
+      }
+    };
+
+    const writePendingSetupFlag = (mode: 'invite' | 'recovery' | null) => {
+      try {
+        if (mode) window.sessionStorage.setItem(PENDING_PASSWORD_SETUP_KEY, mode);
+        else window.sessionStorage.removeItem(PENDING_PASSWORD_SETUP_KEY);
+      } catch {
+        // ignore storage errors
+      }
+    };
+
+    const mapSafeUrlError = (errorCode: string | null): string => {
+      if (errorCode === 'otp_expired') {
+        return 'O link de convite ou redefinição expirou ou já foi utilizado. Solicite um novo link ao administrador.';
+      }
+      return 'Não foi possível validar o link de acesso. Solicite um novo convite ao administrador.';
+    };
+
     const initAuth = async () => {
       try {
+        const rawHash = typeof window !== 'undefined' ? window.location.hash.replace(/^#/, '') : '';
+        const rawSearch = typeof window !== 'undefined' ? window.location.search.replace(/^\?/, '') : '';
+        const hashParams = new URLSearchParams(rawHash);
+        const searchParams = new URLSearchParams(rawSearch);
+
+        const urlError = hashParams.get('error') || searchParams.get('error');
+        const urlErrorCode = hashParams.get('error_code') || searchParams.get('error_code');
+
+        if (urlError || urlErrorCode) {
+          scrubAuthUrl();
+          writePendingSetupFlag(null);
+          if (isMounted) {
+            setAuthUrlError(mapSafeUrlError(urlErrorCode || urlError));
+            setPasswordSetupMode(null);
+            setSession(null);
+          }
+          return;
+        }
+
+        const hashType = hashParams.get('type');
+        const hashAccessToken = hashParams.get('access_token');
+        const hashRefreshToken = hashParams.get('refresh_token');
+
+        if (
+          hashAccessToken &&
+          hashRefreshToken &&
+          (hashType === 'invite' || hashType === 'recovery')
+        ) {
+          scrubAuthUrl();
+          writePendingSetupFlag(hashType);
+          const { data, error } = await supabase.auth.setSession({
+            access_token: hashAccessToken,
+            refresh_token: hashRefreshToken,
+          });
+          if (!isMounted) return;
+          if (error || !data.session) {
+            writePendingSetupFlag(null);
+            setAuthUrlError(mapSafeUrlError('otp_expired'));
+            setPasswordSetupMode(null);
+            setSession(null);
+          } else {
+            setAuthUrlError(null);
+            setPasswordSetupMode(hashType);
+            setSession(data.session);
+          }
+          return;
+        }
+
+        const queryType = searchParams.get('type');
+        const queryTokenHash = searchParams.get('token_hash');
+
+        if (queryTokenHash && (queryType === 'invite' || queryType === 'recovery')) {
+          scrubAuthUrl();
+          writePendingSetupFlag(queryType);
+          const { data, error } = await supabase.auth.verifyOtp({
+            token_hash: queryTokenHash,
+            type: queryType,
+          });
+          if (!isMounted) return;
+          if (error || !data.session) {
+            writePendingSetupFlag(null);
+            setAuthUrlError(mapSafeUrlError('otp_expired'));
+            setPasswordSetupMode(null);
+            setSession(null);
+          } else {
+            setAuthUrlError(null);
+            setPasswordSetupMode(queryType);
+            setSession(data.session);
+          }
+          return;
+        }
+
         const timeoutPromise = new Promise<{ data: { session: any } }>((_, reject) =>
           setTimeout(() => reject(new Error('timeout')), 3000)
         );
         const sessionPromise = supabase.auth.getSession();
         const res = await Promise.race([sessionPromise, timeoutPromise]);
         if (isMounted) {
-          setSession(res?.data?.session ?? null);
+          const activeSession = res?.data?.session ?? null;
+          setSession(activeSession);
+          if (activeSession) {
+            setPasswordSetupMode(readPendingSetupFlag());
+          } else {
+            writePendingSetupFlag(null);
+            setPasswordSetupMode(null);
+          }
         }
       } catch {
         if (isMounted) {
           setSession(null);
+          setPasswordSetupMode(null);
         }
       } finally {
         if (isMounted) {
@@ -180,8 +303,15 @@ export default function App() {
 
     initAuth();
 
-    const { data: authListener } = supabase.auth.onAuthStateChange((_event, userSession) => {
+    const { data: authListener } = supabase.auth.onAuthStateChange((event, userSession) => {
       if (!isMounted) return;
+      if (event === 'PASSWORD_RECOVERY') {
+        writePendingSetupFlag('recovery');
+        setPasswordSetupMode('recovery');
+      } else if (!userSession) {
+        writePendingSetupFlag(null);
+        setPasswordSetupMode(null);
+      }
       setSession((prev: any) => {
         if (!userSession) return null;
         if (
@@ -464,7 +594,10 @@ export default function App() {
     setSelectedCondominioId('');
     setLastSpecificCondominioId('');
     setOfficialPendingRecurrentCount(null);
+    setPasswordSetupMode(null);
+    setAuthUrlError(null);
     sessionStorage.removeItem('sl_active_condominio_id');
+    sessionStorage.removeItem(PENDING_PASSWORD_SETUP_KEY);
     clearSuperlogicaCache();
     setSession(null);
 
@@ -490,11 +623,40 @@ export default function App() {
     );
   }
 
-  // Não autenticado: exige login com senha na tela de autenticação
-  if (!session) {
+  // Não autenticado ou aguardando criação de senha via convite/redefinição:
+  // bloqueia o acesso ao sistema até a senha ser definida e confirmada no servidor.
+  if (!session || passwordSetupMode) {
     return (
       <AuthScreen
+        initialError={authUrlError}
+        passwordSetupMode={passwordSetupMode}
+        invitedUserEmail={session?.user?.email || ''}
+        onPasswordSetupComplete={(updatedSession) => {
+          try {
+            window.sessionStorage.removeItem(PENDING_PASSWORD_SETUP_KEY);
+          } catch {
+            // ignore storage errors
+          }
+          setPasswordSetupMode(null);
+          setAuthUrlError(null);
+          if (updatedSession) {
+            setSession(updatedSession);
+          }
+          showSuccessToast(
+            passwordSetupMode === 'recovery'
+              ? 'Nova senha salva com sucesso!'
+              : 'Senha criada com sucesso! Bem-vindo(a) ao sistema.'
+          );
+        }}
+        onCancelPasswordSetup={handleLogout}
         onLoginSuccess={(userSession) => {
+          try {
+            window.sessionStorage.removeItem(PENDING_PASSWORD_SETUP_KEY);
+          } catch {
+            // ignore storage errors
+          }
+          setPasswordSetupMode(null);
+          setAuthUrlError(null);
           if (userSession) {
             setSession(userSession);
           }
