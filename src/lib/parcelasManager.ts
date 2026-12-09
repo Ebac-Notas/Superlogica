@@ -2,10 +2,6 @@ import { DespesaItem, DespesaParcelaResumo } from '../types';
 import {
   parseClosingOrApiDateToIso,
   formatIsoDateBR,
-  formatClosingMonthShort,
-  getNextOpenDateIso,
-  isDateInClosedPeriod,
-  checkDateAgainstClosingPeriod,
 } from './closingDateGuard';
 
 /**
@@ -145,19 +141,6 @@ export function classifyParcela(
     };
   }
 
-  const closingIso = parseClosingOrApiDateToIso(closingDateIso);
-  if (closingIso && vencimentoIso && vencimentoIso <= closingIso) {
-    return {
-      idParcela,
-      state: 'PERIODO_FECHADO',
-      editable: false,
-      reason: `Período contábil fechado (${formatClosingMonthShort(closingIso)})`,
-      vencimentoIso,
-      dataLiquidacaoIso,
-      valorEfetivo,
-    };
-  }
-
   const remessaStatus = remessaStatusMap?.get(idParcela);
   if (hasActiveRemessaLock(remessaStatus)) {
     return {
@@ -262,12 +245,6 @@ export function validateParcelaIndividualEdit(
   if (!vencIso) {
     return 'Informe uma data de vencimento válida.';
   }
-  const closedErr = checkDateAgainstClosingPeriod(
-    vencIso,
-    closingDateIso,
-    'o novo vencimento da parcela'
-  );
-  if (closedErr) return closedErr;
   return null;
 }
 
@@ -385,26 +362,6 @@ export function buildMergeParcelasPreview(
     };
   }
 
-  const closedErr = checkDateAgainstClosingPeriod(
-    vencIso,
-    closingDateIso,
-    'o vencimento da parcela unificada'
-  );
-  if (closedErr) {
-    return {
-      valid: false,
-      error: closedErr,
-      survivingParcela: selectedParcelas[0],
-      absorbedParcelas: selectedParcelas.slice(1),
-      selectedParcelas,
-      beforeTotal,
-      afterTotal,
-      diffAmount,
-      totalParcelasBefore: sortedAll.length,
-      totalParcelasAfter: sortedAll.length - (selectedParcelas.length - 1),
-    };
-  }
-
   const survivingParcela = selectedParcelas[0];
   const absorbedParcelas = selectedParcelas.slice(1);
 
@@ -426,41 +383,34 @@ export function buildMergeParcelasPreview(
  */
 export function suggestNextParcelaVencimento(
   allParcelas: DespesaParcelaResumo[],
-  closingDateIso?: string | null
+  _closingDateIso?: string | null
 ): string {
   const sorted = sortParcelasChronologically(allParcelas);
   const lastIso =
     sorted.length > 0
       ? parseClosingOrApiDateToIso(sorted[sorted.length - 1].vencimento)
       : '';
-  const minOpenIso = getNextOpenDateIso(closingDateIso);
 
-  let suggested = '';
   if (lastIso) {
     const [y, m, d] = lastIso.split('-').map(Number);
     const nextMonth = new Date(y, m, 1); // m is already 1-indexed -> next month day 1
     const maxDay = new Date(nextMonth.getFullYear(), nextMonth.getMonth() + 1, 0).getDate();
     const targetDay = Math.min(d, maxDay);
-    suggested = `${nextMonth.getFullYear()}-${String(nextMonth.getMonth() + 1).padStart(2, '0')}-${String(targetDay).padStart(2, '0')}`;
-  } else {
-    const now = new Date();
-    suggested = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+    return `${nextMonth.getFullYear()}-${String(nextMonth.getMonth() + 1).padStart(2, '0')}-${String(targetDay).padStart(2, '0')}`;
   }
 
-  if (minOpenIso && suggested < minOpenIso) {
-    return minOpenIso;
-  }
-  return suggested;
+  const now = new Date();
+  return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
 }
 
 /**
  * Avalia se uma nova parcela pode ser incluída diretamente no cabeçalho da série (PUT despesas/index com DESPESA_PARCELA[])
- * ou se deve ser criada como lançamento complementar vinculado para não tocar em histórico liquidado/fechado.
+ * ou se deve ser criada como lançamento complementar vinculado para não tocar em histórico liquidado.
  */
 export function evaluateInPlaceParcelaAddition(
-  despesa: Pick<DespesaItem, 'dataDespesa' | 'vencimento'>,
+  _despesa: Pick<DespesaItem, 'dataDespesa' | 'vencimento'>,
   allParcelas: DespesaParcelaResumo[],
-  closingDateIso?: string | null
+  _closingDateIso?: string | null
 ): { inPlaceAllowed: boolean; reason?: string } {
   const anyLiquidated = allParcelas.some((p) =>
     Boolean(p.liquidada || parseClosingOrApiDateToIso(p.dataLiquidacao))
@@ -469,31 +419,8 @@ export function evaluateInPlaceParcelaAddition(
     return {
       inPlaceAllowed: false,
       reason:
-        'A série já possui parcela(s) liquidada(s). A nova parcela será criada como lançamento complementar vinculado em mês aberto, mantendo o histórico liquidado intacto.',
+        'A série já possui parcela(s) liquidada(s). A nova parcela será criada como lançamento complementar vinculado, mantendo o histórico liquidado intacto.',
     };
-  }
-
-  const closingIso = parseClosingOrApiDateToIso(closingDateIso);
-  if (closingIso) {
-    const anyClosedParcela = allParcelas.some((p) =>
-      isDateInClosedPeriod(p.vencimento, closingIso)
-    );
-    if (anyClosedParcela) {
-      return {
-        inPlaceAllowed: false,
-        reason: `Há parcela(s) dentro do período fechado (${formatClosingMonthShort(closingIso)}). A nova parcela será criada como lançamento complementar vinculado em mês aberto.`,
-      };
-    }
-
-    const parentEmissionIso = parseClosingOrApiDateToIso(
-      despesa.dataDespesa || despesa.vencimento
-    );
-    if (parentEmissionIso && parentEmissionIso <= closingIso) {
-      return {
-        inPlaceAllowed: false,
-        reason: `A emissão original (${formatIsoDateBR(parentEmissionIso)}) pertence a período fechado (${formatClosingMonthShort(closingIso)}). A nova parcela será criada como lançamento complementar vinculado em mês aberto.`,
-      };
-    }
   }
 
   return { inPlaceAllowed: true };

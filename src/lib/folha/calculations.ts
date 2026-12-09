@@ -5,20 +5,72 @@ export const parseCurrency = (value: string): number => {
   return parseFloat(value.replace(/\./g, '').replace(',', '.'));
 };
 
+const round2 = (value: number): number => Math.round((value + Number.EPSILON) * 100) / 100;
+
 export const normalizeText = (text: string): string => {
   if (!text) return '';
   return text
     .toLowerCase()
-    .replace(/º/g, 'o')
+    .replace(/[º°]/g, 'o')
     .replace(/ª/g, 'a')
     .normalize('NFD')
     .replace(/[\u0300-\u036f]/g, '');
+};
+
+export type DecimoTerceiroTipo = 'none' | 'adiantamento' | 'segunda_parcela';
+export type Row13thClassification = 'none' | 'adiantamento' | 'rendimento' | 'deducao';
+
+export interface DecimoTerceiroItem {
+  rubrica: string;
+  descricao: string;
+  valor: number;
+  categoria: 'adiantamento' | 'rendimento' | 'deducao';
+}
+
+export const classify13thRow = (row: PaystubRow): Row13thClassification => {
+  const descNorm = normalizeText(row.Descrição);
+  const mentions13th =
+    /\b13o\b/.test(descNorm) ||
+    descNorm.includes('13o') ||
+    /\b13\s+salario/.test(descNorm) ||
+    descNorm.includes('decimo terceiro');
+
+  if (!mentions13th) return 'none';
+
+  const rendimento = parseCurrency(row.Rendimentos);
+  const desconto = parseCurrency(row.Descontos);
+  const descCompact = descNorm.replace(/\./g, '');
+
+  const isDeductionName =
+    descNorm.includes('desconto de adiantamento') ||
+    descNorm.includes('desc adiantamento') ||
+    descNorm.includes('desc. adiantamento') ||
+    descNorm.includes('inss') ||
+    descCompact.includes('irrf') ||
+    descCompact.includes('irpd') ||
+    descNorm.includes('imposto de renda') ||
+    descNorm.includes('pensao');
+
+  if (isDeductionName || (desconto > 0 && rendimento <= 0)) {
+    return 'deducao';
+  }
+
+  if (descNorm.includes('adiantamento')) {
+    return 'adiantamento';
+  }
+
+  return 'rendimento';
 };
 
 export interface CalculatedValues {
   alimentacaoSum: number;
   transporteSum: number;
   decimoTerceiroSum: number;
+  decimoTerceiroBruto: number;
+  decimoTerceiroDeducoes: number;
+  decimoTerceiroTipo: DecimoTerceiroTipo;
+  decimoTerceiroComplemento: string;
+  decimoTerceiroItens: DecimoTerceiroItem[];
   alimentacaoValues: number[];
   transporteValues: number[];
   decimoTerceiroValues: number[];
@@ -28,6 +80,13 @@ export const calculateTotals = (rows: PaystubRow[]): CalculatedValues => {
   const alimentacaoValues: number[] = [];
   const transporteValues: number[] = [];
   const decimoTerceiroValues: number[] = [];
+  const decimoTerceiroItens: DecimoTerceiroItem[] = [];
+
+  let hasAdiantamento13 = false;
+  let hasMain13Earning = false;
+  let has13Deduction = false;
+  let decimoTerceiroBruto = 0;
+  let decimoTerceiroDeducoes = 0;
 
   rows.forEach(row => {
     const descNorm = normalizeText(row.Descrição);
@@ -45,27 +104,109 @@ export const calculateTotals = (rows: PaystubRow[]): CalculatedValues => {
       if (desconto > 0) transporteValues.push(-desconto);
     }
 
-    const isTarget13th = descNorm.includes('adiantamento de 13o') || descNorm.includes('13o salario');
-    const isIgnored13thDiscount =
-      descNorm.includes('inss') ||
-      descNorm.replace(/\./g, '').includes('irrf') ||
-      descNorm.includes('pensao alimenticia');
-    const isExcludedAdiantamento = descNorm.includes('desconto de adiantamento de');
-
-    if (isTarget13th && !isIgnored13thDiscount && !isExcludedAdiantamento) {
-      if (rendimento > 0) decimoTerceiroValues.push(rendimento);
-      if (desconto > 0) decimoTerceiroValues.push(-desconto);
+    const row13Type = classify13thRow(row);
+    if (row13Type === 'adiantamento') {
+      hasAdiantamento13 = true;
+      if (rendimento > 0) {
+        decimoTerceiroBruto += rendimento;
+        decimoTerceiroValues.push(rendimento);
+        decimoTerceiroItens.push({
+          rubrica: row.Rubrica,
+          descricao: row.Descrição,
+          valor: rendimento,
+          categoria: 'adiantamento',
+        });
+      }
+      if (desconto > 0) {
+        has13Deduction = true;
+        decimoTerceiroDeducoes += desconto;
+        decimoTerceiroValues.push(-desconto);
+        decimoTerceiroItens.push({
+          rubrica: row.Rubrica,
+          descricao: row.Descrição,
+          valor: desconto,
+          categoria: 'deducao',
+        });
+      }
+    } else if (row13Type === 'rendimento') {
+      hasMain13Earning = true;
+      if (rendimento > 0) {
+        decimoTerceiroBruto += rendimento;
+        decimoTerceiroValues.push(rendimento);
+        decimoTerceiroItens.push({
+          rubrica: row.Rubrica,
+          descricao: row.Descrição,
+          valor: rendimento,
+          categoria: 'rendimento',
+        });
+      }
+      if (desconto > 0) {
+        has13Deduction = true;
+        decimoTerceiroDeducoes += desconto;
+        decimoTerceiroValues.push(-desconto);
+        decimoTerceiroItens.push({
+          rubrica: row.Rubrica,
+          descricao: row.Descrição,
+          valor: desconto,
+          categoria: 'deducao',
+        });
+      }
+    } else if (row13Type === 'deducao') {
+      if (desconto > 0) {
+        has13Deduction = true;
+        decimoTerceiroDeducoes += desconto;
+        decimoTerceiroValues.push(-desconto);
+        decimoTerceiroItens.push({
+          rubrica: row.Rubrica,
+          descricao: row.Descrição,
+          valor: desconto,
+          categoria: 'deducao',
+        });
+      }
+      if (rendimento > 0) {
+        hasMain13Earning = true;
+        decimoTerceiroBruto += rendimento;
+        decimoTerceiroValues.push(rendimento);
+        decimoTerceiroItens.push({
+          rubrica: row.Rubrica,
+          descricao: row.Descrição,
+          valor: rendimento,
+          categoria: 'rendimento',
+        });
+      }
     }
   });
 
-  const alimentacaoSum = alimentacaoValues.reduce((sum, val) => sum + val, 0);
-  const transporteSum = transporteValues.reduce((sum, val) => sum + val, 0);
-  const decimoTerceiroSum = decimoTerceiroValues.reduce((sum, val) => sum + val, 0);
+  const alimentacaoSum = round2(alimentacaoValues.reduce((sum, val) => sum + val, 0));
+  const transporteSum = round2(transporteValues.reduce((sum, val) => sum + val, 0));
+  decimoTerceiroBruto = round2(decimoTerceiroBruto);
+  decimoTerceiroDeducoes = round2(decimoTerceiroDeducoes);
+
+  let decimoTerceiroTipo: DecimoTerceiroTipo = 'none';
+  if (has13Deduction || hasMain13Earning) {
+    decimoTerceiroTipo = 'segunda_parcela';
+  } else if (hasAdiantamento13) {
+    decimoTerceiroTipo = 'adiantamento';
+  }
+
+  // 1ª parcela (Adiantamento) não sofre deduções; 2ª parcela abate INSS 13º, IRRF/IRPD 13º, Desc. Adiant. 13º e Pensão 13º
+  const decimoTerceiroSum =
+    decimoTerceiroTipo === 'adiantamento'
+      ? decimoTerceiroBruto
+      : round2(decimoTerceiroBruto - decimoTerceiroDeducoes);
+
+  const decimoTerceiroComplemento =
+    decimoTerceiroTipo === 'adiantamento' ? 'Adiantamento' : '';
 
   return {
     alimentacaoSum,
     transporteSum,
     decimoTerceiroSum,
+    decimoTerceiroBruto,
+    decimoTerceiroDeducoes,
+    decimoTerceiroTipo,
+    decimoTerceiroComplemento,
+    decimoTerceiroItens,
     alimentacaoValues,
     transporteValues,
     decimoTerceiroValues,
@@ -157,9 +298,11 @@ export interface AdjustedPaystubValues {
   salario: number;
   alimentacao: number;
   transporte: number;
+  decimoTerceiro: number;
   isSalarioNegativo: boolean;
   alimentacaoDeducted: boolean;
   transporteDeducted: boolean;
+  decimoTerceiroDeducted: boolean;
 }
 
 /**
@@ -169,13 +312,16 @@ export interface AdjustedPaystubValues {
 export const adjustPaystubValues = (
   rawSalario: number,
   rawAlimentacao: number,
-  rawTransporte: number
+  rawTransporte: number,
+  rawDecimoTerceiro = 0
 ): AdjustedPaystubValues => {
   let salario = rawSalario;
   let alimentacao = rawAlimentacao;
   let transporte = rawTransporte;
+  let decimoTerceiro = rawDecimoTerceiro;
   let alimentacaoDeducted = false;
   let transporteDeducted = false;
+  let decimoTerceiroDeducted = false;
 
   if (alimentacao < 0) {
     salario += alimentacao;
@@ -189,31 +335,45 @@ export const adjustPaystubValues = (
     transporteDeducted = true;
   }
 
+  if (decimoTerceiro < 0) {
+    salario += decimoTerceiro;
+    decimoTerceiro = 0;
+    decimoTerceiroDeducted = true;
+  }
+
+  salario = round2(salario);
+  if (Math.abs(salario) < 0.005) salario = 0;
+
   return {
     salario,
-    alimentacao,
-    transporte,
+    alimentacao: round2(alimentacao),
+    transporte: round2(transporte),
+    decimoTerceiro: round2(decimoTerceiro),
     isSalarioNegativo: salario < 0,
     alimentacaoDeducted,
     transporteDeducted,
+    decimoTerceiroDeducted,
   };
 };
 
 /**
  * Usado na exportação PDF, pré-visualização da Folha de Classificação e rateio contábil:
- * Salário = Total da folha MENOS alimentação MENOS transporte.
- * Se alimentação/transporte < 0, define como Ausente (0) e deduz a diferença do salário.
+ * Salário = Total da folha MENOS alimentação MENOS transporte MENOS 13º salário líquido.
+ * Se alimentação/transporte/13º < 0, define como Ausente (0) e deduz a diferença do salário.
  */
 export const adjustPaystubValuesForPdf = (
   rawSalario: number,
   rawAlimentacao: number,
-  rawTransporte: number
+  rawTransporte: number,
+  rawDecimoTerceiro = 0
 ): AdjustedPaystubValues => {
   let salario = rawSalario;
   let alimentacao = rawAlimentacao;
   let transporte = rawTransporte;
+  let decimoTerceiro = rawDecimoTerceiro;
   let alimentacaoDeducted = false;
   let transporteDeducted = false;
+  let decimoTerceiroDeducted = false;
 
   if (alimentacao > 0) {
     salario -= alimentacao;
@@ -231,13 +391,26 @@ export const adjustPaystubValuesForPdf = (
     transporteDeducted = true;
   }
 
+  if (decimoTerceiro > 0) {
+    salario -= decimoTerceiro;
+  } else if (decimoTerceiro < 0) {
+    salario += decimoTerceiro;
+    decimoTerceiro = 0;
+    decimoTerceiroDeducted = true;
+  }
+
+  salario = round2(salario);
+  if (Math.abs(salario) < 0.005) salario = 0;
+
   return {
     salario,
-    alimentacao,
-    transporte,
+    alimentacao: round2(alimentacao),
+    transporte: round2(transporte),
+    decimoTerceiro: round2(decimoTerceiro),
     isSalarioNegativo: salario < 0,
     alimentacaoDeducted,
     transporteDeducted,
+    decimoTerceiroDeducted,
   };
 };
 

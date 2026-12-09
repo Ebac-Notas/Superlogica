@@ -37,10 +37,7 @@ import {
 import {
   getCondominioClosingDateIso,
   getDespesaClosedPeriodBlockReason,
-  checkDateAgainstClosingPeriod,
   isInstallmentExpense,
-  isDateInClosedPeriod,
-  getNextOpenDateIso,
 } from '../lib/closingDateGuard';
 import {
   cleanParcelaNumericId,
@@ -835,29 +832,12 @@ export const EditExpenseModal: React.FC<EditExpenseModalProps> = ({
     [parcelasSerie.length, despesa]
   );
 
-  // Quando a emissão original (DT_DESPESA_DES) pertence a um mês fechado mas esta parcela está aberta em mês aberto,
-  // bloqueia apenas a edição da data de emissão e libera a edição da parcela + gestão das parcelas em aberto.
-  const isParcelEmissionLockedByClosing = useMemo(() => {
-    if (!closingDateIso || isLiquidada || !isMultiParcelSeries) return false;
-    const emissionClosed = isDateInClosedPeriod(initialDataDespesa, closingDateIso);
-    const vencOpen = Boolean(vencimento) && !isDateInClosedPeriod(vencimento, closingDateIso);
-    return emissionClosed && vencOpen;
-  }, [closingDateIso, isLiquidada, isMultiParcelSeries, initialDataDespesa, vencimento]);
-
   const closedPeriodEditBlock = useMemo(() => {
     if (!closingDateIso) return null;
-    const existingBlock = getDespesaClosedPeriodBlockReason(despesa, closingDateIso, 'editar', {
+    return getDespesaClosedPeriodBlockReason(despesa, closingDateIso, 'editar', {
       scope: isMultiParcelSeries ? 'parcela' : 'despesa',
     });
-    if (existingBlock) return existingBlock;
-    const vencBlock = checkDateAgainstClosingPeriod(vencimento, closingDateIso, 'a data de vencimento');
-    if (vencBlock) return vencBlock;
-    if (!isParcelEmissionLockedByClosing) {
-      const despBlock = checkDateAgainstClosingPeriod(dataDespesa, closingDateIso, 'a data da despesa');
-      if (despBlock) return despBlock;
-    }
-    return null;
-  }, [closingDateIso, despesa, isMultiParcelSeries, isParcelEmissionLockedByClosing, vencimento, dataDespesa]);
+  }, [closingDateIso, despesa, isMultiParcelSeries]);
 
   const handleParcelasSectionUpdated = (
     refreshedDespesa: DespesaItem | undefined,
@@ -1512,32 +1492,15 @@ export const EditExpenseModal: React.FC<EditExpenseModalProps> = ({
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1 flex items-center justify-between gap-1">
-                    <span className="inline-flex items-center gap-1">
-                      <Calendar className="w-3 h-3 text-slate-400" />
-                      Data da Despesa (Emissão)
-                    </span>
-                    {isParcelEmissionLockedByClosing && (
-                      <span className="inline-flex items-center gap-1 text-[10px] font-medium text-amber-700">
-                        <Lock className="w-2.5 h-2.5" />
-                        Mês fechado (preservada)
-                      </span>
-                    )}
+                  <label className="block text-xs font-semibold text-slate-700 mb-1 flex items-center gap-1">
+                    <Calendar className="w-3 h-3 text-slate-400" />
+                    Data da Despesa (Emissão)
                   </label>
                   <input
                     type="date"
                     value={dataDespesa}
-                    disabled={isParcelEmissionLockedByClosing}
-                    onChange={(e) => {
-                      if (!isParcelEmissionLockedByClosing) {
-                        handleDataDespesaChange(e.target.value);
-                      }
-                    }}
-                    className={`w-full px-3 py-2 text-sm border rounded-xl focus:outline-none ${
-                      isParcelEmissionLockedByClosing
-                        ? 'border-slate-200 bg-slate-100 text-slate-500 cursor-not-allowed'
-                        : 'border-slate-200 focus:ring-2 focus:ring-blue-600'
-                    }`}
+                    onChange={(e) => handleDataDespesaChange(e.target.value)}
+                    className="w-full px-3 py-2 text-sm border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-600"
                   />
                 </div>
                 <div>
@@ -1548,7 +1511,6 @@ export const EditExpenseModal: React.FC<EditExpenseModalProps> = ({
                   <input
                     type="date"
                     value={vencimento}
-                    min={closingDateIso && !isLiquidada ? getNextOpenDateIso(closingDateIso) || undefined : undefined}
                     onChange={(e) => handleVencimentoChange(e.target.value)}
                     required
                     className="w-full px-3 py-2 text-sm border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-600"

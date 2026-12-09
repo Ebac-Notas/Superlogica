@@ -44,6 +44,10 @@ import {
   getCondominioClosingDateIso,
   checkDateAgainstClosingPeriod,
 } from '../lib/closingDateGuard';
+import {
+  computeBusinessDayRolloverWindow,
+  describeRolloverWindow,
+} from '../lib/brazilHolidays';
 import { LiquidarDespesaModal } from './LiquidarDespesaModal';
 import {
   PageHeader,
@@ -309,6 +313,33 @@ const shiftIsoDate = (isoDate: string, deltaDays: number): string => {
   return `${y}-${mo}-${day}`;
 };
 
+const MONTHS_PT_LIST = [
+  { value: 1, label: 'Janeiro' },
+  { value: 2, label: 'Fevereiro' },
+  { value: 3, label: 'Março' },
+  { value: 4, label: 'Abril' },
+  { value: 5, label: 'Maio' },
+  { value: 6, label: 'Junho' },
+  { value: 7, label: 'Julho' },
+  { value: 8, label: 'Agosto' },
+  { value: 9, label: 'Setembro' },
+  { value: 10, label: 'Outubro' },
+  { value: 11, label: 'Novembro' },
+  { value: 12, label: 'Dezembro' },
+];
+
+type OverdueScopeMode = 'month' | 'year' | 'days';
+
+const getDefaultOverdueMonthYear = (dayWindowStartIso: string): { year: number; month: number } => {
+  const maxOverdueEnd = shiftIsoDate(dayWindowStartIso, -1);
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(maxOverdueEnd);
+  if (m) {
+    return { year: Number(m[1]), month: Number(m[2]) };
+  }
+  const now = new Date();
+  return { year: now.getFullYear(), month: now.getMonth() + 1 };
+};
+
 const formatIsoToBr = (isoDate: string): string => {
   const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(isoDate || '').trim());
   if (!m) return isoDate || '—';
@@ -428,10 +459,105 @@ export const DailyLiquidationView: React.FC<DailyLiquidationViewProps> = ({
 
   const todayIso = useMemo(() => getTodayLocalIso(), []);
 
-  // Data de referência, atrasadas e omissão de encargos (marcada por padrão)
+  // Data de referência, janela de fim de semana/feriados, atrasadas e omissão de encargos (marcada por padrão)
   const [selectedDate, setSelectedDate] = useState<string>(todayIso);
+  const dayWindow = useMemo(
+    () => computeBusinessDayRolloverWindow(selectedDate),
+    [selectedDate]
+  );
+  const maxOverdueEndIso = useMemo(
+    () => shiftIsoDate(dayWindow.startDate, -1),
+    [dayWindow.startDate]
+  );
+  const maxOverdueParts = useMemo(() => {
+    const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(maxOverdueEndIso);
+    return m
+      ? { year: Number(m[1]), month: Number(m[2]) }
+      : { year: new Date().getFullYear(), month: new Date().getMonth() + 1 };
+  }, [maxOverdueEndIso]);
+
   const [includeOverdue, setIncludeOverdue] = useState<boolean>(false);
+  const [overdueScopeMode, setOverdueScopeMode] = useState<OverdueScopeMode>('month');
+  const [overdueYear, setOverdueYear] = useState<number>(
+    () => getDefaultOverdueMonthYear(computeBusinessDayRolloverWindow(todayIso).startDate).year
+  );
+  const [overdueMonth, setOverdueMonth] = useState<number>(
+    () => getDefaultOverdueMonthYear(computeBusinessDayRolloverWindow(todayIso).startDate).month
+  );
+  const [overdueDaysPreset, setOverdueDaysPreset] = useState<7 | 30>(30);
   const [omitEncargos, setOmitEncargos] = useState<boolean>(true);
+
+  // Mantém mês/ano de atrasadas sempre válido (<= maxOverdueEndIso) quando a data selecionada muda
+  useEffect(() => {
+    if (!includeOverdue) {
+      const def = getDefaultOverdueMonthYear(dayWindow.startDate);
+      setOverdueYear(def.year);
+      setOverdueMonth(def.month);
+      return;
+    }
+    if (overdueYear > maxOverdueParts.year) {
+      setOverdueYear(maxOverdueParts.year);
+      setOverdueMonth(maxOverdueParts.month);
+    } else if (overdueYear === maxOverdueParts.year && overdueMonth > maxOverdueParts.month) {
+      setOverdueMonth(maxOverdueParts.month);
+    }
+  }, [includeOverdue, dayWindow.startDate, maxOverdueParts.year, maxOverdueParts.month, overdueYear, overdueMonth]);
+
+  const overdueRange = useMemo<{ startDate: string; endDate: string } | null>(() => {
+    if (!includeOverdue) return null;
+    if (overdueScopeMode === 'month') {
+      const startDate = `${String(overdueYear).padStart(4, '0')}-${String(overdueMonth).padStart(2, '0')}-01`;
+      const lastDay = new Date(overdueYear, overdueMonth, 0).getDate();
+      const monthEnd = `${String(overdueYear).padStart(4, '0')}-${String(overdueMonth).padStart(2, '0')}-${String(lastDay).padStart(2, '0')}`;
+      const endDate = monthEnd < maxOverdueEndIso ? monthEnd : maxOverdueEndIso;
+      return startDate <= endDate ? { startDate, endDate } : null;
+    }
+    if (overdueScopeMode === 'year') {
+      const startDate = `${String(overdueYear).padStart(4, '0')}-01-01`;
+      const yearEnd = `${String(overdueYear).padStart(4, '0')}-12-31`;
+      const endDate = yearEnd < maxOverdueEndIso ? yearEnd : maxOverdueEndIso;
+      return startDate <= endDate ? { startDate, endDate } : null;
+    }
+    const startDate = shiftIsoDate(dayWindow.startDate, -overdueDaysPreset);
+    return startDate <= maxOverdueEndIso ? { startDate, endDate: maxOverdueEndIso } : null;
+  }, [
+    includeOverdue,
+    overdueScopeMode,
+    overdueYear,
+    overdueMonth,
+    overdueDaysPreset,
+    dayWindow.startDate,
+    maxOverdueEndIso,
+  ]);
+
+  const overdueYearOptions = useMemo(() => {
+    const years: number[] = [];
+    for (let y = maxOverdueParts.year; y >= maxOverdueParts.year - 5; y--) {
+      years.push(y);
+    }
+    return years;
+  }, [maxOverdueParts.year]);
+
+  const overdueScopeLabel = useMemo(() => {
+    if (!includeOverdue) return '';
+    if (overdueScopeMode === 'month') {
+      const mObj = MONTHS_PT_LIST.find((m) => m.value === overdueMonth);
+      return `${mObj?.label || overdueMonth}/${overdueYear}`;
+    }
+    if (overdueScopeMode === 'year') {
+      return `Ano ${overdueYear}`;
+    }
+    return `Últimos ${overdueDaysPreset} dias`;
+  }, [includeOverdue, overdueScopeMode, overdueMonth, overdueYear, overdueDaysPreset]);
+
+  const handleEnableOverdue = useCallback(() => {
+    if (!includeOverdue) {
+      const def = getDefaultOverdueMonthYear(dayWindow.startDate);
+      setOverdueYear(def.year);
+      setOverdueMonth(def.month);
+    }
+    setIncludeOverdue(true);
+  }, [includeOverdue, dayWindow.startDate]);
 
   // Filtros locais instantâneos
   const [searchQuery, setSearchQuery] = useState<string>('');
@@ -529,7 +655,13 @@ export const DailyLiquidationView: React.FC<DailyLiquidationViewProps> = ({
     Record<string, { desconto: string; juros: string; multa: string }>
   >({});
 
-  const cacheKey = `${selectedDate}:::${includeOverdue ? 'overdue' : 'exact'}`;
+  const cacheKey = `${dayWindow.startDate}..${selectedDate}:::${
+    includeOverdue
+      ? overdueRange
+        ? `ov:${overdueRange.startDate}..${overdueRange.endDate}`
+        : 'ov:none'
+      : 'exact'
+  }`;
 
   const loadData = useCallback(
     async (forceRefresh = false) => {
@@ -560,8 +692,9 @@ export const DailyLiquidationView: React.FC<DailyLiquidationViewProps> = ({
 
       const res = await fetchDespesasPendentesLiquidacaoDiaria(sessionToken, {
         targetDate: selectedDate,
+        dayWindowStartDate: dayWindow.startDate,
         includeOverdue,
-        overdueDaysWindow: 90,
+        overdueRange,
         condominios: validCondominios,
         onProgress: (processed, total, currentName) => {
           if (activeReqIdRef.current !== reqId) return;
@@ -583,7 +716,7 @@ export const DailyLiquidationView: React.FC<DailyLiquidationViewProps> = ({
       setLoading(false);
       setLoadProgress(null);
     },
-    [sessionToken, validCondominios, selectedDate, includeOverdue, cacheKey]
+    [sessionToken, validCondominios, selectedDate, dayWindow.startDate, includeOverdue, overdueRange, cacheKey]
   );
 
   // Recarrega ao mudar data ou modo de atrasadas e zera seleção (higiene estrita)
@@ -975,8 +1108,25 @@ export const DailyLiquidationView: React.FC<DailyLiquidationViewProps> = ({
 
       // Para linhas não encontradas nas pendentes, verifica na sessão e na Superlógica se já estão liquidadas
       if (pendingLiquidatedCheck.length > 0) {
-        const dtInicio = includeOverdue ? shiftIsoDate(selectedDate, -90) : selectedDate;
-        const dtFim = selectedDate;
+        const liqRanges: Array<{ dtInicio: string; dtFim: string }> = [];
+        if (!includeOverdue || !overdueRange) {
+          liqRanges.push({ dtInicio: dayWindow.startDate, dtFim: selectedDate });
+        } else if (shiftIsoDate(overdueRange.endDate, 1) >= dayWindow.startDate) {
+          liqRanges.push({ dtInicio: overdueRange.startDate, dtFim: selectedDate });
+        } else {
+          liqRanges.push({ dtInicio: overdueRange.startDate, dtFim: overdueRange.endDate });
+          liqRanges.push({ dtInicio: dayWindow.startDate, dtFim: selectedDate });
+        }
+
+        const isVencInActivePeriod = (venc: string) => {
+          const inDay = venc >= dayWindow.startDate && venc <= selectedDate;
+          const inOv =
+            includeOverdue &&
+            overdueRange !== null &&
+            venc >= overdueRange.startDate &&
+            venc <= overdueRange.endDate;
+          return inDay || inOv;
+        };
 
         const uniqueCondoIdsToFetch = Array.from(
           new Set(
@@ -994,14 +1144,22 @@ export const DailyLiquidationView: React.FC<DailyLiquidationViewProps> = ({
           await Promise.all(
             batch.map(async (cId) => {
               try {
-                const res = await fetchDespesas(sessionToken, cId, {
-                  comStatus: 'liquidadas',
-                  filtrarpor: 'vencimento',
-                  dtInicio,
-                  dtFim,
-                  forceRefresh: true,
+                const rangeResponses = await Promise.all(
+                  liqRanges.map((rg) =>
+                    fetchDespesas(sessionToken, cId, {
+                      comStatus: 'liquidadas',
+                      filtrarpor: 'vencimento',
+                      dtInicio: rg.dtInicio,
+                      dtFim: rg.dtFim,
+                      forceRefresh: true,
+                    })
+                  )
+                );
+                const merged: DespesaItem[] = [];
+                rangeResponses.forEach((r) => {
+                  if (Array.isArray(r.despesas)) merged.push(...r.despesas);
                 });
-                const filtered = (res.despesas || []).filter((d) => {
+                const filtered = merged.filter((d) => {
                   const isLiq = Boolean(
                     d.liquidada ||
                       (d.dataLiquidacao &&
@@ -1013,8 +1171,7 @@ export const DailyLiquidationView: React.FC<DailyLiquidationViewProps> = ({
                   if (itemCondoId !== cId) return false;
                   const venc = String(d.vencimento || '').trim();
                   if (!/^\d{4}-\d{2}-\d{2}$/.test(venc)) return false;
-                  if (!includeOverdue) return venc === selectedDate;
-                  return venc >= dtInicio && venc <= dtFim;
+                  return isVencInActivePeriod(venc);
                 });
                 liquidatedByCondo.set(cId, filtered);
               } catch {
@@ -1031,10 +1188,7 @@ export const DailyLiquidationView: React.FC<DailyLiquidationViewProps> = ({
           const sessionLiq = recentlyLiquidatedRef.current.filter((entry) => {
             if (entry.item.idCondominio !== condoId) return false;
             const venc = entry.item.vencimento;
-            const dateOk = includeOverdue
-              ? venc >= dtInicio && venc <= dtFim
-              : venc === selectedDate;
-            if (!dateOk) return false;
+            if (!isVencInActivePeriod(venc)) return false;
             const vCents = Math.round((entry.item.valor || 0) * 100);
             const origCents = Math.round((entry.item.valorOriginal ?? 0) * 100);
             return vCents === grp.valorCents || origCents === grp.valorCents;
@@ -1077,7 +1231,9 @@ export const DailyLiquidationView: React.FC<DailyLiquidationViewProps> = ({
                 grp.count > neededCount
                   ? 'Linha repetida na colagem — apenas 1 despesa pendente encontrada.'
                   : includeOverdue
-                  ? `Não encontrada entre as pendentes ou liquidadas até ${formatIsoToBr(selectedDate)}.`
+                  ? `Não encontrada entre as pendentes ou liquidadas no período selecionado (${overdueScopeLabel} + ${formatIsoToBr(selectedDate)}).`
+                  : dayWindow.hasRollover
+                  ? `Não encontrada com vencimento entre ${formatIsoToBr(dayWindow.startDate)} e ${formatIsoToBr(selectedDate)}.`
                   : `Não encontrada com vencimento em ${formatIsoToBr(selectedDate)}.`,
               count: neededCount,
             });
@@ -1431,7 +1587,7 @@ export const DailyLiquidationView: React.FC<DailyLiquidationViewProps> = ({
               </button>
               <button
                 type="button"
-                onClick={() => setIncludeOverdue(true)}
+                onClick={handleEnableOverdue}
                 className={`px-2.5 py-1.5 text-xs font-medium rounded-md transition-colors inline-flex items-center gap-1 cursor-pointer whitespace-nowrap shrink-0 ${
                   includeOverdue
                     ? 'bg-white text-rose-700 font-semibold shadow-2xs'
@@ -1486,6 +1642,24 @@ export const DailyLiquidationView: React.FC<DailyLiquidationViewProps> = ({
                 {formatIsoToBr(selectedDate)}
                 {formatDateWeekday(selectedDate) ? ` (${formatDateWeekday(selectedDate)})` : ''}
               </span>
+              {dayWindow.hasRollover && (
+                <>
+                  <span aria-hidden="true">·</span>
+                  <span className="inline-flex items-center px-2 py-0.5 rounded bg-blue-50 text-blue-700 border border-blue-200/80 text-[11px] font-medium">
+                    {describeRolloverWindow(dayWindow)}
+                  </span>
+                </>
+              )}
+              {dayWindow.targetIsNonBusiness && (
+                <>
+                  <span aria-hidden="true">·</span>
+                  <span className="inline-flex items-center px-2 py-0.5 rounded bg-amber-50 text-amber-800 border border-amber-200/80 text-[11px] font-medium">
+                    {dayWindow.targetHolidayName
+                      ? `Feriado: ${dayWindow.targetHolidayName}`
+                      : 'Fim de semana'}
+                  </span>
+                </>
+              )}
               <span aria-hidden="true">·</span>
               <span>
                 <strong className="font-semibold text-slate-800">{summaryStats.total}</strong>{' '}
@@ -1507,7 +1681,7 @@ export const DailyLiquidationView: React.FC<DailyLiquidationViewProps> = ({
                 <>
                   <span aria-hidden="true">·</span>
                   <span className="font-semibold text-[#B91C1C]">
-                    {summaryStats.atrasadas} em atraso
+                    {summaryStats.atrasadas} em atraso ({overdueScopeLabel})
                   </span>
                 </>
               )}
@@ -1663,6 +1837,142 @@ export const DailyLiquidationView: React.FC<DailyLiquidationViewProps> = ({
             </button>
           )}
         </div>
+
+        {/* Seletor de Período das Atrasadas (exibido apenas quando "Incluir atrasadas" está ativo) */}
+        {includeOverdue && (
+          <div className="mt-3 pt-3 border-t border-slate-100 flex flex-wrap items-center justify-between gap-2.5 text-xs">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="inline-flex items-center gap-1.5 font-semibold text-rose-700 whitespace-nowrap">
+                <Clock className="w-3.5 h-3.5 shrink-0" />
+                <span>Período das atrasadas:</span>
+              </span>
+
+              <div className="inline-flex items-center bg-slate-100 p-0.5 rounded-lg border border-slate-200/80">
+                <button
+                  type="button"
+                  onClick={() => setOverdueScopeMode('month')}
+                  className={`px-2.5 py-1 text-xs rounded-md transition-colors cursor-pointer whitespace-nowrap ${
+                    overdueScopeMode === 'month'
+                      ? 'bg-white text-slate-900 font-semibold shadow-2xs'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  Mês específico
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setOverdueScopeMode('year')}
+                  className={`px-2.5 py-1 text-xs rounded-md transition-colors cursor-pointer whitespace-nowrap ${
+                    overdueScopeMode === 'year'
+                      ? 'bg-white text-slate-900 font-semibold shadow-2xs'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  Ano específico
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setOverdueScopeMode('days');
+                    setOverdueDaysPreset(7);
+                  }}
+                  className={`px-2.5 py-1 text-xs rounded-md transition-colors cursor-pointer whitespace-nowrap ${
+                    overdueScopeMode === 'days' && overdueDaysPreset === 7
+                      ? 'bg-white text-slate-900 font-semibold shadow-2xs'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  Últimos 7d
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setOverdueScopeMode('days');
+                    setOverdueDaysPreset(30);
+                  }}
+                  className={`px-2.5 py-1 text-xs rounded-md transition-colors cursor-pointer whitespace-nowrap ${
+                    overdueScopeMode === 'days' && overdueDaysPreset === 30
+                      ? 'bg-white text-slate-900 font-semibold shadow-2xs'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  Últimos 30d
+                </button>
+              </div>
+
+              {overdueScopeMode === 'month' && (
+                <div className="inline-flex items-center gap-1.5">
+                  <select
+                    value={overdueMonth}
+                    onChange={(e) => setOverdueMonth(Number(e.target.value))}
+                    aria-label="Mês das despesas atrasadas"
+                    className="px-2.5 py-1.5 text-xs font-medium bg-white border border-slate-200 rounded-lg text-slate-800 focus:outline-none focus:ring-2 focus:ring-blue-500 cursor-pointer"
+                  >
+                    {MONTHS_PT_LIST.map((m) => {
+                      const disabled =
+                        overdueYear === maxOverdueParts.year && m.value > maxOverdueParts.month;
+                      return (
+                        <option key={m.value} value={m.value} disabled={disabled}>
+                          {m.label}
+                        </option>
+                      );
+                    })}
+                  </select>
+                  <select
+                    value={overdueYear}
+                    onChange={(e) => {
+                      const nextYear = Number(e.target.value);
+                      setOverdueYear(nextYear);
+                      if (nextYear === maxOverdueParts.year && overdueMonth > maxOverdueParts.month) {
+                        setOverdueMonth(maxOverdueParts.month);
+                      }
+                    }}
+                    aria-label="Ano das despesas atrasadas"
+                    className="px-2.5 py-1.5 text-xs font-medium bg-white border border-slate-200 rounded-lg text-slate-800 focus:outline-none focus:ring-2 focus:ring-blue-500 tabular-nums cursor-pointer"
+                  >
+                    {overdueYearOptions.map((y) => (
+                      <option key={y} value={y}>
+                        {y}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
+
+              {overdueScopeMode === 'year' && (
+                <select
+                  value={overdueYear}
+                  onChange={(e) => setOverdueYear(Number(e.target.value))}
+                  aria-label="Ano das despesas atrasadas"
+                  className="px-2.5 py-1.5 text-xs font-medium bg-white border border-slate-200 rounded-lg text-slate-800 focus:outline-none focus:ring-2 focus:ring-blue-500 tabular-nums cursor-pointer"
+                >
+                  {overdueYearOptions.map((y) => (
+                    <option key={y} value={y}>
+                      {y}
+                    </option>
+                  ))}
+                </select>
+              )}
+            </div>
+
+            <div className="text-[11px] text-slate-500 tabular-nums">
+              {overdueRange ? (
+                <span>
+                  Atrasadas de{' '}
+                  <strong className="font-semibold text-slate-700">
+                    {formatIsoToBr(overdueRange.startDate)}
+                  </strong>{' '}
+                  a{' '}
+                  <strong className="font-semibold text-slate-700">
+                    {formatIsoToBr(overdueRange.endDate)}
+                  </strong>
+                </span>
+              ) : (
+                <span>Nenhuma data anterior disponível neste período</span>
+              )}
+            </div>
+          </div>
+        )}
       </section>
 
       {/* Barra Contextual Fixa para Liquidação em Lote */}
@@ -1788,9 +2098,17 @@ export const DailyLiquidationView: React.FC<DailyLiquidationViewProps> = ({
                 : omitEncargos && encargosCount > 0
                 ? `Os ${encargosCount} lançamentos pendentes desta data são encargos (GDF / Ministério da Fazenda) e estão ocultos pelo filtro.`
                 : includeOverdue
-                ? `Não há despesas pendentes com vencimento até ${formatIsoToBr(
-                    selectedDate
-                  )} nos últimos 90 dias.`
+                ? overdueRange
+                  ? `Não há despesas pendentes em atraso no período ${overdueScopeLabel} (${formatIsoToBr(
+                      overdueRange.startDate
+                    )} a ${formatIsoToBr(overdueRange.endDate)}) nem para ${formatIsoToBr(
+                      selectedDate
+                    )}.`
+                  : `Não há despesas pendentes para ${formatIsoToBr(selectedDate)}.`
+                : dayWindow.hasRollover
+                ? `Não há despesas pendentes com vencimento entre ${formatIsoToBr(
+                    dayWindow.startDate
+                  )} e ${formatIsoToBr(selectedDate)}.`
                 : `Não há despesas pendentes com vencimento em ${formatIsoToBr(selectedDate)}.`
             }
             actions={
@@ -1820,7 +2138,7 @@ export const DailyLiquidationView: React.FC<DailyLiquidationViewProps> = ({
                 {!includeOverdue && !hasActiveFilters && (
                   <button
                     type="button"
-                    onClick={() => setIncludeOverdue(true)}
+                    onClick={handleEnableOverdue}
                     className="px-3.5 py-2 text-xs font-semibold rounded-lg border border-slate-200 bg-white text-slate-700 hover:bg-slate-50 cursor-pointer"
                   >
                     Incluir despesas atrasadas
@@ -1984,7 +2302,11 @@ export const DailyLiquidationView: React.FC<DailyLiquidationViewProps> = ({
                           <td className="py-3 px-3 align-middle whitespace-nowrap tabular-nums">
                             <div
                               className={`text-xs font-medium ${
-                                item.isAtrasada ? 'text-[#B91C1C]' : 'text-slate-600'
+                                item.isAtrasada
+                                  ? 'text-[#B91C1C]'
+                                  : item.isRolloverNaoUtil
+                                  ? 'text-blue-700'
+                                  : 'text-slate-600'
                               }`}
                             >
                               {formatIsoToBr(item.vencimento)}
@@ -1992,6 +2314,11 @@ export const DailyLiquidationView: React.FC<DailyLiquidationViewProps> = ({
                             {item.isAtrasada && item.diasAtraso > 0 && (
                               <div className="text-[11px] text-[#B91C1C] mt-0.5">
                                 Atrasada há {item.diasAtraso}d
+                              </div>
+                            )}
+                            {!item.isAtrasada && item.isRolloverNaoUtil && item.rolloverLabel && (
+                              <div className="text-[11px] text-blue-600 mt-0.5">
+                                {item.rolloverLabel}
                               </div>
                             )}
                           </td>

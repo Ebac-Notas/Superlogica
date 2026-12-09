@@ -1,6 +1,12 @@
 import * as xlsx from 'xlsx';
 import type { PaystubRow, PaystubTotals, BatchExtractionResult } from './types';
-import { calculateTotals, normalizeText, parseCurrency, adjustPaystubValues } from './calculations';
+import {
+  calculateTotals,
+  classify13thRow,
+  normalizeText,
+  parseCurrency,
+  adjustPaystubValues,
+} from './calculations';
 
 export const buildExcel = (rows: PaystubRow[], totals: PaystubTotals): Blob => {
   const wb = xlsx.utils.book_new();
@@ -86,14 +92,10 @@ export const buildExcel = (rows: PaystubRow[], totals: PaystubTotals): Blob => {
     const descValue = normalizeText(originalDesc);
     let rowFontColor = null;
 
-    const isTarget13th = descValue.includes('adiantamento de 13o') || descValue.includes('13o salario');
-    const isIgnored13thDiscount =
-      descValue.includes('inss') ||
-      descValue.replace(/\./g, '').includes('irrf') ||
-      descValue.includes('pensao alimenticia');
-    const isExcludedAdiantamento = descValue.includes('desconto de adiantamento de');
+    const rowObj = rows[R - dataStartRow];
+    const is13thRow = rowObj ? classify13thRow(rowObj) !== 'none' : false;
 
-    if (isTarget13th && !isIgnored13thDiscount && !isExcludedAdiantamento) {
+    if (is13thRow) {
       rowFontColor = { rgb: '0070C0' };
     } else if (descValue.includes('cesta')) {
       rowFontColor = { rgb: '7030A0' };

@@ -40,6 +40,7 @@ export interface FolhaDocumentItem {
   salarioOverride?: number;
   alimentacaoOverride?: number;
   transporteOverride?: number;
+  decimoTerceiroOverride?: number;
   vencimentoOverride?: string;
   // Status de envio direto para a Superlógica
   selected: boolean;

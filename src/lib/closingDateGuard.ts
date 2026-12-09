@@ -309,11 +309,7 @@ export function getDespesaClosedPeriodBlockReason(
   const dtVenc = parseClosingOrApiDateToIso(
     despesa.vencimento || raw.dt_vencimento_pdes || raw.DT_VENCIMENTO_PDES || raw.dt_vencimento_des
   );
-  const dtDesp = parseClosingOrApiDateToIso(
-    despesa.dataDespesa || raw.dt_despesa_des || raw.DT_DESPESA_DES || raw.dt_emissao_pdes
-  );
   const isLiq = Boolean(despesa.liquidada || dtLiq);
-  const isParcelScoped = options?.scope === 'parcela' || isInstallmentExpense(despesa);
 
   if (operation === 'estornar') {
     if (dtLiq && dtLiq <= closingIso) {
@@ -338,14 +334,8 @@ export function getDespesaClosedPeriodBlockReason(
     if (isLiq && dtLiq && dtLiq <= closingIso) {
       return `Edição bloqueada: despesa liquidada em ${formatIsoDateBR(dtLiq)}, anterior ou igual ao fechamento contábil (${closingMonth} · até ${closingBR}).`;
     }
-    if (dtVenc && dtVenc <= closingIso) {
-      return `Edição bloqueada: vencimento em ${formatIsoDateBR(dtVenc)} está em período contábil fechado (${closingMonth} · até ${closingBR}).`;
-    }
-    // Em despesas parceladas, parcelas futuras em aberto (vencimento > fechamento e não liquidadas)
-    // podem ser editadas/remanejadas em modo parcela mesmo quando a data de emissão original (DT_DESPESA_DES)
-    // estiver em um mês anterior já fechado.
-    if (dtDesp && dtDesp <= closingIso && !(isParcelScoped && !isLiq && dtVenc && dtVenc > closingIso)) {
-      return `Edição bloqueada: data da despesa (${formatIsoDateBR(dtDesp)}) está em período contábil fechado (${closingMonth} · até ${closingBR}).`;
+    if (isLiq && !dtLiq && dtVenc && dtVenc <= closingIso) {
+      return `Edição bloqueada: despesa liquidada em período contábil fechado (${closingMonth} · até ${closingBR}).`;
     }
     return null;
   }
@@ -354,14 +344,11 @@ export function getDespesaClosedPeriodBlockReason(
     if (isLiq && dtLiq && dtLiq <= closingIso) {
       return `Exclusão bloqueada: despesa liquidada em período contábil fechado (${closingMonth} · até ${closingBR}).`;
     }
+    if (isLiq && !dtLiq && dtVenc && dtVenc <= closingIso) {
+      return `Exclusão bloqueada: despesa liquidada em período contábil fechado (${closingMonth} · até ${closingBR}).`;
+    }
     if (isLiq && options?.scope === 'parcela') {
       return 'Exclusão bloqueada: parcelas já liquidadas não podem ser excluídas.';
-    }
-    if (dtVenc && dtVenc <= closingIso) {
-      return `Exclusão bloqueada: vencimento em ${formatIsoDateBR(dtVenc)} pertence a período contábil fechado (${closingMonth} · até ${closingBR}).`;
-    }
-    if (dtDesp && dtDesp <= closingIso && !(isParcelScoped && !isLiq && dtVenc && dtVenc > closingIso)) {
-      return `Exclusão bloqueada: data da despesa (${formatIsoDateBR(dtDesp)}) pertence a período contábil fechado (${closingMonth} · até ${closingBR}).`;
     }
     return null;
   }
@@ -374,7 +361,8 @@ export function getDespesaClosedPeriodBlockReason(
 }
 
 /**
- * Avalia se uma parcela individual (DespesaParcelaResumo) está bloqueada por liquidação ou período fechado.
+ * Avalia se uma parcela individual (DespesaParcelaResumo) está bloqueada por liquidação.
+ * Parcelas em aberto podem ter vencimento em mês fechado (apenas a liquidação dentro de mês fechado é bloqueada).
  */
 export function getParcelaClosedPeriodBlockReason(
   parcela: {
@@ -382,12 +370,11 @@ export function getParcelaClosedPeriodBlockReason(
     dataLiquidacao?: string;
     vencimento?: string;
   } | null | undefined,
-  closingDateIso: string | null | undefined,
+  _closingDateIso: string | null | undefined,
   operation: 'editar' | 'excluir'
 ): string | null {
   if (!parcela) return 'Parcela inválida.';
   const dtLiq = parseClosingOrApiDateToIso(parcela.dataLiquidacao);
-  const dtVenc = parseClosingOrApiDateToIso(parcela.vencimento);
   const isLiq = Boolean(parcela.liquidada || dtLiq);
 
   if (isLiq) {
@@ -395,15 +382,6 @@ export function getParcelaClosedPeriodBlockReason(
     return operation === 'excluir'
       ? `Exclusão bloqueada: parcela já liquidada${liqNote}.`
       : `Edição bloqueada: parcela já liquidada${liqNote}.`;
-  }
-
-  const closingIso = parseClosingOrApiDateToIso(closingDateIso);
-  if (closingIso && dtVenc && dtVenc <= closingIso) {
-    const closingBR = formatIsoDateBR(closingIso);
-    const closingMonth = formatClosingMonthShort(closingIso);
-    return operation === 'excluir'
-      ? `Exclusão bloqueada: vencimento (${formatIsoDateBR(dtVenc)}) está em período contábil fechado (${closingMonth} · até ${closingBR}).`
-      : `Edição bloqueada: vencimento (${formatIsoDateBR(dtVenc)}) está em período contábil fechado (${closingMonth} · até ${closingBR}).`;
   }
 
   return null;

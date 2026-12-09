@@ -6,6 +6,8 @@ export interface ClassificationPdfData {
   salario: number;
   alimentacao: number;
   transporte: number;
+  decimoTerceiro?: number;
+  decimoTerceiroRef?: string;
 }
 
 export interface PdfBlockOffsets {
@@ -33,17 +35,20 @@ export const drawClassificationBlock = (
   offsets: PdfBlockOffsets = DEFAULT_PDF_OFFSETS
 ) => {
   const { leftMm, topMm, widthMm, heightMm } = offsets;
+  const hasDecimoTerceiro = (data.decimoTerceiro ?? 0) > 0;
   const rowHeight = heightMm / 7;
+  const effectiveHeightMm = hasDecimoTerceiro ? rowHeight * 9 : heightMm;
+  const effectiveTopMm = hasDecimoTerceiro ? Math.max(10, topMm - 2 * rowHeight) : topMm;
   const paddingX = 1.5;
   const fontSize = 10;
 
   doc.setDrawColor(0, 0, 0);
   doc.setLineWidth(0.25);
-  doc.rect(leftMm, topMm, widthMm, heightMm, 'S');
+  doc.rect(leftMm, effectiveTopMm, widthMm, effectiveHeightMm, 'S');
   doc.setTextColor(0, 0, 0);
 
-  const getRowBaseline = (rowIndex: number) => {
-    return topMm + rowIndex * rowHeight + rowHeight / 2 + (fontSize * 0.35) / 2;
+  const getRowBaseline = (rowIndex: number, customFontSize = fontSize) => {
+    return effectiveTopMm + rowIndex * rowHeight + rowHeight / 2 + (customFontSize * 0.35) / 2;
   };
 
   // Row 1: Header fixo
@@ -52,7 +57,7 @@ export const drawClassificationBlock = (
   doc.text('EBAC - Classificação', leftMm + paddingX, getRowBaseline(0));
 
   doc.setDrawColor(180, 180, 180);
-  doc.line(leftMm, topMm + rowHeight, leftMm + widthMm, topMm + rowHeight);
+  doc.line(leftMm, effectiveTopMm + rowHeight, leftMm + widthMm, effectiveTopMm + rowHeight);
 
   // Row 2: Salários
   doc.setDrawColor(0, 0, 0);
@@ -69,7 +74,7 @@ export const drawClassificationBlock = (
   doc.text('R$', leftMm + paddingX + refWidthSal + 2.5, getRowBaseline(2));
   doc.text(formatCurrency(data.salario), leftMm + widthMm - paddingX, getRowBaseline(2), { align: 'right' });
 
-  doc.line(leftMm, topMm + 3 * rowHeight, leftMm + widthMm, topMm + 3 * rowHeight);
+  doc.line(leftMm, effectiveTopMm + 3 * rowHeight, leftMm + widthMm, effectiveTopMm + 3 * rowHeight);
 
   // Row 4: Vale Alimentação
   doc.setFont('helvetica', 'bold');
@@ -85,7 +90,7 @@ export const drawClassificationBlock = (
   doc.text('R$', leftMm + paddingX + refWidthAlim + 2.5, getRowBaseline(4));
   doc.text(formatCurrency(data.alimentacao), leftMm + widthMm - paddingX, getRowBaseline(4), { align: 'right' });
 
-  doc.line(leftMm, topMm + 5 * rowHeight, leftMm + widthMm, topMm + 5 * rowHeight);
+  doc.line(leftMm, effectiveTopMm + 5 * rowHeight, leftMm + widthMm, effectiveTopMm + 5 * rowHeight);
 
   // Row 6: Vale Transporte
   doc.setFont('helvetica', 'bold');
@@ -100,6 +105,27 @@ export const drawClassificationBlock = (
   const refWidthTrans = doc.getTextWidth(refTextTrans);
   doc.text('R$', leftMm + paddingX + refWidthTrans + 2.5, getRowBaseline(6));
   doc.text(formatCurrency(data.transporte), leftMm + widthMm - paddingX, getRowBaseline(6), { align: 'right' });
+
+  // Bloco condicional (4º bloco): 13º Salário — incluído apenas quando houver 13º na folha
+  if (hasDecimoTerceiro) {
+    doc.line(leftMm, effectiveTopMm + 7 * rowHeight, leftMm + widthMm, effectiveTopMm + 7 * rowHeight);
+
+    // Row 8: 13º Salário
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(fontSize);
+    doc.text('13º Salário', leftMm + paddingX, getRowBaseline(7));
+
+    // Row 9: Ref (mesma referência da folha) + R$ + Valor 13º
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(fontSize);
+    const refText13 = `Ref.:  ${data.decimoTerceiroRef || data.salarioRef || 'Ausente'}`;
+    doc.text(refText13, leftMm + paddingX, getRowBaseline(8));
+    const refWidth13 = doc.getTextWidth(refText13);
+    doc.text('R$', leftMm + paddingX + refWidth13 + 2.5, getRowBaseline(8));
+    doc.text(formatCurrency(data.decimoTerceiro ?? 0), leftMm + widthMm - paddingX, getRowBaseline(8), {
+      align: 'right',
+    });
+  }
 };
 
 export const exportClassificationPdf = (

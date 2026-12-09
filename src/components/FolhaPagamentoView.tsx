@@ -38,6 +38,7 @@ import {
 import type { FolhaDocumentItem, BatchExtractionResult } from '../lib/folha/types';
 import {
   calculateTotals,
+  classify13thRow,
   calculateReferences,
   calculateFullReferences,
   getDefaultReferenceMonth,
@@ -46,6 +47,8 @@ import {
   adjustPaystubValuesForPdf,
   formatWindowsSearchQuery,
   normalizeText,
+  type DecimoTerceiroTipo,
+  type DecimoTerceiroItem,
 } from '../lib/folha/calculations';
 import {
   processPdf,
@@ -93,7 +96,14 @@ interface ComputedFolhaValues {
   rawAlimentacao: number;
   rawTransporte: number;
   decimoTerceiro: number;
+  decimoTerceiroBruto: number;
+  decimoTerceiroDeducoes: number;
+  decimoTerceiroTipo: DecimoTerceiroTipo;
+  decimoTerceiroComplemento: string;
+  decimoTerceiroItens: DecimoTerceiroItem[];
   hasDecimoTerceiro: boolean;
+  isFolhaExclusiva13: boolean;
+  diferencaConferencia13: number;
   // Valores exatos da regra de classificação (PDF + Rateio Contábil)
   salario: number;
   alimentacao: number;
@@ -110,7 +120,14 @@ const computeFolhaValues = (doc: FolhaDocumentItem): ComputedFolhaValues => {
       rawAlimentacao: 0,
       rawTransporte: 0,
       decimoTerceiro: 0,
+      decimoTerceiroBruto: 0,
+      decimoTerceiroDeducoes: 0,
+      decimoTerceiroTipo: 'none',
+      decimoTerceiroComplemento: '',
+      decimoTerceiroItens: [],
       hasDecimoTerceiro: false,
+      isFolhaExclusiva13: false,
+      diferencaConferencia13: 0,
       salario: 0,
       alimentacao: 0,
       transporte: 0,
@@ -120,20 +137,33 @@ const computeFolhaValues = (doc: FolhaDocumentItem): ComputedFolhaValues => {
     };
   }
 
-  const { alimentacaoSum, transporteSum, decimoTerceiroSum, decimoTerceiroValues } = calculateTotals(
-    doc.result.rows
-  );
-  const hasDecimoTerceiro = decimoTerceiroValues.length > 0 || decimoTerceiroSum !== 0;
+  const {
+    alimentacaoSum,
+    transporteSum,
+    decimoTerceiroSum,
+    decimoTerceiroBruto,
+    decimoTerceiroDeducoes,
+    decimoTerceiroTipo,
+    decimoTerceiroComplemento,
+    decimoTerceiroItens,
+  } = calculateTotals(doc.result.rows);
+
   const rawSalarioLiquido = doc.result.totals['Salário Líquido Total']
     ? parseCurrency(doc.result.totals['Salário Líquido Total'])
     : 0;
 
-  const adjusted = adjustPaystubValuesForPdf(rawSalarioLiquido, alimentacaoSum, transporteSum);
+  const adjusted = adjustPaystubValuesForPdf(
+    rawSalarioLiquido,
+    alimentacaoSum,
+    transporteSum,
+    decimoTerceiroSum
+  );
 
   const hasManualOverride =
     doc.salarioOverride !== undefined ||
     doc.alimentacaoOverride !== undefined ||
-    doc.transporteOverride !== undefined;
+    doc.transporteOverride !== undefined ||
+    doc.decimoTerceiroOverride !== undefined;
 
   const salario = round2(doc.salarioOverride !== undefined ? doc.salarioOverride : adjusted.salario);
   const alimentacao = round2(
@@ -142,17 +172,37 @@ const computeFolhaValues = (doc: FolhaDocumentItem): ComputedFolhaValues => {
   const transporte = round2(
     doc.transporteOverride !== undefined ? doc.transporteOverride : adjusted.transporte
   );
+  const decimoTerceiro = round2(
+    doc.decimoTerceiroOverride !== undefined ? doc.decimoTerceiroOverride : adjusted.decimoTerceiro
+  );
+
+  const hasDecimoTerceiro = decimoTerceiroTipo !== 'none' || decimoTerceiro > 0;
+  const isFolhaExclusiva13 =
+    hasDecimoTerceiro && salario === 0 && alimentacao === 0 && transporte === 0;
+  const diferencaConferencia13 = isFolhaExclusiva13
+    ? round2(rawSalarioLiquido - decimoTerceiroSum)
+    : 0;
 
   const totalRateio = round2(
-    Math.max(0, salario) + Math.max(0, alimentacao) + Math.max(0, transporte)
+    Math.max(0, salario) +
+      Math.max(0, alimentacao) +
+      Math.max(0, transporte) +
+      Math.max(0, decimoTerceiro)
   );
 
   return {
     rawSalarioLiquido: round2(rawSalarioLiquido),
     rawAlimentacao: round2(alimentacaoSum),
     rawTransporte: round2(transporteSum),
-    decimoTerceiro: round2(decimoTerceiroSum),
+    decimoTerceiro,
+    decimoTerceiroBruto: round2(decimoTerceiroBruto),
+    decimoTerceiroDeducoes: round2(decimoTerceiroDeducoes),
+    decimoTerceiroTipo,
+    decimoTerceiroComplemento,
+    decimoTerceiroItens,
     hasDecimoTerceiro,
+    isFolhaExclusiva13,
+    diferencaConferencia13,
     salario,
     alimentacao,
     transporte,
@@ -170,6 +220,7 @@ export const FolhaPagamentoView: React.FC<FolhaPagamentoViewProps> = ({
 }) => {
   // Sub-aba do módulo: Lançamentos vs Classificação (Impressão PDF)
   const [activeSubTab, setActiveSubTab] = useState<'lancamentos' | 'classificacao'>('lancamentos');
+  const [classificacaoViewTab, setClassificacaoViewTab] = useState<'disponiveis' | 'ignorados'>('disponiveis');
 
   // Documentos PDF processados (compartilhados entre Lançamentos e Classificação)
   const [docs, setDocs] = useState<FolhaDocumentItem[]>([]);
@@ -208,6 +259,7 @@ export const FolhaPagamentoView: React.FC<FolhaPagamentoViewProps> = ({
   const [editSalario, setEditSalario] = useState<string>('');
   const [editAlimentacao, setEditAlimentacao] = useState<string>('');
   const [editTransporte, setEditTransporte] = useState<string>('');
+  const [editDecimoTerceiro, setEditDecimoTerceiro] = useState<string>('');
   const [editVencimento, setEditVencimento] = useState<string>('');
 
   // Envio direto em lote para a Superlógica
@@ -289,11 +341,10 @@ export const FolhaPagamentoView: React.FC<FolhaPagamentoViewProps> = ({
           statusEnvio: 'pendente',
         };
         const computed = computeFolhaValues(tempDoc);
-        // Desmarca automaticamente se salário negativo, 13º detectado ou sem condomínio identificado
+        // Desmarca automaticamente se salário negativo ou sem condomínio identificado
         tempDoc.selected =
           Boolean(matched.condominioId) &&
           !computed.isSalarioNegativo &&
-          !computed.hasDecimoTerceiro &&
           computed.totalRateio > 0;
         newlyParsed.push(tempDoc);
       } catch (err: any) {
@@ -375,20 +426,11 @@ export const FolhaPagamentoView: React.FC<FolhaPagamentoViewProps> = ({
     });
   }, [docs, computedMap]);
 
-  // Folhas com 13º salário detectado (bloqueadas para lançamento Superlógica e PDF de classificação)
-  const decimoTerceiroDocs = useMemo(() => {
-    return docs.filter((d) => {
-      if (!d.result) return false;
-      const calc = computedMap.get(d.id);
-      return Boolean(calc?.hasDecimoTerceiro);
-    });
-  }, [docs, computedMap]);
-
   // Verifica se o documento está apto a ser lançado
   const isDocLaunchReady = (doc: FolhaDocumentItem): boolean => {
     if (!doc.result || doc.statusEnvio === 'sucesso') return false;
     const calc = computedMap.get(doc.id);
-    if (!calc || calc.isSalarioNegativo || calc.hasDecimoTerceiro || calc.totalRateio <= 0) return false;
+    if (!calc || calc.isSalarioNegativo || calc.totalRateio <= 0) return false;
     if (!doc.condominioId || doc.condominioId === '-1' || doc.condominioId === '0') return false;
     const venc = doc.vencimentoOverride || vencimentoGlobal;
     if (!venc) return false;
@@ -403,6 +445,7 @@ export const FolhaPagamentoView: React.FC<FolhaPagamentoViewProps> = ({
     let totalSalario = 0;
     let totalAlimentacao = 0;
     let totalTransporte = 0;
+    let totalDecimoTerceiro = 0;
     let totalLiquido = 0;
 
     docs.forEach((d) => {
@@ -413,7 +456,6 @@ export const FolhaPagamentoView: React.FC<FolhaPagamentoViewProps> = ({
         !d.result ||
         !d.condominioId ||
         Boolean(calc?.isSalarioNegativo) ||
-        Boolean(calc?.hasDecimoTerceiro) ||
         (calc?.totalRateio ?? 0) <= 0 ||
         (d.condominioId && duplicateCondoIds.has(d.condominioId));
 
@@ -424,6 +466,7 @@ export const FolhaPagamentoView: React.FC<FolhaPagamentoViewProps> = ({
         totalSalario += Math.max(0, calc.salario);
         totalAlimentacao += Math.max(0, calc.alimentacao);
         totalTransporte += Math.max(0, calc.transporte);
+        totalDecimoTerceiro += Math.max(0, calc.decimoTerceiro);
         totalLiquido += calc.totalRateio;
       }
     });
@@ -436,6 +479,7 @@ export const FolhaPagamentoView: React.FC<FolhaPagamentoViewProps> = ({
       totalSalario: round2(totalSalario),
       totalAlimentacao: round2(totalAlimentacao),
       totalTransporte: round2(totalTransporte),
+      totalDecimoTerceiro: round2(totalDecimoTerceiro),
       totalLiquido: round2(totalLiquido),
     };
   }, [docs, computedMap, duplicateCondoIds]);
@@ -450,7 +494,6 @@ export const FolhaPagamentoView: React.FC<FolhaPagamentoViewProps> = ({
         !d.result ||
         !d.condominioId ||
         Boolean(calc?.isSalarioNegativo) ||
-        Boolean(calc?.hasDecimoTerceiro) ||
         (calc?.totalRateio ?? 0) <= 0 ||
         isDuplicate ||
         d.statusEnvio === 'erro';
@@ -522,7 +565,6 @@ export const FolhaPagamentoView: React.FC<FolhaPagamentoViewProps> = ({
           condo &&
           d.result &&
           !calc.isSalarioNegativo &&
-          !calc.hasDecimoTerceiro &&
           calc.totalRateio > 0 &&
           d.statusEnvio !== 'sucesso'
         ) {
@@ -542,6 +584,7 @@ export const FolhaPagamentoView: React.FC<FolhaPagamentoViewProps> = ({
     setDocs([]);
     setExpandedIds({});
     setExpandedRubricasPdf({});
+    setClassificacaoViewTab('disponiveis');
     setEditingId(null);
     setSubmitSummary(null);
     setUploadNotice(null);
@@ -555,6 +598,7 @@ export const FolhaPagamentoView: React.FC<FolhaPagamentoViewProps> = ({
     setEditSalario(String(calc ? calc.salario.toFixed(2) : '0.00'));
     setEditAlimentacao(String(calc ? calc.alimentacao.toFixed(2) : '0.00'));
     setEditTransporte(String(calc ? calc.transporte.toFixed(2) : '0.00'));
+    setEditDecimoTerceiro(String(calc ? calc.decimoTerceiro.toFixed(2) : '0.00'));
     setEditVencimento(doc.vencimentoOverride || vencimentoGlobal);
     setExpandedIds((prev) => ({ ...prev, [doc.id]: true }));
   };
@@ -575,24 +619,29 @@ export const FolhaPagamentoView: React.FC<FolhaPagamentoViewProps> = ({
     const sal = round2(parseEditNumber(editSalario));
     const alim = round2(Math.max(0, parseEditNumber(editAlimentacao)));
     const trans = round2(Math.max(0, parseEditNumber(editTransporte)));
+    const decimo = round2(Math.max(0, parseEditNumber(editDecimoTerceiro)));
     const venc = editVencimento.trim();
 
     setDocs((prev) =>
       prev.map((d) => {
         if (d.id !== docId) return d;
+        const prevCalc = computedMap.get(d.id);
+        const shouldSetDecimoOverride =
+          Boolean(prevCalc?.hasDecimoTerceiro) ||
+          decimo > 0 ||
+          d.decimoTerceiroOverride !== undefined;
         const nextDoc: FolhaDocumentItem = {
           ...d,
           salarioOverride: sal,
           alimentacaoOverride: alim,
           transporteOverride: trans,
+          decimoTerceiroOverride: shouldSetDecimoOverride ? decimo : undefined,
           vencimentoOverride: venc && venc !== vencimentoGlobal ? venc : undefined,
         };
-        const calc = computeFolhaValues(nextDoc);
         if (
           nextDoc.condominioId &&
-          !calc.hasDecimoTerceiro &&
           sal >= 0 &&
-          sal + alim + trans > 0 &&
+          sal + alim + trans + decimo > 0 &&
           nextDoc.statusEnvio !== 'sucesso'
         ) {
           nextDoc.selected = true;
@@ -638,12 +687,22 @@ export const FolhaPagamentoView: React.FC<FolhaPagamentoViewProps> = ({
         grupoSaldo: 'Ordinário',
       });
     }
+    if (calc.decimoTerceiro > 0) {
+      list.push({
+        conta: '2.1.3',
+        descricao: '13o. Salário',
+        complemento: calc.decimoTerceiroComplemento,
+        valor: round2(calc.decimoTerceiro),
+        idGrupoSaldo: '1',
+        grupoSaldo: 'Ordinário',
+      });
+    }
     return list;
   };
 
   // Envio direto para a Superlógica (sem precisar exportar/reimportar planilha)
   const executeBatchLaunch = async () => {
-    const targets = selectedReadyDocs.filter((d) => !computedMap.get(d.id)?.hasDecimoTerceiro);
+    const targets = selectedReadyDocs;
     if (targets.length === 0 || isSubmitting) return;
 
     setShowDuplicateConfirm(false);
@@ -694,12 +753,16 @@ export const FolhaPagamentoView: React.FC<FolhaPagamentoViewProps> = ({
         }
 
         const primaryAp = apropriacoes[0];
+        const primaryDescricaoDes =
+          primaryAp.conta === '2.1.3'
+            ? primaryAp.complemento
+            : primaryAp.complemento || salarioRefFull;
         const res = await submitDespesa(sessionToken, {
           ID_CONDOMINIO_COND: target.condominioId,
           ID_PLANODECONTAS_PLC: primaryAp.conta,
           ST_CONTA_CONT: primaryAp.conta,
           ST_DESCRICAO_CONT: primaryAp.descricao || primaryAp.conta,
-          ST_DESCRICAO_DES: primaryAp.complemento || salarioRefFull,
+          ST_DESCRICAO_DES: primaryDescricaoDes,
           ID_GRUPOSALDO_GS: '1',
           ST_NOMEGRUPOSALDO_GS: 'Ordinário',
           ST_NOME_CON: fornecedorFinal,
@@ -795,16 +858,20 @@ export const FolhaPagamentoView: React.FC<FolhaPagamentoViewProps> = ({
       salario: calc?.salario ?? 0,
       alimentacao: calc?.alimentacao ?? 0,
       transporte: calc?.transporte ?? 0,
+      decimoTerceiro: calc?.decimoTerceiro ?? 0,
+      decimoTerceiroRef: salarioRef,
     };
   };
 
   const handleExportSinglePdf = (doc: FolhaDocumentItem) => {
-    if (!doc.result || computedMap.get(doc.id)?.hasDecimoTerceiro) return;
+    if (!doc.result || computedMap.get(doc.id)?.isFolhaExclusiva13) return;
     exportClassificationPdf(doc.fileName, buildPdfDataForDoc(doc));
   };
 
   const handleExportBatchPdf = () => {
-    const valid = docs.filter((d) => d.result !== null && !computedMap.get(d.id)?.hasDecimoTerceiro);
+    const valid = docs.filter(
+      (d) => d.result !== null && !computedMap.get(d.id)?.isFolhaExclusiva13
+    );
     if (valid.length === 0) return;
     exportBatchClassificationPdf(
       valid.map((d) => ({
@@ -849,8 +916,12 @@ export const FolhaPagamentoView: React.FC<FolhaPagamentoViewProps> = ({
 
   const extractedDocs = useMemo(() => docs.filter((d) => d.result !== null), [docs]);
   const pdfEligibleDocs = useMemo(
-    () => docs.filter((d) => d.result !== null && !computedMap.get(d.id)?.hasDecimoTerceiro),
-    [docs, computedMap]
+    () => extractedDocs.filter((d) => !computedMap.get(d.id)?.isFolhaExclusiva13),
+    [extractedDocs, computedMap]
+  );
+  const pdfIgnoredDocs = useMemo(
+    () => extractedDocs.filter((d) => Boolean(computedMap.get(d.id)?.isFolhaExclusiva13)),
+    [extractedDocs, computedMap]
   );
 
   return (
@@ -868,7 +939,7 @@ export const FolhaPagamentoView: React.FC<FolhaPagamentoViewProps> = ({
                   Folha de Pagamento
                 </h1>
                 <p className="text-xs text-slate-500">
-                  Leitura de PDFs Nasajon com rateio automático (2.1.1, 2.1.14 e 2.1.12), lançamento direto e classificação em PDF.
+                  Leitura de PDFs Nasajon com rateio automático (2.1.1, 2.1.14, 2.1.12 e 2.1.3), lançamento direto e classificação em PDF.
                 </p>
               </div>
             </div>
@@ -1085,22 +1156,6 @@ export const FolhaPagamentoView: React.FC<FolhaPagamentoViewProps> = ({
         </div>
       )}
 
-      {/* Alerta Condicional de 13º Salário — bloqueia lançamento na Superlógica e criação de PDF de classificação */}
-      {decimoTerceiroDocs.length > 0 && (
-        <div className="p-4 rounded-2xl bg-amber-50 border-2 border-amber-300 text-amber-950 space-y-1.5 shadow-2xs">
-          <div className="flex items-center gap-2 text-xs font-bold text-amber-900">
-            <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0" />
-            <span>
-              13º Salário detectado ({decimoTerceiroDocs.length}{' '}
-              {decimoTerceiroDocs.length === 1 ? 'folha bloqueada' : 'folhas bloqueadas'} para lançamento e PDF)
-            </span>
-          </div>
-          <p className="text-xs text-amber-900 leading-relaxed">
-            Foi detectado que as folhas{' '}
-            <strong>{decimoTerceiroDocs.map((d) => d.fileName).join(', ')}</strong> importadas possuem 13º salário, porém esse módulo ainda não foi implementado. Realize a classificação ou lançamento de forma manual.
-          </p>
-        </div>
-      )}
 
       {/* ===================================================================== */}
       {/* ABA 1: LANÇAMENTOS (Conferência Dinâmica + Envio Direto Superlógica)  */}
@@ -1234,7 +1289,11 @@ export const FolhaPagamentoView: React.FC<FolhaPagamentoViewProps> = ({
           {docs.length > 0 && (
             <>
               {/* Resumo Financeiro da Conferência */}
-              <div className="grid grid-cols-2 lg:grid-cols-5 gap-3">
+              <div
+                className={`grid grid-cols-2 gap-3 ${
+                  metrics.totalDecimoTerceiro > 0 ? 'lg:grid-cols-6' : 'lg:grid-cols-5'
+                }`}
+              >
                 <div className="bg-white rounded-xl border border-slate-200 p-3.5">
                   <span className="text-[11px] font-medium text-slate-500 block">Folhas no lote</span>
                   <span className="text-lg font-bold text-slate-900 tabular-nums mt-0.5 block">
@@ -1272,7 +1331,22 @@ export const FolhaPagamentoView: React.FC<FolhaPagamentoViewProps> = ({
                   </span>
                 </div>
 
-                <div className="col-span-2 lg:col-span-1 bg-slate-900 text-white rounded-xl p-3.5">
+                {metrics.totalDecimoTerceiro > 0 && (
+                  <div className="bg-sky-50/70 rounded-xl border border-sky-200 p-3.5">
+                    <span className="text-[11px] font-semibold text-sky-700 block">
+                      2.1.3 13º Salário
+                    </span>
+                    <span className="text-base font-bold text-sky-950 font-mono tabular-nums mt-0.5 block">
+                      {formatBrl(metrics.totalDecimoTerceiro)}
+                    </span>
+                  </div>
+                )}
+
+                <div
+                  className={`${
+                    metrics.totalDecimoTerceiro > 0 ? '' : 'col-span-2 lg:col-span-1'
+                  } bg-slate-900 text-white rounded-xl p-3.5`}
+                >
                   <span className="text-[11px] font-medium text-slate-300 block">Total Líquido</span>
                   <span className="text-base font-bold font-mono tabular-nums mt-0.5 block">
                     {formatBrl(metrics.totalLiquido)}
@@ -1448,7 +1522,13 @@ export const FolhaPagamentoView: React.FC<FolhaPagamentoViewProps> = ({
                                   )}
                                   {calc.decimoTerceiro > 0 && (
                                     <span className="px-1.5 py-0.5 rounded text-[10px] font-semibold bg-sky-50 text-sky-700 border border-sky-200">
-                                      13º: {formatBrl(calc.decimoTerceiro)}
+                                      2.1.3{' '}
+                                      {calc.decimoTerceiroTipo === 'adiantamento'
+                                        ? '13º Adiant.'
+                                        : calc.decimoTerceiroTipo === 'segunda_parcela'
+                                        ? '13º 2ª Parc.'
+                                        : '13º'}
+                                      : {formatBrl(calc.decimoTerceiro)}
                                     </span>
                                   )}
                                 </div>
@@ -1479,8 +1559,20 @@ export const FolhaPagamentoView: React.FC<FolhaPagamentoViewProps> = ({
                             {/* Valores de Rateio */}
                             <div className="lg:col-span-1 flex lg:block justify-between text-xs font-mono tabular-nums lg:text-right">
                               <span className="lg:hidden text-slate-500 font-sans">2.1.1 Salários:</span>
-                              <span className={calc.isSalarioNegativo ? 'text-rose-700 font-bold' : 'text-slate-700'}>
-                                {doc.result ? formatBrl(calc.salario) : '—'}
+                              <span
+                                className={
+                                  calc.isSalarioNegativo
+                                    ? 'text-rose-700 font-bold'
+                                    : calc.salario > 0
+                                    ? 'text-slate-700'
+                                    : 'text-slate-400'
+                                }
+                              >
+                                {doc.result
+                                  ? calc.salario === 0 && calc.decimoTerceiro > 0
+                                    ? 'Ausente'
+                                    : formatBrl(calc.salario)
+                                  : '—'}
                               </span>
                             </div>
 
@@ -1530,14 +1622,6 @@ export const FolhaPagamentoView: React.FC<FolhaPagamentoViewProps> = ({
                                 >
                                   <XCircle className="w-3.5 h-3.5" />
                                   <span>Erro leitura</span>
-                                </span>
-                              ) : calc.hasDecimoTerceiro ? (
-                                <span
-                                  title="Folha com 13º salário detectado — lançamento e PDF bloqueados até a implementação da regra"
-                                  className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-semibold bg-amber-100 text-amber-900 border border-amber-300"
-                                >
-                                  <AlertTriangle className="w-3.5 h-3.5" />
-                                  <span>13º bloqueado</span>
                                 </span>
                               ) : calc.isSalarioNegativo ? (
                                 <span className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-semibold bg-rose-50 text-rose-700 border border-rose-200">
@@ -1626,7 +1710,13 @@ export const FolhaPagamentoView: React.FC<FolhaPagamentoViewProps> = ({
                                       <X className="w-4 h-4" />
                                     </button>
                                   </div>
-                                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+                                  <div
+                                    className={`grid grid-cols-2 gap-2.5 ${
+                                      calc.hasDecimoTerceiro || doc.decimoTerceiroOverride !== undefined
+                                        ? 'sm:grid-cols-5'
+                                        : 'sm:grid-cols-4'
+                                    }`}
+                                  >
                                     <div>
                                       <label className="block text-[11px] font-medium text-slate-600 mb-1">
                                         2.1.1 Salários (R$)
@@ -1660,6 +1750,19 @@ export const FolhaPagamentoView: React.FC<FolhaPagamentoViewProps> = ({
                                         className="w-full px-2.5 py-1.5 text-xs border border-slate-300 rounded-lg font-mono"
                                       />
                                     </div>
+                                    {(calc.hasDecimoTerceiro || doc.decimoTerceiroOverride !== undefined) && (
+                                      <div>
+                                        <label className="block text-[11px] font-medium text-sky-700 mb-1">
+                                          2.1.3 13º Salário (R$)
+                                        </label>
+                                        <input
+                                          type="text"
+                                          value={editDecimoTerceiro}
+                                          onChange={(e) => setEditDecimoTerceiro(e.target.value)}
+                                          className="w-full px-2.5 py-1.5 text-xs border border-sky-300 rounded-lg font-mono"
+                                        />
+                                      </div>
+                                    )}
                                     <div>
                                       <label className="block text-[11px] font-medium text-slate-600 mb-1">
                                         Vencimento individual
@@ -1689,6 +1792,75 @@ export const FolhaPagamentoView: React.FC<FolhaPagamentoViewProps> = ({
                                       <span>Salvar ajuste</span>
                                     </button>
                                   </div>
+                                </div>
+                              )}
+
+                              {/* Conferência do 13º Salário (Bruto - Deduções 13º = Líquido) */}
+                              {calc.hasDecimoTerceiro && (
+                                <div className="bg-sky-50/70 border border-sky-200 rounded-xl p-3.5 space-y-2.5">
+                                  <div className="flex flex-wrap items-center justify-between gap-2">
+                                    <div className="flex items-center gap-2">
+                                      <span className="text-[11px] font-bold text-sky-900 uppercase tracking-wider">
+                                        Conferência do 13º Salário
+                                      </span>
+                                      <span className="px-2 py-0.5 rounded text-[10px] font-semibold bg-white text-sky-800 border border-sky-200">
+                                        {calc.decimoTerceiroTipo === 'adiantamento'
+                                          ? '1ª Parcela · Adiantamento (sem deduções)'
+                                          : '2ª Parcela · Valor Líquido'}
+                                      </span>
+                                    </div>
+                                    {calc.isFolhaExclusiva13 &&
+                                      (Math.abs(calc.diferencaConferencia13) < 0.01 ? (
+                                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-semibold bg-emerald-50 text-emerald-700 border border-emerald-200">
+                                          <CheckCircle2 className="w-3 h-3" />
+                                          Conferido com Salário Líquido da folha
+                                        </span>
+                                      ) : (
+                                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-semibold bg-amber-50 text-amber-800 border border-amber-200">
+                                          <AlertTriangle className="w-3 h-3" />
+                                          Diferença de {formatBrl(calc.diferencaConferencia13)} vs Líquido da folha
+                                        </span>
+                                      ))}
+                                  </div>
+
+                                  {calc.decimoTerceiroItens.length > 0 && (
+                                    <div className="bg-white/90 border border-sky-100 rounded-lg divide-y divide-sky-100/80 text-xs">
+                                      {calc.decimoTerceiroItens.map((item, idx) => (
+                                        <div
+                                          key={`${item.rubrica}_${idx}`}
+                                          className="px-3 py-1.5 flex items-center justify-between gap-2"
+                                        >
+                                          <div className="flex items-center gap-2 min-w-0">
+                                            <span className="font-mono text-[11px] text-slate-400">
+                                              {item.rubrica}
+                                            </span>
+                                            <span className="text-slate-700 truncate">{item.descricao}</span>
+                                          </div>
+                                          <span
+                                            className={`font-mono font-semibold tabular-nums shrink-0 ${
+                                              item.categoria === 'deducao'
+                                                ? 'text-rose-700'
+                                                : 'text-sky-800'
+                                            }`}
+                                          >
+                                            {item.categoria === 'deducao' ? '− ' : '+ '}
+                                            {formatBrl(item.valor)}
+                                          </span>
+                                        </div>
+                                      ))}
+                                      <div className="px-3 py-2 bg-sky-50/60 flex flex-wrap items-center justify-between gap-2 font-semibold">
+                                        <span className="text-[11px] text-sky-900">
+                                          Bruto: {formatBrl(calc.decimoTerceiroBruto)}
+                                          {calc.decimoTerceiroDeducoes > 0
+                                            ? ` · Deduções 13º: − ${formatBrl(calc.decimoTerceiroDeducoes)}`
+                                            : ''}
+                                        </span>
+                                        <span className="font-mono text-sky-950 tabular-nums">
+                                          Líquido 13º (2.1.3): {formatBrl(calc.decimoTerceiro)}
+                                        </span>
+                                      </div>
+                                    </div>
+                                  )}
                                 </div>
                               )}
 
@@ -1726,7 +1898,11 @@ export const FolhaPagamentoView: React.FC<FolhaPagamentoViewProps> = ({
                                               Ordinário
                                             </span>
                                           </div>
-                                          <span className="text-[11px] text-slate-500">{ap.complemento}</span>
+                                          <span className="text-[11px] text-slate-500">
+                                            {ap.complemento || (
+                                              <span className="italic text-slate-400">Sem complemento</span>
+                                            )}
+                                          </span>
                                         </div>
                                         <div className="text-right font-mono tabular-nums">
                                           <div className="font-bold text-slate-900">
@@ -1768,18 +1944,13 @@ export const FolhaPagamentoView: React.FC<FolhaPagamentoViewProps> = ({
                                         const dn = normalizeText(r.Descrição);
                                         const isAlim = dn.includes('alimentacao') || dn.includes('cesta');
                                         const isTrans = dn.includes('transporte') && !r.Descrição.includes('%');
-                                        const is13 =
-                                          (dn.includes('adiantamento de 13o') || dn.includes('13o salario')) &&
-                                          !dn.includes('inss') &&
-                                          !dn.replace(/\./g, '').includes('irrf') &&
-                                          !dn.includes('pensao alimenticia') &&
-                                          !dn.includes('desconto de adiantamento de');
-                                        const rowTone = isAlim
+                                        const is13 = classify13thRow(r) !== 'none';
+                                        const rowTone = is13
+                                          ? 'text-blue-700 bg-blue-50/40 font-medium'
+                                          : isAlim
                                           ? 'text-rose-700 bg-rose-50/40 font-medium'
                                           : isTrans
                                           ? 'text-emerald-700 bg-emerald-50/40 font-medium'
-                                          : is13
-                                          ? 'text-blue-700 bg-blue-50/40 font-medium'
                                           : 'text-slate-700';
 
                                         return (
@@ -1858,9 +2029,10 @@ export const FolhaPagamentoView: React.FC<FolhaPagamentoViewProps> = ({
               <strong className="text-slate-900">{pdfEligibleDocs.length}</strong>{' '}
               {pdfEligibleDocs.length === 1 ? 'folha pronta' : 'folhas prontas'} para geração do carimbo{' '}
               <strong className="text-slate-900">EBAC - Classificação</strong> em A4 (125mm × 220mm)
-              {decimoTerceiroDocs.length > 0 && (
-                <span className="text-amber-700 font-semibold">
-                  {' '}· {decimoTerceiroDocs.length} bloqueada(s) por 13º salário
+              {pdfIgnoredDocs.length > 0 && (
+                <span className="text-slate-500">
+                  {' '}· <strong className="text-slate-700">{pdfIgnoredDocs.length}</strong>{' '}
+                  {pdfIgnoredDocs.length === 1 ? 'ignorada' : 'ignoradas'} (somente 13º)
                 </span>
               )}
               .
@@ -1967,6 +2139,49 @@ export const FolhaPagamentoView: React.FC<FolhaPagamentoViewProps> = ({
             </div>
           )}
 
+          {/* Sub-abas da Classificação: Disponíveis para PDF vs Ignorados (somente 13º) */}
+          {extractedDocs.length > 0 && (
+            <div className="flex items-center justify-between gap-3">
+              <div className="inline-flex p-1 bg-slate-100 rounded-xl border border-slate-200/80 gap-1">
+                <button
+                  type="button"
+                  onClick={() => setClassificacaoViewTab('disponiveis')}
+                  className={`inline-flex items-center gap-2 px-3.5 py-1.5 rounded-lg text-xs font-semibold transition-all cursor-pointer ${
+                    classificacaoViewTab === 'disponiveis'
+                      ? 'bg-white text-slate-900 shadow-xs'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  <span>Disponíveis para PDF</span>
+                  <span className="px-1.5 py-0.5 rounded-md text-[10px] font-bold bg-indigo-50 text-indigo-700 tabular-nums">
+                    {pdfEligibleDocs.length}
+                  </span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setClassificacaoViewTab('ignorados')}
+                  className={`inline-flex items-center gap-2 px-3.5 py-1.5 rounded-lg text-xs font-semibold transition-all cursor-pointer ${
+                    classificacaoViewTab === 'ignorados'
+                      ? 'bg-white text-slate-900 shadow-xs'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  <span>Ignorados</span>
+                  <span
+                    className={`px-1.5 py-0.5 rounded-md text-[10px] font-bold tabular-nums ${
+                      pdfIgnoredDocs.length > 0
+                        ? 'bg-slate-200 text-slate-800'
+                        : 'bg-slate-200/60 text-slate-500'
+                    }`}
+                  >
+                    {pdfIgnoredDocs.length}
+                  </span>
+                </button>
+              </div>
+            </div>
+          )}
+
           {/* Prévia dos Cards de Classificação (espelho do bloco EBAC - Classificação) */}
           {extractedDocs.length === 0 ? (
             <div className="bg-white rounded-2xl border border-slate-200 p-12 text-center space-y-2">
@@ -1980,176 +2195,332 @@ export const FolhaPagamentoView: React.FC<FolhaPagamentoViewProps> = ({
                 Envie um ou mais PDFs Nasajon na área acima para visualizar o bloco de classificação e baixar o PDF A4 pronto para impressão.
               </p>
             </div>
-          ) : (
-            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-              {extractedDocs.map((doc) => {
-                const calc = computedMap.get(doc.id)!;
-                const showRubricas = Boolean(expandedRubricasPdf[doc.id]);
-
-                return (
-                  <div
-                    key={doc.id}
-                    className={`bg-white rounded-2xl border shadow-2xs overflow-hidden flex flex-col ${
-                      calc.hasDecimoTerceiro
-                        ? 'border-amber-300 ring-1 ring-amber-200'
-                        : calc.isSalarioNegativo
-                        ? 'border-rose-300 ring-1 ring-rose-200'
-                        : 'border-slate-200'
-                    }`}
+          ) : classificacaoViewTab === 'disponiveis' ? (
+            pdfEligibleDocs.length === 0 ? (
+              <div className="bg-white rounded-2xl border border-slate-200 p-10 text-center space-y-2">
+                <div className="w-11 h-11 rounded-2xl bg-slate-100 text-slate-400 flex items-center justify-center mx-auto">
+                  <Printer className="w-5 h-5" />
+                </div>
+                <h3 className="text-sm font-semibold text-slate-800">
+                  Nenhuma folha disponível para geração de PDF
+                </h3>
+                <p className="text-xs text-slate-500 max-w-md mx-auto">
+                  As folhas carregadas possuem apenas 13º salário e foram movidas para a aba{' '}
+                  <button
+                    type="button"
+                    onClick={() => setClassificacaoViewTab('ignorados')}
+                    className="font-semibold text-blue-600 hover:underline cursor-pointer"
                   >
-                    <div className="px-4 py-3 bg-slate-50 border-b border-slate-200 flex items-center justify-between gap-2">
-                      <div className="min-w-0">
-                        <div className="flex items-center gap-1.5 flex-wrap">
-                          <h4 className="text-xs font-bold text-slate-900 truncate" title={doc.fileName}>
-                            {doc.fileName}.pdf
-                          </h4>
-                          {calc.hasDecimoTerceiro && (
-                            <span className="px-1.5 py-0.5 rounded text-[10px] font-bold bg-amber-100 text-amber-900 border border-amber-300">
-                              13º — PDF bloqueado
-                            </span>
-                          )}
-                        </div>
-                        {doc.condominioNome && (
-                          <p className="text-[11px] text-slate-500 truncate">{doc.condominioNome}</p>
-                        )}
-                      </div>
-                      <button
-                        type="button"
-                        onClick={() => handleRemoveDoc(doc.id)}
-                        title="Remover"
-                        className="p-1 text-slate-400 hover:text-rose-600 rounded-md cursor-pointer shrink-0"
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                      </button>
-                    </div>
+                    Ignorados ({pdfIgnoredDocs.length})
+                  </button>
+                  .
+                </p>
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+                {pdfEligibleDocs.map((doc) => {
+                  const calc = computedMap.get(doc.id)!;
+                  const showRubricas = Boolean(expandedRubricasPdf[doc.id]);
 
-                    {/* Espelho Visual do Carimbo EBAC - Classificação */}
-                    <div className="p-4 flex-1 flex flex-col justify-between space-y-3">
-                      <div className="border border-slate-900 rounded-xs text-[12px] text-slate-950 font-sans bg-white">
-                        <div className="px-2.5 py-1 border-b border-slate-300 text-[11px]">
-                          EBAC - Classificação
-                        </div>
-
-                        <div className="px-2.5 py-1.5 border-b border-slate-900 space-y-0.5">
-                          <div className="font-bold">Salários</div>
-                          <div className="flex items-center justify-between tabular-nums">
-                            <span>Ref.:  {salarioRef || 'Ausente'}</span>
-                            <span className="flex items-center gap-2">
-                              <span>R$</span>
-                              <span className={calc.isSalarioNegativo ? 'text-rose-700 font-bold' : ''}>
-                                {calc.isSalarioNegativo
-                                  ? calc.salario.toLocaleString('pt-BR', {
-                                      minimumFractionDigits: 2,
-                                      maximumFractionDigits: 2,
-                                    })
-                                  : formatPdfCurrencyDisplay(calc.salario)}
+                  return (
+                    <div
+                      key={doc.id}
+                      className={`bg-white rounded-2xl border shadow-2xs overflow-hidden flex flex-col ${
+                        calc.isSalarioNegativo
+                          ? 'border-rose-300 ring-1 ring-rose-200'
+                          : 'border-slate-200'
+                      }`}
+                    >
+                      <div className="px-4 py-3 bg-slate-50 border-b border-slate-200 flex items-center justify-between gap-2">
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-1.5 flex-wrap">
+                            <h4 className="text-xs font-bold text-slate-900 truncate" title={doc.fileName}>
+                              {doc.fileName}.pdf
+                            </h4>
+                            {calc.decimoTerceiro > 0 && (
+                              <span className="px-1.5 py-0.5 rounded text-[10px] font-semibold bg-sky-50 text-sky-700 border border-sky-200">
+                                {calc.decimoTerceiroTipo === 'adiantamento'
+                                  ? '13º Adiantamento'
+                                  : calc.decimoTerceiroTipo === 'segunda_parcela'
+                                  ? '13º 2ª Parcela'
+                                  : '13º Salário'}
                               </span>
-                            </span>
+                            )}
                           </div>
-                        </div>
-
-                        <div className="px-2.5 py-1.5 border-b border-slate-900 space-y-0.5">
-                          <div className="font-bold">Vale Alimentação</div>
-                          <div className="flex items-center justify-between tabular-nums">
-                            <span>Ref.:  {beneficioRef || 'Ausente'}</span>
-                            <span className="flex items-center gap-2">
-                              <span>R$</span>
-                              <span>{formatPdfCurrencyDisplay(calc.alimentacao)}</span>
-                            </span>
-                          </div>
-                        </div>
-
-                        <div className="px-2.5 py-1.5 space-y-0.5">
-                          <div className="font-bold">Vale Transporte</div>
-                          <div className="flex items-center justify-between tabular-nums">
-                            <span>Ref.:  {beneficioRef || 'Ausente'}</span>
-                            <span className="flex items-center gap-2">
-                              <span>R$</span>
-                              <span>{formatPdfCurrencyDisplay(calc.transporte)}</span>
-                            </span>
-                          </div>
-                        </div>
-                      </div>
-
-                      <div className="flex items-center justify-between text-[11px] text-slate-500">
-                        <span>
-                          Total Folha:{' '}
-                          <strong className="font-mono text-slate-800">
-                            {formatBrl(calc.rawSalarioLiquido)}
-                          </strong>
-                        </span>
-                        <button
-                          type="button"
-                          onClick={() =>
-                            setExpandedRubricasPdf((prev) => ({
-                              ...prev,
-                              [doc.id]: !prev[doc.id],
-                            }))
-                          }
-                          className="text-blue-600 hover:underline font-semibold cursor-pointer"
-                        >
-                          {showRubricas ? 'Ocultar rubricas' : `Rubricas (${doc.result?.rows.length || 0})`}
-                        </button>
-                      </div>
-
-                      {showRubricas && doc.result && (
-                        <div className="max-h-40 overflow-y-auto border border-slate-200 rounded-lg text-[11px]">
-                          <table className="w-full text-left">
-                            <tbody className="divide-y divide-slate-100">
-                              {doc.result.rows.map((r, i) => (
-                                <tr key={`${r.Rubrica}_${i}`}>
-                                  <td className="px-2 py-1 font-mono text-slate-500">{r.Rubrica}</td>
-                                  <td className="px-2 py-1 text-slate-700 truncate max-w-[130px]" title={r.Descrição}>
-                                    {r.Descrição}
-                                  </td>
-                                  <td className="px-2 py-1 text-right font-mono text-slate-800">
-                                    {r.Rendimentos || (r.Descontos ? `-${r.Descontos}` : '')}
-                                  </td>
-                                </tr>
-                              ))}
-                            </tbody>
-                          </table>
-                        </div>
-                      )}
-
-                      <div className="pt-2 border-t border-slate-100 flex items-center gap-2">
-                        <button
-                          type="button"
-                          onClick={() => handleExportSinglePdf(doc)}
-                          disabled={calc.hasDecimoTerceiro}
-                          title={
-                            calc.hasDecimoTerceiro
-                              ? 'PDF bloqueado: folha com 13º salário detectado (realize a classificação manualmente)'
-                              : 'Baixar PDF de classificação A4'
-                          }
-                          className="flex-1 py-2 px-3 bg-indigo-600 hover:bg-indigo-700 disabled:bg-slate-200 disabled:text-slate-500 text-white text-xs font-semibold rounded-xl inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer disabled:cursor-not-allowed"
-                        >
-                          {calc.hasDecimoTerceiro ? (
-                            <>
-                              <AlertTriangle className="w-3.5 h-3.5" />
-                              <span>PDF bloqueado (13º)</span>
-                            </>
-                          ) : (
-                            <>
-                              <Download className="w-3.5 h-3.5" />
-                              <span>Baixar PDF</span>
-                            </>
+                          {doc.condominioNome && (
+                            <p className="text-[11px] text-slate-500 truncate">{doc.condominioNome}</p>
                           )}
-                        </button>
+                        </div>
                         <button
                           type="button"
-                          onClick={() => handleExportSingleExcel(doc)}
-                          className="py-2 px-3 bg-white hover:bg-slate-50 text-slate-700 border border-slate-200 text-xs font-semibold rounded-xl inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
-                          title="Baixar Excel individual com todas as rubricas"
+                          onClick={() => handleRemoveDoc(doc.id)}
+                          title="Remover"
+                          className="p-1 text-slate-400 hover:text-rose-600 rounded-md cursor-pointer shrink-0"
                         >
-                          <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-600" />
-                          <span>Excel</span>
+                          <Trash2 className="w-3.5 h-3.5" />
                         </button>
+                      </div>
+
+                      {/* Espelho Visual do Carimbo EBAC - Classificação */}
+                      <div className="p-4 flex-1 flex flex-col justify-between space-y-3">
+                        <div className="border border-slate-900 rounded-xs text-[12px] text-slate-950 font-sans bg-white">
+                          <div className="px-2.5 py-1 border-b border-slate-300 text-[11px]">
+                            EBAC - Classificação
+                          </div>
+
+                          <div className="px-2.5 py-1.5 border-b border-slate-900 space-y-0.5">
+                            <div className="font-bold">Salários</div>
+                            <div className="flex items-center justify-between tabular-nums">
+                              <span>Ref.:  {salarioRef || 'Ausente'}</span>
+                              <span className="flex items-center gap-2">
+                                <span>R$</span>
+                                <span className={calc.isSalarioNegativo ? 'text-rose-700 font-bold' : ''}>
+                                  {calc.isSalarioNegativo
+                                    ? calc.salario.toLocaleString('pt-BR', {
+                                        minimumFractionDigits: 2,
+                                        maximumFractionDigits: 2,
+                                      })
+                                    : formatPdfCurrencyDisplay(calc.salario)}
+                                </span>
+                              </span>
+                            </div>
+                          </div>
+
+                          <div className="px-2.5 py-1.5 border-b border-slate-900 space-y-0.5">
+                            <div className="font-bold">Vale Alimentação</div>
+                            <div className="flex items-center justify-between tabular-nums">
+                              <span>Ref.:  {beneficioRef || 'Ausente'}</span>
+                              <span className="flex items-center gap-2">
+                                <span>R$</span>
+                                <span>{formatPdfCurrencyDisplay(calc.alimentacao)}</span>
+                              </span>
+                            </div>
+                          </div>
+
+                          <div
+                            className={`px-2.5 py-1.5 space-y-0.5 ${
+                              calc.decimoTerceiro > 0 ? 'border-b border-slate-900' : ''
+                            }`}
+                          >
+                            <div className="font-bold">Vale Transporte</div>
+                            <div className="flex items-center justify-between tabular-nums">
+                              <span>Ref.:  {beneficioRef || 'Ausente'}</span>
+                              <span className="flex items-center gap-2">
+                                <span>R$</span>
+                                <span>{formatPdfCurrencyDisplay(calc.transporte)}</span>
+                              </span>
+                            </div>
+                          </div>
+
+                          {calc.decimoTerceiro > 0 && (
+                            <div className="px-2.5 py-1.5 space-y-0.5">
+                              <div className="font-bold">13º Salário</div>
+                              <div className="flex items-center justify-between tabular-nums">
+                                <span>Ref.:  {salarioRef || 'Ausente'}</span>
+                                <span className="flex items-center gap-2">
+                                  <span>R$</span>
+                                  <span>{formatPdfCurrencyDisplay(calc.decimoTerceiro)}</span>
+                                </span>
+                              </div>
+                            </div>
+                          )}
+                        </div>
+
+                        <div className="flex items-center justify-between text-[11px] text-slate-500">
+                          <span>
+                            Total Folha:{' '}
+                            <strong className="font-mono text-slate-800">
+                              {formatBrl(calc.rawSalarioLiquido)}
+                            </strong>
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setExpandedRubricasPdf((prev) => ({
+                                ...prev,
+                                [doc.id]: !prev[doc.id],
+                              }))
+                            }
+                            className="text-blue-600 hover:underline font-semibold cursor-pointer"
+                          >
+                            {showRubricas ? 'Ocultar rubricas' : `Rubricas (${doc.result?.rows.length || 0})`}
+                          </button>
+                        </div>
+
+                        {showRubricas && doc.result && (
+                          <div className="max-h-40 overflow-y-auto border border-slate-200 rounded-lg text-[11px]">
+                            <table className="w-full text-left">
+                              <tbody className="divide-y divide-slate-100">
+                                {doc.result.rows.map((r, i) => (
+                                  <tr key={`${r.Rubrica}_${i}`}>
+                                    <td className="px-2 py-1 font-mono text-slate-500">{r.Rubrica}</td>
+                                    <td className="px-2 py-1 text-slate-700 truncate max-w-[130px]" title={r.Descrição}>
+                                      {r.Descrição}
+                                    </td>
+                                    <td className="px-2 py-1 text-right font-mono text-slate-800">
+                                      {r.Rendimentos || (r.Descontos ? `-${r.Descontos}` : '')}
+                                    </td>
+                                  </tr>
+                                ))}
+                              </tbody>
+                            </table>
+                          </div>
+                        )}
+
+                        <div className="pt-2 border-t border-slate-100 flex items-center gap-2">
+                          <button
+                            type="button"
+                            onClick={() => handleExportSinglePdf(doc)}
+                            title="Baixar PDF de classificação A4"
+                            className="flex-1 py-2 px-3 bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold rounded-xl inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+                          >
+                            <Download className="w-3.5 h-3.5" />
+                            <span>Baixar PDF</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleExportSingleExcel(doc)}
+                            className="py-2 px-3 bg-white hover:bg-slate-50 text-slate-700 border border-slate-200 text-xs font-semibold rounded-xl inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+                            title="Baixar Excel individual com todas as rubricas"
+                          >
+                            <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-600" />
+                            <span>Excel</span>
+                          </button>
+                        </div>
                       </div>
                     </div>
-                  </div>
-                );
-              })}
+                  );
+                })}
+              </div>
+            )
+          ) : pdfIgnoredDocs.length === 0 ? (
+            <div className="bg-white rounded-2xl border border-slate-200 p-10 text-center space-y-1.5">
+              <h3 className="text-sm font-semibold text-slate-800">
+                Nenhuma folha ignorada na emissão de PDF
+              </h3>
+              <p className="text-xs text-slate-500 max-w-md mx-auto">
+                Folhas que possuam exclusivamente 13º salário (sem Salário, Vale Alimentação e Vale Transporte) aparecem aqui apenas para informação.
+              </p>
+            </div>
+          ) : (
+            <div className="space-y-3">
+              <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200 text-xs text-slate-600">
+                As folhas abaixo contêm <strong className="text-slate-900">apenas 13º salário</strong> (sem Salário, Vale Alimentação ou Vale Transporte) e, por isso, não geram PDF de classificação. O lançamento na Superlógica permanece normalmente disponível na aba{' '}
+                <strong className="text-slate-900">Lançamentos</strong>.
+              </div>
+
+              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+                {pdfIgnoredDocs.map((doc) => {
+                  const calc = computedMap.get(doc.id)!;
+                  const showRubricas = Boolean(expandedRubricasPdf[doc.id]);
+
+                  return (
+                    <div
+                      key={doc.id}
+                      className="bg-white rounded-2xl border border-slate-200 shadow-2xs overflow-hidden flex flex-col"
+                    >
+                      <div className="px-4 py-3 bg-slate-50 border-b border-slate-200 flex items-center justify-between gap-2">
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-1.5 flex-wrap">
+                            <h4 className="text-xs font-bold text-slate-900 truncate" title={doc.fileName}>
+                              {doc.fileName}.pdf
+                            </h4>
+                            <span className="px-1.5 py-0.5 rounded text-[10px] font-semibold bg-slate-200 text-slate-700">
+                              Sem PDF · Somente 13º
+                            </span>
+                          </div>
+                          {doc.condominioNome && (
+                            <p className="text-[11px] text-slate-500 truncate">{doc.condominioNome}</p>
+                          )}
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => handleRemoveDoc(doc.id)}
+                          title="Remover"
+                          className="p-1 text-slate-400 hover:text-rose-600 rounded-md cursor-pointer shrink-0"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+
+                      <div className="p-4 flex-1 flex flex-col justify-between space-y-3">
+                        <div className="rounded-xl bg-slate-50 border border-slate-200 p-3 space-y-2 text-xs">
+                          <div className="flex items-center justify-between">
+                            <span className="text-slate-500">Tipo detectado</span>
+                            <span className="font-semibold text-sky-800">
+                              {calc.decimoTerceiroTipo === 'adiantamento'
+                                ? '13º Adiantamento'
+                                : '13º Salário (2ª Parcela)'}
+                            </span>
+                          </div>
+                          <div className="flex items-center justify-between">
+                            <span className="text-slate-500">2.1.3 13º Salário</span>
+                            <span className="font-mono font-bold text-slate-900">
+                              {formatBrl(calc.decimoTerceiro)}
+                            </span>
+                          </div>
+                          <div className="pt-2 border-t border-slate-200 text-[11px] text-slate-500">
+                            PDF não disponibilizado por não haver Salário, Alimentação ou Transporte nesta folha.
+                          </div>
+                        </div>
+
+                        <div className="flex items-center justify-between text-[11px] text-slate-500">
+                          <span>
+                            Total Folha:{' '}
+                            <strong className="font-mono text-slate-800">
+                              {formatBrl(calc.rawSalarioLiquido)}
+                            </strong>
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setExpandedRubricasPdf((prev) => ({
+                                ...prev,
+                                [doc.id]: !prev[doc.id],
+                              }))
+                            }
+                            className="text-blue-600 hover:underline font-semibold cursor-pointer"
+                          >
+                            {showRubricas ? 'Ocultar rubricas' : `Rubricas (${doc.result?.rows.length || 0})`}
+                          </button>
+                        </div>
+
+                        {showRubricas && doc.result && (
+                          <div className="max-h-40 overflow-y-auto border border-slate-200 rounded-lg text-[11px]">
+                            <table className="w-full text-left">
+                              <tbody className="divide-y divide-slate-100">
+                                {doc.result.rows.map((r, i) => (
+                                  <tr key={`${r.Rubrica}_${i}`}>
+                                    <td className="px-2 py-1 font-mono text-slate-500">{r.Rubrica}</td>
+                                    <td className="px-2 py-1 text-slate-700 truncate max-w-[130px]" title={r.Descrição}>
+                                      {r.Descrição}
+                                    </td>
+                                    <td className="px-2 py-1 text-right font-mono text-slate-800">
+                                      {r.Rendimentos || (r.Descontos ? `-${r.Descontos}` : '')}
+                                    </td>
+                                  </tr>
+                                ))}
+                              </tbody>
+                            </table>
+                          </div>
+                        )}
+
+                        <div className="pt-2 border-t border-slate-100 flex items-center justify-end">
+                          <button
+                            type="button"
+                            onClick={() => handleExportSingleExcel(doc)}
+                            className="py-2 px-3 bg-white hover:bg-slate-50 text-slate-700 border border-slate-200 text-xs font-semibold rounded-xl inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+                            title="Baixar Excel individual com todas as rubricas"
+                          >
+                            <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-600" />
+                            <span>Excel</span>
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
             </div>
           )}
         </div>

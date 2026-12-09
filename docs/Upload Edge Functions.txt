@@ -480,7 +480,7 @@ async function checkClosedPeriodServer(
 
 /**
  * Verifica ao vivo na Superlógica se uma parcela individual está liberada para alteração ou exclusão:
- * bloqueia qualquer parcela já liquidada ou pertencente a período contábil fechado.
+ * bloqueia qualquer parcela já liquidada.
  */
 async function verifyParcelaMutableOnServer(
   idCondominio: string,
@@ -498,13 +498,10 @@ async function verifyParcelaMutableOnServer(
   if (!APP_TOKEN || !ACCESS_TOKEN) return null;
 
   try {
-    const [closingIso, detRes] = await Promise.all([
-      fetchCondominioClosingDateIsoServer(cleanCondo, superlogicaHeaders),
-      fetch(
-        `${SUPERLOGICA_BASE_URL}/despesas?id=${encodeURIComponent(cleanDesp)}&idCondominio=${encodeURIComponent(cleanCondo)}&comStatus=todas&comParcelas=1&itensPorPagina=50`,
-        { method: "GET", headers: superlogicaHeaders }
-      ),
-    ]);
+    const detRes = await fetch(
+      `${SUPERLOGICA_BASE_URL}/despesas?id=${encodeURIComponent(cleanDesp)}&idCondominio=${encodeURIComponent(cleanCondo)}&comStatus=todas&comParcelas=1&itensPorPagina=50`,
+      { method: "GET", headers: superlogicaHeaders }
+    );
     if (!detRes.ok) return null;
     const json = await detRes.json().catch(() => null);
     const rows: any[] = Array.isArray(json)
@@ -540,15 +537,6 @@ async function verifyParcelaMutableOnServer(
 
     if (isLiquidada) {
       return `Operação bloqueada no servidor: a parcela #${cleanParc} já está liquidada${dtLiqIso ? ` (${formatIsoToBrServer(dtLiqIso)})` : ""} e não pode ser ${actionLabel}.`;
-    }
-
-    if (closingIso) {
-      const dtVencIso = parseApiDateToIsoServer(
-        match.dt_vencimento_pdes ?? match.DT_VENCIMENTO_PDES ?? match.dt_vencimento_des
-      );
-      if (dtVencIso && dtVencIso <= closingIso) {
-        return `Operação bloqueada no servidor: a parcela #${cleanParc} (vencimento ${formatIsoToBrServer(dtVencIso)}) pertence a período contábil fechado (${formatIsoToBrServer(closingIso)}) e não pode ser ${actionLabel}.`;
-      }
     }
   } catch {
     // non-fatal network lookup; fallback date guards still run
@@ -1119,32 +1107,20 @@ serve(async (req: Request) => {
           const payloadToSend = bodyData.despesa ? { ...bodyData.despesa, ...bodyData } : bodyData;
           delete payloadToSend.despesa;
 
-          // Trava de fechamento contábil no servidor antes de enviar POST à Superlógica
+          // Trava de fechamento contábil no servidor: permite lançamento com vencimento ou data do documento
+          // em mês fechado, bloqueando estritamente liquidação dentro de período fechado.
           const createCondoId = String(payloadToSend.ID_CONDOMINIO_COND ?? "").trim();
-          const createDates: Array<{ value: unknown; label: string }> = [
-            { value: payloadToSend.DT_DESPESA_DES, label: "a data da despesa" },
-            { value: payloadToSend.DT_VENCIMENTOPRIMEIRAPARCELA, label: "a data de vencimento" },
-            { value: payloadToSend.DT_VENCIMENTO_PDES, label: "a data de vencimento" },
+          const createLiqDates: Array<{ value: unknown; label: string }> = [
             { value: payloadToSend.DT_LIQUIDACAO_PDES, label: "a data de liquidação" },
           ];
           if (Array.isArray(payloadToSend.DESPESA_PARCELA)) {
             payloadToSend.DESPESA_PARCELA.forEach((p: any, idx: number) => {
-              if (p?.DT_VENCIMENTO_PDES) {
-                createDates.push({ value: p.DT_VENCIMENTO_PDES, label: `o vencimento da parcela ${idx + 1}` });
-              }
               if (p?.DT_LIQUIDACAO_PDES) {
-                createDates.push({ value: p.DT_LIQUIDACAO_PDES, label: `a liquidação da parcela ${idx + 1}` });
+                createLiqDates.push({ value: p.DT_LIQUIDACAO_PDES, label: `a liquidação da parcela ${idx + 1}` });
               }
             });
           }
-          if (Array.isArray(payloadToSend.RETENCOES)) {
-            payloadToSend.RETENCOES.forEach((r: any, idx: number) => {
-              if (r?.DT_VENCIMENTO_PDES) {
-                createDates.push({ value: r.DT_VENCIMENTO_PDES, label: `o vencimento da retenção ${idx + 1}` });
-              }
-            });
-          }
-          const createClosedErr = await checkClosedPeriodServer(createCondoId, createDates, superlogicaHeaders);
+          const createClosedErr = await checkClosedPeriodServer(createCondoId, createLiqDates, superlogicaHeaders);
           if (createClosedErr) {
             return new Response(
               JSON.stringify({ error: createClosedErr, code: "CLOSED_PERIOD_BLOCKED" }),
@@ -1200,7 +1176,6 @@ serve(async (req: Request) => {
           delete bodyData.acao;
           const editScope = String(bodyData._guardScope ?? "").trim();
           const editGuardDespId = String(bodyData._guardDespesaId ?? bodyData.ID_DESPESA_DES ?? "").trim();
-          const editGuardOrigVenc = bodyData._guardOriginalVencimento;
           delete bodyData._guardScope;
           delete bodyData._guardDespesaId;
           delete bodyData._guardOriginalVencimento;
@@ -1218,19 +1193,10 @@ serve(async (req: Request) => {
           }
 
           const editDates: Array<{ value: unknown; label: string }> = [
-            { value: bodyData.DT_VENCIMENTO_PDES, label: "a data de vencimento" },
             { value: bodyData.DT_LIQUIDACAO_PDES, label: "a data de liquidação" },
           ];
-          if (!isParcelScopedEdit) {
-            editDates.push({ value: bodyData.DT_DESPESA_DES, label: "a data da despesa" });
-          } else if (editGuardOrigVenc) {
-            editDates.push({ value: editGuardOrigVenc, label: "o vencimento original da parcela" });
-          }
           if (Array.isArray(bodyData.DESPESA_PARCELA)) {
             bodyData.DESPESA_PARCELA.forEach((p: any, idx: number) => {
-              if (p?.DT_VENCIMENTO_PDES) {
-                editDates.push({ value: p.DT_VENCIMENTO_PDES, label: `o vencimento da parcela ${idx + 1}` });
-              }
               if (p?.DT_LIQUIDACAO_PDES) {
                 editDates.push({ value: p.DT_LIQUIDACAO_PDES, label: `a liquidação da parcela ${idx + 1}` });
               }
@@ -1304,7 +1270,7 @@ serve(async (req: Request) => {
           if (delGuardCondo && delGuardDate) {
             const delClosedErr = await checkClosedPeriodServer(
               delGuardCondo,
-              [{ value: delGuardDate, label: isParcelScopedDelete ? "a data da parcela a excluir" : "a data da despesa a excluir" }],
+              [{ value: delGuardDate, label: isParcelScopedDelete ? "a data de liquidação da parcela a excluir" : "a data de liquidação da despesa a excluir" }],
               superlogicaHeaders
             );
             if (delClosedErr) {

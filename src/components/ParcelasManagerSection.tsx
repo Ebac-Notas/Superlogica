@@ -16,7 +16,6 @@ import {
 import {
   formatIsoDateBR,
   formatClosingMonthShort,
-  getNextOpenDateIso,
   parseClosingOrApiDateToIso,
 } from '../lib/closingDateGuard';
 import {
@@ -91,10 +90,6 @@ export const ParcelasManagerSection: React.FC<ParcelasManagerSectionProps> = ({
 }) => {
   const currentParcelaId = cleanParcelaNumericId(despesa.idParcela);
   const idDespesa = cleanParcelaNumericId(despesa.idDespesa || despesa.id);
-  const minOpenDateIso = useMemo(
-    () => getNextOpenDateIso(closingDateIso),
-    [closingDateIso]
-  );
 
   // Mapa de status de remessa bancária obtido dos lançamentos reais carregados
   const remessaStatusMap = useMemo(() => {
@@ -494,10 +489,7 @@ export const ParcelasManagerSection: React.FC<ParcelasManagerSectionProps> = ({
     );
     const first = selectedSorted[0];
     const firstVenc = parseClosingOrApiDateToIso(first?.vencimento);
-    const initialVenc =
-      minOpenDateIso && firstVenc && firstVenc < minOpenDateIso
-        ? minOpenDateIso
-        : firstVenc || minOpenDateIso || new Date().toISOString().slice(0, 10);
+    const initialVenc = firstVenc || new Date().toISOString().slice(0, 10);
 
     setMergeVencimento(initialVenc);
     setMergeValorStr(selectedSum.toFixed(2));
@@ -938,7 +930,6 @@ export const ParcelasManagerSection: React.FC<ParcelasManagerSectionProps> = ({
               <input
                 type="date"
                 value={mergeVencimento}
-                min={minOpenDateIso || undefined}
                 onChange={(e) => setMergeVencimento(e.target.value)}
                 className="w-full px-2.5 py-1.5 text-xs bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600 font-mono tabular-nums"
               />
@@ -1076,7 +1067,6 @@ export const ParcelasManagerSection: React.FC<ParcelasManagerSectionProps> = ({
               <input
                 type="date"
                 value={addVencimento}
-                min={minOpenDateIso || undefined}
                 onChange={(e) => setAddVencimento(e.target.value)}
                 className="w-full px-2.5 py-1.5 text-xs bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600 font-mono tabular-nums"
               />
@@ -1362,7 +1352,6 @@ export const ParcelasManagerSection: React.FC<ParcelasManagerSectionProps> = ({
                               <input
                                 type="date"
                                 value={editVencimento}
-                                min={minOpenDateIso || undefined}
                                 onChange={(e) => setEditVencimento(e.target.value)}
                                 className="w-full px-2 py-1.5 text-xs bg-white border border-slate-300 rounded-lg font-mono tabular-nums"
                               />

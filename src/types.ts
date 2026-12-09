@@ -270,6 +270,8 @@ export interface LiquidacaoDiariaItem {
   numeroCheque?: string;
   isAtrasada: boolean;
   diasAtraso: number;
+  isRolloverNaoUtil?: boolean;
+  rolloverLabel?: string;
   canLiquidate: boolean;
   blockedReason?: string;
   despesa: DespesaItem;

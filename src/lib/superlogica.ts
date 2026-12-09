@@ -48,10 +48,12 @@ import {
   setCondominioClosingDateIso,
   checkDateAgainstClosingPeriod,
   getDespesaClosedPeriodBlockReason,
-  isInstallmentExpense,
-  isDateInClosedPeriod,
   parseClosingOrApiDateToIso,
 } from './closingDateGuard';
+import {
+  computeBusinessDayRolloverWindow,
+  getNonBusinessDayShortLabel,
+} from './brazilHolidays';
 import {
   cleanParcelaNumericId,
   sortParcelasChronologically,
@@ -1494,60 +1496,36 @@ export async function submitDespesa(
     };
   }
 
-  // Trava de segurança contábil: impede criação de despesa (ou liquidação/parcela/retenção) em período já fechado
-  const closingDateIso = await resolveCondominioClosingDateIso(
-    accessToken,
-    String(payload.ID_CONDOMINIO_COND).trim()
+  // Trava de segurança contábil: permite lançamento com vencimento ou data do documento em mês fechado,
+  // mas bloqueia estritamente qualquer liquidação imediata em data igual ou anterior ao fechamento.
+  const hasImmediateLiq = Boolean(
+    payload.IS_LIQUIDADA_IMEDIATA ||
+      payload.cadastrarComLiquidacao ||
+      payload.FL_LIQUIDAR_DES === '1' ||
+      payload.FL_PAGA_DES === '1' ||
+      payload.DT_LIQUIDACAO_PDES ||
+      payload.DT_LIQUIDACAO_DES ||
+      payload.DT_PAGAMENTO_PDES ||
+      payload.dataLiquidacao
   );
-  if (closingDateIso) {
-    const dateChecks: Array<{ value?: string; label: string }> = [
-      { value: payload.DT_DESPESA_DES, label: 'a data da despesa' },
-      { value: payload.DT_VENCIMENTO_DES, label: 'a data de vencimento' },
-    ];
-    const hasImmediateLiq = Boolean(
-      payload.IS_LIQUIDADA_IMEDIATA ||
-        payload.cadastrarComLiquidacao ||
-        payload.FL_LIQUIDAR_DES === '1' ||
-        payload.FL_PAGA_DES === '1' ||
+  if (hasImmediateLiq) {
+    const closingDateIso = await resolveCondominioClosingDateIso(
+      accessToken,
+      String(payload.ID_CONDOMINIO_COND).trim()
+    );
+    if (closingDateIso) {
+      const liqDateCandidate =
         payload.DT_LIQUIDACAO_PDES ||
         payload.DT_LIQUIDACAO_DES ||
         payload.DT_PAGAMENTO_PDES ||
-        payload.dataLiquidacao
-    );
-    if (hasImmediateLiq) {
-      dateChecks.push({
-        value:
-          payload.DT_LIQUIDACAO_PDES ||
-          payload.DT_LIQUIDACAO_DES ||
-          payload.DT_PAGAMENTO_PDES ||
-          payload.dataLiquidacao ||
-          payload.DT_DESPESA_DES ||
-          payload.DT_VENCIMENTO_DES,
-        label: 'a data de liquidação',
-      });
-    }
-    if (Array.isArray(payload.parcelas)) {
-      payload.parcelas.forEach((p, idx) => {
-        if (p?.vencimento) {
-          dateChecks.push({
-            value: p.vencimento,
-            label: `o vencimento da parcela ${idx + 1}`,
-          });
-        }
-      });
-    }
-    if (Array.isArray(payload.retencoes)) {
-      payload.retencoes.forEach((r, idx) => {
-        if (r?.vencimento) {
-          dateChecks.push({
-            value: r.vencimento,
-            label: `o vencimento da retenção ${idx + 1}`,
-          });
-        }
-      });
-    }
-    for (const chk of dateChecks) {
-      const blockedMsg = checkDateAgainstClosingPeriod(chk.value, closingDateIso, chk.label);
+        payload.dataLiquidacao ||
+        payload.DT_DESPESA_DES ||
+        payload.DT_VENCIMENTO_DES;
+      const blockedMsg = checkDateAgainstClosingPeriod(
+        liqDateCandidate,
+        closingDateIso,
+        'a data de liquidação'
+      );
       if (blockedMsg) {
         return { success: false, error: blockedMsg };
       }
@@ -1869,7 +1847,8 @@ export async function submitDespesa(
       );
       body[`APROPRIACAO[${idx}][ST_CONTA_CONT]`] = cCont;
       body[`APROPRIACAO[${idx}][ST_DESCRICAO_CONT]`] = dCont.startsWith(cCont) ? dCont : `${cCont} ${dCont}`.trim();
-      body[`APROPRIACAO[${idx}][ST_COMPLEMENTO_APRO]`] = ap.complemento || payload.ST_DESCRICAO_DES || '';
+      body[`APROPRIACAO[${idx}][ST_COMPLEMENTO_APRO]`] =
+        ap.complemento !== undefined ? ap.complemento : payload.ST_DESCRICAO_DES || '';
       body[`APROPRIACAO[${idx}][VL_VALOR_PDES]`] = vAp.toFixed(2);
       body[`APROPRIACAO[${idx}][ST_NOMEGRUPOSALDO_GS]`] = gs.nome;
       body[`APROPRIACAO[${idx}][ID_GRUPOSALDO_GS]`] = gs.id;
@@ -2100,7 +2079,8 @@ export async function submitDespesa(
                 return {
                   ST_CONTA_CONT: cCont,
                   ST_DESCRICAO_CONT: dCont.startsWith(cCont) ? dCont : `${cCont} ${dCont}`.trim(),
-                  ST_COMPLEMENTO_APRO: ap.complemento || payload.ST_DESCRICAO_DES || '',
+                  ST_COMPLEMENTO_APRO:
+                    ap.complemento !== undefined ? ap.complemento : payload.ST_DESCRICAO_DES || '',
                   VL_VALOR_PDES: apVal.toFixed(2),
                   ID_GRUPOSALDO_GS: gs.id,
                   ST_NOMEGRUPOSALDO_GS: gs.nome,
@@ -4347,54 +4327,24 @@ export async function updateDespesa(
     };
   }
 
-  // Trava de segurança contábil: impede editar despesa em período já fechado ou mover datas para período fechado.
-  // Em despesas parceladas com emissão em mês fechado mas parcela futura em aberto, força o Modo Parcela seguro
-  // (sem alterar DT_DESPESA_DES nem parcelas liquidadas/fechadas).
-  let forceSafeParcelaOnlyMode = false;
+  // Trava de segurança contábil: bloqueia edição apenas para despesas já liquidadas em mês fechado
+  // ou quando houver data de liquidação em período fechado (vencimento e data do documento são permitidos).
   const editCondoId = String(despesa.idCondominio || despesa.raw?.id_condominio_cond || '').trim();
   if (editCondoId && editCondoId !== '-1' && editCondoId !== '0') {
     const closingDateIso = await resolveCondominioClosingDateIso(accessToken, editCondoId);
     if (closingDateIso) {
-      const isOpenFutureParcel =
-        !despesa.liquidada &&
-        !parseClosingOrApiDateToIso(despesa.dataLiquidacao) &&
-        Boolean(cleanParcelaId) &&
-        isInstallmentExpense(despesa) &&
-        Boolean(parseClosingOrApiDateToIso(despesa.vencimento)) &&
-        !isDateInClosedPeriod(despesa.vencimento, closingDateIso);
-
-      const parentEmissionClosed = isDateInClosedPeriod(despesa.dataDespesa, closingDateIso);
-
-      const existingBlock = getDespesaClosedPeriodBlockReason(despesa, closingDateIso, 'editar', {
-        scope: isOpenFutureParcel ? 'parcela' : 'despesa',
-      });
+      const existingBlock = getDespesaClosedPeriodBlockReason(despesa, closingDateIso, 'editar');
       if (existingBlock) {
         return { success: false, error: existingBlock };
       }
 
-      if (isOpenFutureParcel && parentEmissionClosed) {
-        forceSafeParcelaOnlyMode = true;
-      }
-
-      const targetChecks: Array<{ value?: string; label: string }> = [
-        { value: despesa.vencimento, label: 'a data de vencimento' },
-        { value: despesa.dataLiquidacao, label: 'a data de liquidação' },
-      ];
-      if (!forceSafeParcelaOnlyMode) {
-        targetChecks.push({ value: despesa.dataDespesa, label: 'a data da despesa' });
-      }
-      if (Array.isArray(despesa.retencoes)) {
-        despesa.retencoes.forEach((r, idx) => {
-          if (r?.vencimento) {
-            targetChecks.push({ value: r.vencimento, label: `o vencimento da retenção ${idx + 1}` });
-          }
-        });
-      }
-      for (const chk of targetChecks) {
-        const msg = checkDateAgainstClosingPeriod(chk.value, closingDateIso, chk.label);
-        if (msg) {
-          return { success: false, error: msg };
-        }
+      const liqMsg = checkDateAgainstClosingPeriod(
+        despesa.dataLiquidacao,
+        closingDateIso,
+        'a data de liquidação'
+      );
+      if (liqMsg) {
+        return { success: false, error: liqMsg };
       }
     }
   }
@@ -4418,7 +4368,7 @@ export async function updateDespesa(
   //   e IGNORA RETENCOES, APROPRIACAO e campos de Consumo, preservando o cabeçalho/emissão original intacto.
   // - PUT /v2/condor/despesas/index com ID_DESPESA_DES + DESPESA_PARCELA (SEM ID_PARCELA_PDES na raiz)
   //   entra no modo "Despesa alterada", salvando RETENCOES, APROPRIACAO, Consumo, Tributação e Parcela in-place!
-  const useDespesaBranch = !!cleanDespesaId && !forceSafeParcelaOnlyMode;
+  const useDespesaBranch = !!cleanDespesaId;
 
   const flRecStr = mapTipoRecorrenciaToFlRec(despesa.recorrente, despesa.flRecorrente, true);
   const originalRawFlRec =
@@ -4443,13 +4393,7 @@ export async function updateDespesa(
     // Obrigatório na Superlógica Condor para aplicar a alteração manual do tipo de recorrência
     FL_RECORRENTEMANUAL_DES: '1',
   };
-  if (!forceSafeParcelaOnlyMode) {
-    payload.DT_DESPESA_DES = dtDespFormatted;
-  } else {
-    payload._guardScope = 'parcela';
-    payload._guardDespesaId = cleanDespesaId;
-    payload._guardOriginalVencimento = parseClosingOrApiDateToIso(despesa.raw?.dt_vencimento_pdes || despesa.vencimento);
-  }
+  payload.DT_DESPESA_DES = dtDespFormatted;
 
   if (useDespesaBranch) {
     payload.ID_DESPESA_DES = cleanDespesaId;
@@ -4775,12 +4719,9 @@ export async function deleteDespesa(
     return { success: false, error: 'Identificador da despesa ou parcela não fornecido para exclusão.' };
   }
 
-  // Trava de segurança contábil: impede exclusão de despesa pertencente a período fechado
+  // Trava de segurança contábil: impede exclusão apenas de despesa já liquidada em período fechado
   const cleanCondoId = String(context?.idCondominio || context?.raw?.id_condominio_cond || '').trim();
-  let refDateIso =
-    parseClosingOrApiDateToIso(context?.dataLiquidacao) ||
-    parseClosingOrApiDateToIso(context?.vencimento) ||
-    parseClosingOrApiDateToIso(context?.dataDespesa);
+  let refDateIso = parseClosingOrApiDateToIso(context?.dataLiquidacao);
 
   if (cleanCondoId && cleanCondoId !== '-1' && cleanCondoId !== '0') {
     const closingDateIso = await resolveCondominioClosingDateIso(accessToken, cleanCondoId);
@@ -4800,8 +4741,8 @@ export async function deleteDespesa(
         return { success: false, error: ctxBlock };
       }
 
-      // Caso o chamador não tenha enviado datas, consulta a despesa viva antes de excluir
-      if (!refDateIso) {
+      // Caso o chamador não tenha informado estado de liquidação (ou esteja liquidada sem data), consulta viva antes de excluir
+      if (!context || (context.liquidada && !refDateIso)) {
         const detRes = await fetchDespesaDetalhe(
           accessToken,
           cleanCondoId,
@@ -4813,10 +4754,7 @@ export async function deleteDespesa(
           if (liveBlock) {
             return { success: false, error: liveBlock };
           }
-          refDateIso =
-            parseClosingOrApiDateToIso(detRes.despesa.dataLiquidacao) ||
-            parseClosingOrApiDateToIso(detRes.despesa.vencimento) ||
-            parseClosingOrApiDateToIso(detRes.despesa.dataDespesa);
+          refDateIso = parseClosingOrApiDateToIso(detRes.despesa.dataLiquidacao);
         }
       }
     }
@@ -5255,14 +5193,18 @@ export async function liquidarDespesa(
 /**
  * Consulta despesas PENDENTES reais na Superlógica para o módulo de Liquidação Diária,
  * organizadas estritamente em ordem de condomínio.
- * - Modo padrão (`includeOverdue = false`): apenas vencimento exatamente na `targetDate`.
- * - Modo estendido (`includeOverdue = true`): inclui pendências vencidas nos últimos `overdueDaysWindow` dias (padrão 90) até `targetDate`.
+ * - Modo padrão (`includeOverdue = false`): vencimentos na janela do dia útil (`dayWindowStartDate..targetDate`),
+ *   incluindo automaticamente fins de semana e feriados imediatamente anteriores quando `targetDate` for dia útil.
+ * - Modo estendido (`includeOverdue = true`): inclui também pendências atrasadas do intervalo `overdueRange`
+ *   (mês específico, ano específico ou janela em dias) sem poluir com lançamentos fora do período escolhido.
  */
 export async function fetchDespesasPendentesLiquidacaoDiaria(
   accessToken: string,
   params: {
     targetDate: string; // YYYY-MM-DD
+    dayWindowStartDate?: string; // YYYY-MM-DD (início da janela considerando fim de semana/feriados)
     includeOverdue: boolean;
+    overdueRange?: { startDate: string; endDate: string } | null;
     overdueDaysWindow?: number;
     condominios: CondominioItem[];
     targetCondominioId?: string;
@@ -5270,7 +5212,7 @@ export async function fetchDespesasPendentesLiquidacaoDiaria(
   }
 ): Promise<{ items: LiquidacaoDiariaItem[]; error?: string }> {
   const { targetDate, includeOverdue, condominios, targetCondominioId, onProgress } = params;
-  const overdueWindow = Math.max(1, Math.min(365, params.overdueDaysWindow ?? 90));
+  const overdueWindow = Math.max(1, Math.min(365, params.overdueDaysWindow ?? 30));
 
   if (!/^\d{4}-\d{2}-\d{2}$/.test(String(targetDate || '').trim())) {
     return { items: [], error: 'Data selecionada inválida para consulta de liquidação.' };
@@ -5291,8 +5233,44 @@ export async function fetchDespesasPendentesLiquidacaoDiaria(
     (a.nome || '').localeCompare(b.nome || '', 'pt-BR', { numeric: true, sensitivity: 'base' })
   );
 
-  const dtInicio = includeOverdue ? shiftIsoDateDays(targetDate, -overdueWindow) : targetDate;
-  const dtFim = targetDate;
+  const autoRolloverStart = computeBusinessDayRolloverWindow(targetDate).startDate;
+  const dayStart =
+    params.dayWindowStartDate &&
+    /^\d{4}-\d{2}-\d{2}$/.test(params.dayWindowStartDate) &&
+    params.dayWindowStartDate <= targetDate
+      ? params.dayWindowStartDate
+      : autoRolloverStart;
+  const dayEnd = targetDate;
+
+  // Intervalo estrito de atrasadas (sempre anterior ao início da janela do dia útil)
+  const maxOverdueEnd = shiftIsoDateDays(dayStart, -1);
+  let ovStart = '';
+  let ovEnd = '';
+  if (includeOverdue) {
+    if (
+      params.overdueRange &&
+      /^\d{4}-\d{2}-\d{2}$/.test(params.overdueRange.startDate) &&
+      /^\d{4}-\d{2}-\d{2}$/.test(params.overdueRange.endDate)
+    ) {
+      ovStart = params.overdueRange.startDate;
+      ovEnd = params.overdueRange.endDate < maxOverdueEnd ? params.overdueRange.endDate : maxOverdueEnd;
+    } else if (params.overdueRange !== null) {
+      ovStart = shiftIsoDateDays(dayStart, -overdueWindow);
+      ovEnd = maxOverdueEnd;
+    }
+  }
+  const hasValidOverdueRange = Boolean(includeOverdue && ovStart && ovEnd && ovStart <= ovEnd);
+
+  // Define 1 consulta contígua ou 2 consultas paralelas quando o mês/ano de atrasadas for distante da data atual
+  const queryRanges: Array<{ dtInicio: string; dtFim: string }> = [];
+  if (!hasValidOverdueRange) {
+    queryRanges.push({ dtInicio: dayStart, dtFim: dayEnd });
+  } else if (shiftIsoDateDays(ovEnd, 1) >= dayStart) {
+    queryRanges.push({ dtInicio: ovStart, dtFim: dayEnd });
+  } else {
+    queryRanges.push({ dtInicio: ovStart, dtFim: ovEnd });
+    queryRanges.push({ dtInicio: dayStart, dtFim: dayEnd });
+  }
 
   const allItems: LiquidacaoDiariaItem[] = [];
   const seenKeys = new Set<string>();
@@ -5307,19 +5285,29 @@ export async function fetchDespesasPendentesLiquidacaoDiaria(
         const condoId = String(condo.id).trim();
         const condoNome = (condo.nome || `Condomínio #${condoId}`).trim();
         try {
-          const res = await fetchDespesas(accessToken, condoId, {
-            comStatus: 'pendentes',
-            filtrarpor: 'vencimento',
-            dtInicio,
-            dtFim,
-            forceRefresh: true,
-          });
+          const rangeResponses = await Promise.all(
+            queryRanges.map((rg) =>
+              fetchDespesas(accessToken, condoId, {
+                comStatus: 'pendentes',
+                filtrarpor: 'vencimento',
+                dtInicio: rg.dtInicio,
+                dtFim: rg.dtFim,
+                forceRefresh: true,
+              })
+            )
+          );
 
-          if (res.error && (!res.despesas || res.despesas.length === 0)) {
-            lastError = res.error;
+          const mergedDespesas: DespesaItem[] = [];
+          for (const res of rangeResponses) {
+            if (res.error && (!res.despesas || res.despesas.length === 0)) {
+              lastError = res.error;
+            }
+            if (Array.isArray(res.despesas)) {
+              mergedDespesas.push(...res.despesas);
+            }
           }
 
-          for (const d of res.despesas || []) {
+          for (const d of mergedDespesas) {
             // Apenas pendentes reais (descarta qualquer item já liquidado ou cancelado/estornado)
             if (d.liquidada) continue;
             if (d.dataLiquidacao && String(d.dataLiquidacao).trim() !== '') continue;
@@ -5334,12 +5322,10 @@ export async function fetchDespesasPendentesLiquidacaoDiaria(
             const venc = String(d.vencimento || '').trim();
             if (!/^\d{4}-\d{2}-\d{2}$/.test(venc)) continue;
 
-            // Filtro rigoroso de data conforme o modo selecionado
-            if (!includeOverdue) {
-              if (venc !== targetDate) continue;
-            } else {
-              if (venc > targetDate || venc < dtInicio) continue;
-            }
+            // Filtro rigoroso de data conforme janela do dia útil + período escolhido de atrasadas
+            const inDayWindow = venc >= dayStart && venc <= dayEnd;
+            const inOverdueWindow = hasValidOverdueRange && venc >= ovStart && venc <= ovEnd;
+            if (!inDayWindow && !inOverdueWindow) continue;
 
             const cleanDesp = String(d.idDespesa || '').replace(/^[pd]_/, '').split('_')[0].trim();
             const cleanParc = String(d.idParcela || '').replace(/^[pd]_/, '').split('_')[0].trim();
@@ -5347,7 +5333,9 @@ export async function fetchDespesasPendentesLiquidacaoDiaria(
             if (seenKeys.has(dedupeKey)) continue;
             seenKeys.add(dedupeKey);
 
-            const isAtrasada = venc < targetDate;
+            const isRolloverNaoUtil = venc >= dayStart && venc < targetDate;
+            const rolloverLabel = isRolloverNaoUtil ? getNonBusinessDayShortLabel(venc) : undefined;
+            const isAtrasada = venc < dayStart;
             const diasAtraso = isAtrasada ? diffIsoDateDays(venc, targetDate) : 0;
             const hasValidId = isPositiveNumericId(cleanParc) || isPositiveNumericId(cleanDesp);
             const valorNum = Number(d.valor) || 0;
@@ -5387,6 +5375,8 @@ export async function fetchDespesasPendentesLiquidacaoDiaria(
               numeroCheque: numeroCheque || undefined,
               isAtrasada,
               diasAtraso,
+              isRolloverNaoUtil,
+              rolloverLabel,
               canLiquidate,
               blockedReason,
               despesa: {
@@ -9403,9 +9393,7 @@ export async function deleteParcelaIndividual(
   const targetParcela = liveDet.parcelas.find(
     (p) => cleanParcelaNumericId(p.idParcela) === cleanParcId
   );
-  const refDateIso =
-    parseClosingOrApiDateToIso(targetParcela?.dataLiquidacao) ||
-    parseClosingOrApiDateToIso(targetParcela?.vencimento);
+  const refDateIso = parseClosingOrApiDateToIso(targetParcela?.dataLiquidacao);
 
   const payload: Record<string, any> = {
     acao: 'excluir_despesa',
@@ -9642,15 +9630,6 @@ export async function adicionarParcelaDespesa(
     resolveCondominioClosingDateIso(accessToken, cleanCondoId),
     fetchDespesaDetalhe(accessToken, cleanCondoId, cleanDespId),
   ]);
-
-  const vencBlock = checkDateAgainstClosingPeriod(
-    vencIso,
-    closingDateIso,
-    'o vencimento da nova parcela'
-  );
-  if (vencBlock) {
-    return { success: false, error: vencBlock };
-  }
 
   const liveDespesa = liveDet.despesa || despesa;
   const liveParcelas = sortParcelasChronologically(
