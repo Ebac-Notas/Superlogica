@@ -246,7 +246,7 @@ export const FolhaPagamentoView: React.FC<FolhaPagamentoViewProps> = ({
   const [fornecedorGlobal, setFornecedorGlobal] = useState<string>('Folha de Pagamento');
   const [formaPagamentoGlobal, setFormaPagamentoGlobal] = useState<string>('8'); // 8: Trans. bancária
   const [recorrenciaGlobal, setRecorrenciaGlobal] = useState<'2' | '1' | '0'>('0'); // 0: Extraordinária
-  const [cadastrarComLiquidacao, setCadastrarComLiquidacao] = useState<boolean>(false);
+  const [cadastrarComLiquidacao, setCadastrarComLiquidacao] = useState<boolean>(true);
   const [dataLiquidacaoGlobal, setDataLiquidacaoGlobal] = useState<string>(() =>
     getDefaultPayrollDueDate(getDefaultReferenceMonth())
   );
@@ -636,7 +636,12 @@ export const FolhaPagamentoView: React.FC<FolhaPagamentoViewProps> = ({
           alimentacaoOverride: alim,
           transporteOverride: trans,
           decimoTerceiroOverride: shouldSetDecimoOverride ? decimo : undefined,
-          vencimentoOverride: venc && venc !== vencimentoGlobal ? venc : undefined,
+          vencimentoOverride:
+            venc &&
+            (venc !== vencimentoGlobal ||
+              (cadastrarComLiquidacao && venc !== dataLiquidacaoGlobal))
+              ? venc
+              : undefined,
         };
         if (
           nextDoc.condominioId &&
@@ -736,7 +741,7 @@ export const FolhaPagamentoView: React.FC<FolhaPagamentoViewProps> = ({
 
         const vencFinal = target.vencimentoOverride || vencimentoGlobal;
         const emissaoFinal = dataEmissaoGlobal || vencFinal;
-        const liqFinal = dataLiquidacaoGlobal || vencFinal;
+        const liqFinal = target.vencimentoOverride || dataLiquidacaoGlobal || vencFinal;
 
         // Resolver ou cadastrar o fornecedor "Folha de Pagamento" no condomínio
         let resolvedFornecedorId: string | undefined = undefined;
@@ -1653,7 +1658,11 @@ export const FolhaPagamentoView: React.FC<FolhaPagamentoViewProps> = ({
                                   type="button"
                                   onClick={() => handleStartEdit(doc)}
                                   disabled={isSubmitting}
-                                  title="Ajustar valores ou vencimento"
+                                  title={
+                                    cadastrarComLiquidacao
+                                      ? 'Ajustar valores, vencimento e liquidação'
+                                      : 'Ajustar valores ou vencimento'
+                                  }
                                   className="p-1.5 rounded-lg text-slate-500 hover:text-blue-600 hover:bg-blue-50 transition-colors cursor-pointer"
                                 >
                                   <Edit2 className="w-3.5 h-3.5" />
@@ -1700,7 +1709,9 @@ export const FolhaPagamentoView: React.FC<FolhaPagamentoViewProps> = ({
                                 <div className="bg-white border border-blue-200 rounded-xl p-3.5 space-y-3">
                                   <div className="flex items-center justify-between">
                                     <span className="text-xs font-bold text-blue-900">
-                                      Ajuste manual de valores e vencimento
+                                      {cadastrarComLiquidacao
+                                        ? 'Ajuste manual de valores, vencimento e liquidação'
+                                        : 'Ajuste manual de valores e vencimento'}
                                     </span>
                                     <button
                                       type="button"
@@ -1765,7 +1776,9 @@ export const FolhaPagamentoView: React.FC<FolhaPagamentoViewProps> = ({
                                     )}
                                     <div>
                                       <label className="block text-[11px] font-medium text-slate-600 mb-1">
-                                        Vencimento individual
+                                        {cadastrarComLiquidacao
+                                          ? 'Vencimento e liquidação'
+                                          : 'Vencimento individual'}
                                       </label>
                                       <input
                                         type="date"
@@ -1873,7 +1886,17 @@ export const FolhaPagamentoView: React.FC<FolhaPagamentoViewProps> = ({
                                   </span>
                                   <span className="text-[11px] text-slate-500">
                                     {fornecedorGlobal || 'Folha de Pagamento'} · {getFormaPagamentoNome(formaPagamentoGlobal)} · Venc:{' '}
-                                    {(doc.vencimentoOverride || vencimentoGlobal).split('-').reverse().join('/')} · Doc: {salarioRefFull}
+                                    {(doc.vencimentoOverride || vencimentoGlobal).split('-').reverse().join('/')}
+                                    {cadastrarComLiquidacao && (
+                                      <>
+                                        {' '}· Liq:{' '}
+                                        {(doc.vencimentoOverride || dataLiquidacaoGlobal || vencimentoGlobal)
+                                          .split('-')
+                                          .reverse()
+                                          .join('/')}
+                                      </>
+                                    )}{' '}
+                                    · Doc: {salarioRefFull}
                                   </span>
                                 </div>
 

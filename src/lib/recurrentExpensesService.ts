@@ -1,6 +1,10 @@
-import { DespesaItem, DespesaRecorrentePendente, CondominioItem, TipoRecorrencia } from '../types';
+import { DespesaItem, DespesaRecorrentePendente, CondominioItem, TipoRecorrencia, ContaAnalitica } from '../types';
 import { normalizeSearchText } from './stringUtils';
-import { normalizeUnidadeConsumo, isValidAnalyticalAccountCode } from './superlogica';
+import {
+  normalizeUnidadeConsumo,
+  isValidAnalyticalAccountCode,
+  fetchDespesasRecorrentesNaoLancadas,
+} from './superlogica';
 
 /**
  * Normaliza um texto para agrupamento de templates de despesas recorrentes
@@ -715,6 +719,7 @@ export function markRecurrentOccurrenceLaunched(record: {
       createdDespesaId: record.createdDespesaId ? String(record.createdDespesaId) : undefined,
     };
     localStorage.setItem(LAUNCHED_RECURRENT_STORAGE_KEY, JSON.stringify(map));
+    removePendingRecurrentFromCache(cleanCond, cleanComp, cleanKey);
   } catch {
     // ignore storage quota errors
   }
@@ -956,5 +961,641 @@ export function findPreviousLaunchForRecurrent(
 
   return candidates[0];
 }
+
+// ============================================================================
+// CACHE COMPARTILHADO E DETECÇÃO INTELIGENTE DE RECORRENTES SEMELHANTES
+// (Usado em Nova Despesa com pré-carregamento silencioso em segundo plano)
+// ============================================================================
+
+const PENDING_RECURRENT_CACHE_TTL_MS = 3 * 60 * 1000; // 3 minutos
+const SIMILAR_DATE_TOLERANCE_DAYS = 10;
+const SIMILAR_VALUE_TOLERANCE_PCT = 0.15;
+const SIMILAR_VALUE_TOLERANCE_ABS = 25.0;
+
+interface PendingRecurrentCacheEntry {
+  items: DespesaRecorrentePendente[];
+  fetchedAt: number;
+}
+
+const pendingRecurrentCache = new Map<string, PendingRecurrentCacheEntry>();
+const pendingRecurrentInFlight = new Map<string, Promise<DespesaRecorrentePendente[]>>();
+
+function makePendingCacheKey(idCondominio: string, competencia: string): string {
+  return `${String(idCondominio || '').trim()}::${String(competencia || '').trim()}`;
+}
+
+function getMonthDateBounds(competencia: string): { startIso: string; endIso: string } | null {
+  if (!competencia || !/^\d{4}-\d{2}$/.test(competencia)) return null;
+  const [y, m] = competencia.split('-').map(Number);
+  if (!y || !m || m < 1 || m > 12) return null;
+  const lastDay = new Date(y, m, 0).getDate();
+  return {
+    startIso: `${competencia}-01`,
+    endIso: `${competencia}-${String(lastDay).padStart(2, '0')}`,
+  };
+}
+
+function shiftCompetencia(competencia: string, deltaMonths: number): string {
+  const [y, m] = competencia.split('-').map(Number);
+  const dt = new Date(y, m - 1 + deltaMonths, 1);
+  return getCompetenciaString(dt);
+}
+
+/**
+ * Retorna a(s) competência(s) YYYY-MM que devem ser consultadas para uma data de vencimento,
+ * incluindo automaticamente o mês adjacente quando a data está a até `dayTolerance` dias da virada do mês.
+ */
+export function getCompetenciasForDueDate(
+  dueDateIso: string,
+  dayTolerance: number = SIMILAR_DATE_TOLERANCE_DAYS
+): string[] {
+  const trimmed = String(dueDateIso || '').trim();
+  const match = trimmed.match(/^(\d{4})-(\d{2})-(\d{2})/);
+  if (!match) return [getCompetenciaString(new Date())];
+
+  const year = parseInt(match[1], 10);
+  const month = parseInt(match[2], 10);
+  const day = parseInt(match[3], 10);
+  const baseComp = `${match[1]}-${match[2]}`;
+  const lastDayOfMonth = new Date(year, month, 0).getDate();
+
+  const comps = [baseComp];
+  if (day <= dayTolerance) {
+    comps.push(shiftCompetencia(baseComp, -1));
+  }
+  if (day >= lastDayOfMonth - dayTolerance + 1) {
+    comps.push(shiftCompetencia(baseComp, 1));
+  }
+  return comps;
+}
+
+/**
+ * Alimenta o cache compartilhado a partir dos dados já carregados pela aba "Recorrentes a Lançar".
+ * Só grava no cache competências cujo mês inteiro esteja coberto pelo intervalo carregado.
+ */
+export function seedPendingRecurrentCacheFromRange(
+  selectedCondominioId: string,
+  startDateIso: string,
+  endDateIso: string,
+  items: DespesaRecorrentePendente[]
+): void {
+  if (!startDateIso || !endDateIso) return;
+  const months = getMonthsInRange(startDateIso, endDateIso);
+  const fullMonths = months.filter((comp) => {
+    const bounds = getMonthDateBounds(comp);
+    return bounds !== null && startDateIso <= bounds.startIso && endDateIso >= bounds.endIso;
+  });
+  if (fullMonths.length === 0) return;
+
+  const now = Date.now();
+  const isSingleCond =
+    !!selectedCondominioId &&
+    selectedCondominioId !== '-1' &&
+    selectedCondominioId !== 'todos';
+
+  const grouped = new Map<string, DespesaRecorrentePendente[]>();
+
+  if (isSingleCond) {
+    for (const comp of fullMonths) {
+      grouped.set(makePendingCacheKey(selectedCondominioId, comp), []);
+    }
+  }
+
+  for (const item of items || []) {
+    if (!item || !item.idCondominio) continue;
+    const itemComp =
+      item.competenciaMesAno && /^\d{4}-\d{2}$/.test(item.competenciaMesAno)
+        ? item.competenciaMesAno
+        : item.dataVencimentoSugerida?.slice(0, 7) || '';
+    if (!fullMonths.includes(itemComp)) continue;
+
+    const k = makePendingCacheKey(item.idCondominio, itemComp);
+    const list = grouped.get(k);
+    if (list) {
+      list.push(item);
+    } else {
+      grouped.set(k, [item]);
+    }
+  }
+
+  grouped.forEach((list, key) => {
+    pendingRecurrentCache.set(key, { items: list, fetchedAt: now });
+  });
+}
+
+/**
+ * Remove incrementalmente do cache apenas a ocorrência que acabou de receber baixa,
+ * preservando o restante em memória para manter os próximos lançamentos instantâneos.
+ */
+export function removePendingRecurrentFromCache(
+  idCondominio: string,
+  competencia: string,
+  exactKey: string
+): void {
+  const key = makePendingCacheKey(idCondominio, competencia);
+  const entry = pendingRecurrentCache.get(key);
+  if (!entry) return;
+  const nextItems = entry.items.filter((item) => {
+    const itemKey = getRecurrentOccurrenceKey({
+      ...item,
+      competenciaMesAno: item.competenciaMesAno || competencia,
+    });
+    return itemKey !== exactKey;
+  });
+  pendingRecurrentCache.set(key, {
+    items: nextItems,
+    fetchedAt: entry.fetchedAt,
+  });
+}
+
+export function clearPendingRecurrentCache(): void {
+  pendingRecurrentCache.clear();
+}
+
+function getFreshCachedItemsForCompetencia(
+  idCondominio: string,
+  competencia: string
+): DespesaRecorrentePendente[] | null {
+  const key = makePendingCacheKey(idCondominio, competencia);
+  const entry = pendingRecurrentCache.get(key);
+  if (!entry) return null;
+  if (Date.now() - entry.fetchedAt > PENDING_RECURRENT_CACHE_TTL_MS) {
+    pendingRecurrentCache.delete(key);
+    return null;
+  }
+  return entry.items;
+}
+
+async function fetchAndCacheSingleCompetencia(
+  accessToken: string,
+  params: {
+    idCondominio: string;
+    competencia: string;
+    condominiosList?: CondominioItem[];
+    contasMap?: Map<string, ContaAnalitica>;
+    pastDespesas?: DespesaItem[];
+  }
+): Promise<DespesaRecorrentePendente[]> {
+  const condId = String(params.idCondominio || '').trim();
+  const comp = String(params.competencia || '').trim();
+  if (!accessToken || !condId || condId === '-1' || condId === 'todos') return [];
+
+  const cached = getFreshCachedItemsForCompetencia(condId, comp);
+  if (cached !== null) return cached;
+
+  const cacheKey = makePendingCacheKey(condId, comp);
+  const existingPromise = pendingRecurrentInFlight.get(cacheKey);
+  if (existingPromise) return existingPromise;
+
+  const bounds = getMonthDateBounds(comp);
+  if (!bounds) return [];
+
+  const reqPromise = (async (): Promise<DespesaRecorrentePendente[]> => {
+    try {
+      const res = await fetchDespesasRecorrentesNaoLancadas(accessToken, {
+        idCondominio: condId,
+        dtInicio: bounds.startIso,
+        dtFim: bounds.endIso,
+        condominiosList: params.condominiosList,
+        contasMap: params.contasMap,
+        pastDespesas: params.pastDespesas,
+      });
+
+      const items = (res.items || []).filter((item) => item && item.status !== 'ja_lancada');
+      if (!res.error || items.length > 0) {
+        pendingRecurrentCache.set(cacheKey, {
+          items,
+          fetchedAt: Date.now(),
+        });
+      }
+      return items;
+    } catch {
+      return [];
+    } finally {
+      pendingRecurrentInFlight.delete(cacheKey);
+    }
+  })();
+
+  pendingRecurrentInFlight.set(cacheKey, reqPromise);
+  return reqPromise;
+}
+
+/**
+ * Pré-carrega silenciosamente em segundo plano as recorrentes pendentes do condomínio
+ * para a janela de competência correspondente à data de vencimento.
+ */
+export async function prefetchPendingRecurrentForCondominio(
+  accessToken: string,
+  params: {
+    idCondominio: string;
+    dueDateIso: string;
+    condominiosList?: CondominioItem[];
+    contasMap?: Map<string, ContaAnalitica>;
+    pastDespesas?: DespesaItem[];
+  }
+): Promise<DespesaRecorrentePendente[]> {
+  const condId = String(params.idCondominio || '').trim();
+  if (!accessToken || !condId || condId === '-1' || condId === 'todos') return [];
+
+  const comps = getCompetenciasForDueDate(params.dueDateIso);
+  const batches = await Promise.all(
+    comps.map((competencia) =>
+      fetchAndCacheSingleCompetencia(accessToken, {
+        idCondominio: condId,
+        competencia,
+        condominiosList: params.condominiosList,
+        contasMap: params.contasMap,
+        pastDespesas: params.pastDespesas,
+      })
+    )
+  );
+  return batches.flat();
+}
+
+/**
+ * Obtém as recorrentes pendentes do cache instantaneamente (< 1ms) quando já prontas,
+ * ou aguarda a requisição já em andamento respeitando um timeout curto (fail-open).
+ */
+export async function getCachedOrAwaitedPendingRecurrent(
+  accessToken: string,
+  params: {
+    idCondominio: string;
+    dueDateIso: string;
+    condominiosList?: CondominioItem[];
+    contasMap?: Map<string, ContaAnalitica>;
+    pastDespesas?: DespesaItem[];
+  },
+  timeoutMs: number = 1500
+): Promise<{ items: DespesaRecorrentePendente[]; fromCache: boolean; timedOut: boolean }> {
+  const condId = String(params.idCondominio || '').trim();
+  if (!accessToken || !condId || condId === '-1' || condId === 'todos') {
+    return { items: [], fromCache: true, timedOut: false };
+  }
+
+  const comps = getCompetenciasForDueDate(params.dueDateIso);
+  const cachedPerComp = comps.map((c) => getFreshCachedItemsForCompetencia(condId, c));
+  const allCached = cachedPerComp.every((entry) => entry !== null);
+
+  if (allCached) {
+    return {
+      items: (cachedPerComp as DespesaRecorrentePendente[][]).flat(),
+      fromCache: true,
+      timedOut: false,
+    };
+  }
+
+  const partialCached = cachedPerComp.flatMap((entry) => entry || []);
+  const fetchPromise = prefetchPendingRecurrentForCondominio(accessToken, params).then((items) => ({
+    items,
+    fromCache: false,
+    timedOut: false,
+  }));
+
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeoutPromise = new Promise<{
+    items: DespesaRecorrentePendente[];
+    fromCache: boolean;
+    timedOut: boolean;
+  }>((resolve) => {
+    timer = setTimeout(() => {
+      resolve({
+        items: partialCached,
+        fromCache: partialCached.length > 0,
+        timedOut: true,
+      });
+    }, timeoutMs);
+  });
+
+  try {
+    return await Promise.race([fetchPromise, timeoutPromise]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
+export interface SimilarRecurrentCandidateInput {
+  idCondominio: string;
+  fornecedor: string;
+  idContato?: string;
+  cpfCnpj?: string;
+  vencimentoIso: string;
+  valorBruto: number;
+  valorLiquido?: number;
+  contaContabil?: string;
+  consumoMatricula?: string;
+}
+
+export interface SimilarRecurrentMatch {
+  item: DespesaRecorrentePendente;
+  occurrenceKey: string;
+  competencia: string;
+  targetDueDateIso: string;
+  score: number;
+  daysDiff: number;
+  signedDaysDiff: number;
+  valueDiffAbs: number;
+  valueDiffPct: number;
+  matchedAgainstValor: number;
+  supplierMatchReason: 'id_contato' | 'cpf_cnpj' | 'nome';
+  sameConta: boolean;
+  sameMatricula: boolean;
+}
+
+const LEGAL_SUFFIX_STOPWORDS = new Set([
+  'ltda',
+  'me',
+  'epp',
+  'eireli',
+  'sa',
+  'ss',
+  's/a',
+  'comercio',
+  'servicos',
+  'servico',
+  'prestacao',
+  'administracao',
+  'de',
+  'da',
+  'do',
+  'das',
+  'dos',
+  'e',
+  'em',
+  'para',
+  'com',
+]);
+
+function normalizeSupplierCoreTokens(name: string): string[] {
+  return normalizeKey(name)
+    .replace(/[^a-z0-9\s]/g, ' ')
+    .split(/\s+/)
+    .filter((tok) => tok.length >= 2 && !LEGAL_SUFFIX_STOPWORDS.has(tok));
+}
+
+function parseIsoDateUtcMs(iso: string | undefined): number | null {
+  if (!iso) return null;
+  const m = String(iso).trim().match(/^(\d{4})-(\d{2})-(\d{2})/);
+  if (!m) return null;
+  const y = parseInt(m[1], 10);
+  const mo = parseInt(m[2], 10);
+  const d = parseInt(m[3], 10);
+  if (!y || mo < 1 || mo > 12 || d < 1 || d > 31) return null;
+  return Date.UTC(y, mo - 1, d);
+}
+
+function resolveRecurrentDueDateIso(item: DespesaRecorrentePendente): {
+  dueDateIso: string;
+  competencia: string;
+} {
+  const rawSuggested = String(item.dataVencimentoSugerida || '').trim();
+  if (/^\d{4}-\d{2}-\d{2}$/.test(rawSuggested)) {
+    const comp =
+      item.competenciaMesAno && /^\d{4}-\d{2}$/.test(item.competenciaMesAno)
+        ? item.competenciaMesAno
+        : rawSuggested.slice(0, 7);
+    return { dueDateIso: rawSuggested, competencia: comp };
+  }
+  const comp =
+    item.competenciaMesAno && /^\d{4}-\d{2}$/.test(item.competenciaMesAno)
+      ? item.competenciaMesAno
+      : getCompetenciaString(new Date());
+  return {
+    dueDateIso: calculateSuggestedDueDate(item.diaVencimentoPrevisto || 10, comp),
+    competencia: comp,
+  };
+}
+
+/**
+ * Identifica despesas recorrentes não lançadas semelhantes ao lançamento atual em Nova Despesa.
+ * Critério estrito: SOMENTE quando Favorecido + Data próxima (±10 dias) + Valor parecido (±15% ou ≤ R$ 25) coincidirem.
+ */
+export function findSimilarPendingRecurrentExpenses(
+  pendingPool: DespesaRecorrentePendente[],
+  input: SimilarRecurrentCandidateInput
+): SimilarRecurrentMatch[] {
+  if (!pendingPool || pendingPool.length === 0) return [];
+
+  const targetCond = String(input.idCondominio || '').trim();
+  const formDateUtc = parseIsoDateUtcMs(input.vencimentoIso);
+  if (!targetCond || formDateUtc === null) return [];
+
+  const formValues: number[] = [];
+  if (typeof input.valorBruto === 'number' && input.valorBruto > 0) {
+    formValues.push(input.valorBruto);
+  }
+  if (
+    typeof input.valorLiquido === 'number' &&
+    input.valorLiquido > 0 &&
+    !formValues.some((v) => Math.abs(v - input.valorLiquido!) < 0.005)
+  ) {
+    formValues.push(input.valorLiquido);
+  }
+  if (formValues.length === 0) return [];
+
+  const inputIdContato = String(input.idContato || '').trim();
+  const inputDocDigits = String(input.cpfCnpj || '').replace(/\D/g, '');
+  const inputNameNorm = normalizeKey(input.fornecedor);
+  const inputCoreTokens = normalizeSupplierCoreTokens(input.fornecedor);
+  const inputConta = isValidAnalyticalAccountCode(input.contaContabil)
+    ? input.contaContabil!.trim()
+    : '';
+  const inputMat = normalizeKey(input.consumoMatricula || '');
+
+  const launchedMap = getLaunchedRecurrentMap();
+  const bestByOccurrenceKey = new Map<string, SimilarRecurrentMatch>();
+
+  for (const item of pendingPool) {
+    if (!item || item.status === 'ja_lancada') continue;
+    if (String(item.idCondominio || '').trim() !== targetCond) continue;
+
+    const { dueDateIso: recDueIso, competencia: recComp } = resolveRecurrentDueDateIso(item);
+    const occurrenceKey = getRecurrentOccurrenceKey({
+      ...item,
+      competenciaMesAno: recComp,
+      dataVencimentoSugerida: recDueIso,
+    });
+
+    if (isRecurrentOccurrenceLaunched({ ...item, competenciaMesAno: recComp, dataVencimentoSugerida: recDueIso }, launchedMap)) {
+      continue;
+    }
+
+    // ---------------------------------------------------------
+    // 1) Critério Favorecido (ID contato, CPF/CNPJ ou Nome)
+    // ---------------------------------------------------------
+    const recIdContato = String(
+      item.idContato ||
+        item.ultimaDespesaRaw?.idContato ||
+        item.ultimaDespesaRaw?.raw?.id_contato_con ||
+        item.ultimaDespesaRaw?.raw?.id_favorecido_con ||
+        ''
+    ).trim();
+    const recDocDigits = String(
+      item.cpfCnpjFornecedor ||
+        item.ultimaDespesaRaw?.cpfCnpjFornecedor ||
+        item.ultimaDespesaRaw?.raw?.st_cpf_con ||
+        item.ultimaDespesaRaw?.raw?.st_cnpj_con ||
+        item.ultimaDespesaRaw?.raw?.st_cpfcnpjrecebedor_con ||
+        ''
+    ).replace(/\D/g, '');
+
+    // Proteção: se ambos têm CPF/CNPJ completo e são diferentes, não são o mesmo favorecido
+    if (
+      inputDocDigits.length >= 11 &&
+      recDocDigits.length >= 11 &&
+      inputDocDigits !== recDocDigits
+    ) {
+      continue;
+    }
+
+    let supplierMatchReason: 'id_contato' | 'cpf_cnpj' | 'nome' | null = null;
+    let supplierScore = 0;
+
+    if (
+      inputIdContato &&
+      /^\d+$/.test(inputIdContato) &&
+      recIdContato &&
+      recIdContato === inputIdContato
+    ) {
+      supplierMatchReason = 'id_contato';
+      supplierScore = 50;
+    } else if (
+      inputDocDigits.length >= 11 &&
+      recDocDigits.length >= 11 &&
+      inputDocDigits === recDocDigits
+    ) {
+      supplierMatchReason = 'cpf_cnpj';
+      supplierScore = 45;
+    } else {
+      const recNameNorm = normalizeKey(item.fornecedor);
+      if (inputNameNorm && recNameNorm) {
+        if (inputNameNorm === recNameNorm) {
+          supplierMatchReason = 'nome';
+          supplierScore = 35;
+        } else if (
+          Math.min(inputNameNorm.length, recNameNorm.length) >= 4 &&
+          (inputNameNorm.includes(recNameNorm) || recNameNorm.includes(inputNameNorm))
+        ) {
+          supplierMatchReason = 'nome';
+          supplierScore = 26;
+        } else if (inputCoreTokens.length > 0) {
+          const recCoreTokens = normalizeSupplierCoreTokens(item.fornecedor);
+          if (recCoreTokens.length > 0) {
+            const recSet = new Set(recCoreTokens);
+            const common = inputCoreTokens.filter((t) => recSet.has(t));
+            const minLen = Math.min(inputCoreTokens.length, recCoreTokens.length);
+            const overlap = common.length / Math.max(1, minLen);
+            if (
+              (minLen >= 2 && overlap >= 0.65) ||
+              (minLen === 1 && common.length === 1 && common[0].length >= 4)
+            ) {
+              supplierMatchReason = 'nome';
+              supplierScore = 22;
+            }
+          }
+        }
+      }
+    }
+
+    if (!supplierMatchReason) continue;
+
+    // ---------------------------------------------------------
+    // 2) Critério Data Próxima (± 10 dias)
+    // ---------------------------------------------------------
+    const recDateUtc = parseIsoDateUtcMs(recDueIso);
+    if (recDateUtc === null) continue;
+    const signedDaysDiff = Math.round((formDateUtc - recDateUtc) / 86400000);
+    const daysDiff = Math.abs(signedDaysDiff);
+    if (daysDiff > SIMILAR_DATE_TOLERANCE_DAYS) continue;
+
+    // ---------------------------------------------------------
+    // 3) Critério Valor Parecido (± 15% ou ≤ R$ 25,00)
+    // ---------------------------------------------------------
+    const recValueCandidates: number[] = [];
+    if (typeof item.ultimoValor === 'number' && item.ultimoValor > 0) {
+      recValueCandidates.push(item.ultimoValor);
+    }
+    const rawGross = item.ultimaDespesaRaw?.valorTotalNf;
+    if (
+      typeof rawGross === 'number' &&
+      rawGross > 0 &&
+      !recValueCandidates.some((v) => Math.abs(v - rawGross) < 0.005)
+    ) {
+      recValueCandidates.push(rawGross);
+    }
+    if (recValueCandidates.length === 0) continue;
+
+    let bestValPair: { diffAbs: number; diffPct: number; recVal: number } | null = null;
+    for (const fVal of formValues) {
+      for (const rVal of recValueCandidates) {
+        const diffAbs = Math.abs(fVal - rVal);
+        const diffPct = diffAbs / Math.max(fVal, rVal, 0.01);
+        const withinTolerance =
+          diffPct <= SIMILAR_VALUE_TOLERANCE_PCT || diffAbs <= SIMILAR_VALUE_TOLERANCE_ABS;
+        if (!withinTolerance) continue;
+
+        if (
+          !bestValPair ||
+          diffPct < bestValPair.diffPct ||
+          (diffPct === bestValPair.diffPct && diffAbs < bestValPair.diffAbs)
+        ) {
+          bestValPair = { diffAbs, diffPct, recVal: rVal };
+        }
+      }
+    }
+
+    if (!bestValPair) continue;
+
+    // ---------------------------------------------------------
+    // Pontuação composta para ordenar a melhor candidata primeiro
+    // ---------------------------------------------------------
+    const sameConta =
+      !!inputConta &&
+      !!item.contaContabil &&
+      item.contaContabil.trim() === inputConta;
+    const sameMatricula =
+      !!inputMat &&
+      !!item.consumoMatricula &&
+      normalizeKey(item.consumoMatricula) === inputMat;
+
+    const dateScore = (SIMILAR_DATE_TOLERANCE_DAYS - daysDiff) * 5;
+    const valueScore =
+      Math.max(0, 1 - bestValPair.diffPct / SIMILAR_VALUE_TOLERANCE_PCT) * 50 +
+      (bestValPair.diffAbs < 0.01 ? 15 : 0);
+    const totalScore =
+      supplierScore +
+      dateScore +
+      valueScore +
+      (sameConta ? 25 : 0) +
+      (sameMatricula ? 30 : 0);
+
+    const candidateMatch: SimilarRecurrentMatch = {
+      item,
+      occurrenceKey,
+      competencia: recComp,
+      targetDueDateIso: recDueIso,
+      score: Math.round(totalScore * 100) / 100,
+      daysDiff,
+      signedDaysDiff,
+      valueDiffAbs: Math.round(bestValPair.diffAbs * 100) / 100,
+      valueDiffPct: bestValPair.diffPct,
+      matchedAgainstValor: bestValPair.recVal,
+      supplierMatchReason,
+      sameConta,
+      sameMatricula,
+    };
+
+    const existing = bestByOccurrenceKey.get(occurrenceKey);
+    if (!existing || candidateMatch.score > existing.score) {
+      bestByOccurrenceKey.set(occurrenceKey, candidateMatch);
+    }
+  }
+
+  return Array.from(bestByOccurrenceKey.values()).sort((a, b) => {
+    if (b.score !== a.score) return b.score - a.score;
+    if (a.valueDiffAbs !== b.valueDiffAbs) return a.valueDiffAbs - b.valueDiffAbs;
+    return a.daysDiff - b.daysDiff;
+  });
+}
+
 
 

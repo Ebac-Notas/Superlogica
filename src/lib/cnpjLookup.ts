@@ -84,10 +84,17 @@ function formatSingleSegmentPtBr(segment: string, isFirstWord: boolean): string 
   return `${lead}${lowerCore.charAt(0).toLocaleUpperCase('pt-BR') + lowerCore.slice(1)}${trail}`;
 }
 
+// Padrões de documento colados no início ou fim de razão social (MEI novo: raiz CNPJ 8 dígitos XX.XXX.XXX / XXXXXXXX;
+// MEI antigo: CPF 11 dígitos; ou CNPJ completo 14 dígitos)
+const MEI_DOC_TOKEN =
+  '(?:\\d{2}\\.?\\d{3}\\.?\\d{3}\\/?\\d{4}-?\\d{2}|\\d{3}\\.?\\d{3}\\.?\\d{3}-?\\d{2}|\\d{2}\\.\\d{3}\\.\\d{3}|\\d{8})';
+const LEADING_MEI_DOC_RE = new RegExp(`^${MEI_DOC_TOKEN}(?:[\\s\\-–—:/|]+|$)`);
+const TRAILING_MEI_DOC_RE = new RegExp(`(?:^|[\\s\\-–—:/|]+)${MEI_DOC_TOKEN}$`);
+
 /**
  * Formata razão social / nome de fornecedor em Title Case inteligente pt-BR:
  * - Elimina espaços múltiplos e ruídos de OCR;
- * - Remove CPF de MEI (11 dígitos com ou sem máscara) colado no início ou no fim;
+ * - Remove raiz de CNPJ de MEI (XX.XXX.XXX ou 8 dígitos), CPF de MEI (11 dígitos) ou CNPJ completo (14 dígitos) colados no início ou no fim;
  * - Mantém conectivos em minúsculas (exceto a primeira palavra);
  * - Preserva siglas societárias (LTDA, ME, EPP, MEI, EIRELI, S/A, S.A., SPE, SS), UFs e numerais romanos em MAIÚSCULAS;
  * - Capitaliza corretamente letras após hífen e apóstrofo (D'Ávila, Sant'Ana, Ar-Condicionado).
@@ -101,10 +108,10 @@ export function formatTitleCasePtBr(value: string): string {
     .replace(/\s+/g, ' ')
     .trim();
 
-  // 2. Limpeza de CPF colado no início ou fim de razão social MEI (ex: "12345678900 FULANO DA SILVA")
+  // 2. Limpeza de raiz de CNPJ MEI (ex: "68.450.720 FULANO"), CPF MEI ou CNPJ completo colados no início ou fim
   cleaned = cleaned
-    .replace(/^(?:\d{3}\.?\d{3}\.?\d{3}-?\d{2})(?:[\s\-–—:/|]+|$)/, '')
-    .replace(/(?:^|[\s\-–—:/|]+)(?:\d{3}\.?\d{3}\.?\d{3}-?\d{2})$/, '')
+    .replace(LEADING_MEI_DOC_RE, '')
+    .replace(TRAILING_MEI_DOC_RE, '')
     .replace(/^[\s\-–—:/|,;]+/, '')
     .replace(/[\s\-–—:/|,;]+$/, '')
     .replace(/\s+/g, ' ')

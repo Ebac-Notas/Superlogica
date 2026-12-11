@@ -110,7 +110,22 @@ export const ConsumoMatriculaInput: React.FC<ConsumoMatriculaInputProps> = ({
             setIsOpen(true);
           }
         }}
-        onFocus={() => {
+        onMouseDown={(e) => {
+          const el = e.currentTarget;
+          if (document.activeElement !== el) {
+            el.dataset.selectOnMouseUp = '1';
+          }
+        }}
+        onMouseUp={(e) => {
+          const el = e.currentTarget;
+          if (el.dataset.selectOnMouseUp === '1') {
+            e.preventDefault();
+            el.select();
+            delete el.dataset.selectOnMouseUp;
+          }
+        }}
+        onFocus={(e) => {
+          e.currentTarget.select();
           if (safeSuggestions.length > 0) {
             setIsOpen(true);
             setHighlightedIndex(0);

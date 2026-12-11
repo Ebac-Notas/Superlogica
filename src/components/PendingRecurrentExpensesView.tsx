@@ -18,7 +18,8 @@ import {
   AlertTriangle,
   Layers,
   Loader2,
-  RotateCcw
+  RotateCcw,
+  Plus
 } from 'lucide-react';
 import {
   DespesaItem,
@@ -36,6 +37,8 @@ import {
   fetchDespesasRecorrentesNaoLancadas,
   fetchDespesas,
   fetchDespesaDetalhe,
+  fetchRetencoesVinculadas,
+  getCachedFavorecidosCatalog,
   updateDespesaRecorrenciaTipo,
   isValidAnalyticalAccountCode,
   submitDespesa,
@@ -52,6 +55,7 @@ import {
   extractRealComplementFromDespesa,
   isComplementEqualToCategory,
   getPreviousCompetencia,
+  seedPendingRecurrentCacheFromRange,
   LaunchedRecurrentRecord
 } from '../lib/recurrentExpensesService';
 
@@ -63,6 +67,7 @@ interface PendingRecurrentExpensesViewProps {
   selectedCondominioId: string;
   onSelectCondominio: (id: string) => void;
   onLaunchRecurrent: (data: PrefillRecurrentData) => void;
+  onOpenNewExpense?: () => void;
   onRefresh: () => void;
   onOpenWhatsAppReminders?: () => void;
   loading?: boolean;
@@ -97,6 +102,7 @@ export const PendingRecurrentExpensesView: React.FC<PendingRecurrentExpensesView
   contas = [],
   selectedCondominioId,
   onLaunchRecurrent,
+  onOpenNewExpense,
   onRefresh,
   baixaVersion = 0,
   activeMonthRef: sharedActiveMonthRef,
@@ -352,6 +358,40 @@ export const PendingRecurrentExpensesView: React.FC<PendingRecurrentExpensesView
     const q = normalizeText(rawTerm);
     if (!q) return true;
     const rawObj = (item.ultimaDespesaRaw || {}) as Record<string, any>;
+    const rawDocCandidates = [
+      item.cpfCnpjFornecedor,
+      rawObj.st_cpf_con,
+      rawObj.ST_CPF_CON,
+      rawObj.st_cnpj_con,
+      rawObj.ST_CNPJ_CON,
+      rawObj.st_cpfcnpjrecebedor_con,
+      rawObj.ST_CPFCNPJRECEBEDOR_CON,
+      rawObj.st_cnpj_fav,
+      rawObj.ST_CNPJ_FAV,
+    ];
+    let docStr = rawDocCandidates.find((v) => v && String(v).trim()) ? String(rawDocCandidates.find((v) => v && String(v).trim())) : '';
+    if (!docStr) {
+      const catalog = getCachedFavorecidosCatalog();
+      if (catalog.length > 0) {
+        const itemIdContato = String(item.idContato || rawObj.id_contato_con || rawObj.ID_CONTATO_CON || '').trim();
+        const normForn = normalizeText(item.fornecedor);
+        const matchFav = catalog.find(
+          (f) =>
+            (itemIdContato && String(f.id) === itemIdContato) ||
+            (normForn && normalizeText(f.nome) === normForn)
+        );
+        if (matchFav?.cpfCnpj) {
+          docStr = matchFav.cpfCnpj;
+        }
+      }
+    }
+    const docDigits = docStr.replace(/\D/g, '');
+    const queryDigits = rawTerm.replace(/\D/g, '');
+    const isDocLikeQuery = queryDigits.length >= 2 && /^[\d.\-\/\s]+$/.test(rawTerm.trim());
+    if (isDocLikeQuery && docDigits && docDigits.includes(queryDigits)) {
+      return true;
+    }
+
     const searchableFields = [
       item.fornecedor,
       item.descricaoConta,
@@ -359,7 +399,8 @@ export const PendingRecurrentExpensesView: React.FC<PendingRecurrentExpensesView
       item.condominioNome,
       item.consumoMatricula,
       item.codigoInstalacao,
-      item.cpfCnpjFornecedor,
+      docStr,
+      docDigits,
       rawObj.st_fantasia_con,
       rawObj.ST_FANTASIA_CON,
       rawObj.st_nome_con,
@@ -407,6 +448,12 @@ export const PendingRecurrentExpensesView: React.FC<PendingRecurrentExpensesView
         // Filtrar silenciosamente Ebac
         const filtered = (res.items || []).filter((item) => !isEbacExpense(item));
         setRecorrentesApi(filtered);
+        seedPendingRecurrentCacheFromRange(
+          selectedCondominioId,
+          appliedStartDate,
+          appliedEndDate,
+          filtered
+        );
       }
     } catch (err: any) {
       if (reqSeq !== loadReqSeqRef.current) return;
@@ -981,6 +1028,136 @@ export const PendingRecurrentExpensesView: React.FC<PendingRecurrentExpensesView
       if (dTipoDoc) resolvedTipoDocumento = dTipoDoc;
     };
 
+    const parseSafeAmount = (val: unknown): number => {
+      if (val === null || val === undefined || val === '') return 0;
+      if (typeof val === 'number') return Number.isFinite(val) ? val : 0;
+      const str = String(val).trim();
+      if (!str) return 0;
+      const cleaned = str.includes(',') && str.includes('.')
+        ? str.replace(/\./g, '').replace(',', '.')
+        : str.replace(',', '.');
+      const num = parseFloat(cleaned);
+      return Number.isFinite(num) ? num : 0;
+    };
+    const round2 = (n: number) => Math.round((n + Number.EPSILON) * 100) / 100;
+
+    // Extrai o valor BRUTO (antes de retenções de impostos e descontos) de um objeto raw da Superlógica
+    const extractGrossFromRawObj = (
+      raw: Record<string, any>,
+      fallbackNet: number
+    ): { value: number; confirmedGross: boolean } => {
+      const firstParc = Array.isArray(raw.despesa_parcela) ? raw.despesa_parcela[0] : undefined;
+      const totalNf = parseSafeAmount(
+        raw.vl_valordocumento_des ??
+          raw.VL_VALORDOCUMENTO_DES ??
+          raw.vl_rv2_totalnf_des ??
+          raw.VL_RV2_TOTALNF_DES ??
+          raw.vl_documento_des ??
+          raw.VL_DOCUMENTO_DES ??
+          firstParc?.vl_valorbruto_pdes ??
+          firstParc?.VL_VALORBRUTO_PDES ??
+          raw.vl_valorbruto_pdes ??
+          raw.VL_VALORBRUTO_PDES
+      );
+      if (totalNf > 0) {
+        return { value: round2(totalNf), confirmedGross: true };
+      }
+
+      if (Array.isArray(raw.apropriacao) && raw.apropriacao.length > 0) {
+        const normalAps = raw.apropriacao.filter(
+          (ap: any) => String(ap?.fl_especial_apro ?? ap?.FL_ESPECIAL_APRO ?? '0') !== '1'
+        );
+        const apSum = round2(
+          normalAps.reduce(
+            (sum: number, ap: any) =>
+              sum + parseSafeAmount(ap?.vl_valor_apro ?? ap?.VL_VALOR_APRO ?? ap?.vl_valor_pdes ?? ap?.VL_VALOR_PDES),
+            0
+          )
+        );
+        if (apSum > 0) {
+          return {
+            value: apSum,
+            confirmedGross: apSum > fallbackNet + 0.005,
+          };
+        }
+      }
+
+      const retidoRaw = parseSafeAmount(raw.vl_rv2_valorretido_des ?? raw.VL_RV2_VALORRETIDO_DES);
+      if (retidoRaw > 0 && fallbackNet > 0) {
+        return { value: round2(fallbackNet + retidoRaw), confirmedGross: true };
+      }
+
+      return { value: fallbackNet, confirmedGross: false };
+    };
+
+    // Extrai o valor BRUTO de um DespesaItem completo (e opcionais retenções vinculadas)
+    const extractGrossFromDespesa = (
+      d: DespesaItem,
+      linkedRets?: DespesaItem[]
+    ): { value: number; confirmedGross: boolean } => {
+      const isSingleParcel = !d.totalParcelas || d.totalParcelas <= 1;
+      const basePrincipal = d.valorOriginal && d.valorOriginal > 0 ? d.valorOriginal : d.valor || 0;
+
+      if (isSingleParcel && d.valorTotalNf && d.valorTotalNf > 0) {
+        return { value: round2(d.valorTotalNf), confirmedGross: true };
+      }
+
+      if (isSingleParcel && Array.isArray(d.apropriacoes) && d.apropriacoes.length > 0) {
+        const apSum = round2(
+          d.apropriacoes
+            .filter((a) => !a.especial)
+            .reduce((sum, a) => sum + (Number(a.valor) || 0), 0)
+        );
+        if (apSum > 0 && apSum >= basePrincipal - 0.005) {
+          return {
+            value: apSum,
+            confirmedGross: apSum > basePrincipal + 0.005 || Boolean(d.valorRetido && d.valorRetido > 0),
+          };
+        }
+      }
+
+      if (d.valorRetido && d.valorRetido > 0 && basePrincipal > 0) {
+        return { value: round2(basePrincipal + d.valorRetido), confirmedGross: true };
+      }
+
+      if (linkedRets && linkedRets.length > 0 && basePrincipal > 0) {
+        const retSum = round2(
+          linkedRets
+            .filter((r) => (r.reterImposto !== undefined ? r.reterImposto : true))
+            .reduce((acc, r) => acc + Math.max(0, Number(r.valorRetido || r.valorOriginal || r.valor || 0)), 0)
+        );
+        if (retSum > 0) {
+          return { value: round2(basePrincipal + retSum), confirmedGross: true };
+        }
+      }
+
+      if (d.raw) {
+        const fromRaw = extractGrossFromRawObj(d.raw, basePrincipal);
+        if (fromRaw.confirmedGross && fromRaw.value > 0) {
+          return fromRaw;
+        }
+      }
+
+      return {
+        value: round2(basePrincipal),
+        confirmedGross: Boolean(d.valorOriginal && d.valorOriginal > (d.valor || 0) + 0.005),
+      };
+    };
+
+    const initialRawGross = extractGrossFromRawObj(rawItemObj, item.ultimoValor || 0);
+    let resolvedValorBruto = initialRawGross.value > 0 ? initialRawGross.value : item.ultimoValor || 0;
+    let hasConfirmedGross = initialRawGross.confirmedGross;
+
+    const applyGrossCandidate = (candidate: { value: number; confirmedGross: boolean }) => {
+      if (candidate.value <= 0) return;
+      if (candidate.confirmedGross) {
+        resolvedValorBruto = candidate.value;
+        hasConfirmedGross = true;
+      } else if (!hasConfirmedGross && candidate.value > resolvedValorBruto) {
+        resolvedValorBruto = candidate.value;
+      }
+    };
+
     // 1. Tentar localizar o lançamento do mês anterior na base local já carregada
     const localPrevMatch = findPreviousLaunchForRecurrent(despesas, {
       idCondominio: item.idCondominio,
@@ -1000,42 +1177,85 @@ export const PendingRecurrentExpensesView: React.FC<PendingRecurrentExpensesView
       }
       applyContactFromDespesa(localPrevMatch);
       resolvedComplemento = extractRealComplementFromDespesa(localPrevMatch, knownCategoryNames);
-    }
 
-    // 2. Consultar detalhe da despesa de origem se ainda faltar algum dado essencial
-    if (
-      (!resolvedComplemento || !resolvedConta || !resolvedIdContato || !resolvedCpfCnpj || !resolvedTipoDocumento) &&
-      sessionToken &&
-      item.ultimaDespesaRaw
-    ) {
-      const rawDespId = String(
-        rawItemObj.id_despesa_des ?? rawItemObj.ID_DESPESA_DES ?? rawItemObj.idDespesa ?? ''
-      )
+      const localOriginId = String(localPrevMatch.idDespesa || localPrevMatch.id || '')
         .replace(/^[pd]_/, '')
         .trim();
+      const localLinkedRets = localOriginId
+        ? despesas.filter(
+            (d) =>
+              String(d.idOrigemRetencao || '').replace(/^[pd]_/, '').trim() === localOriginId &&
+              String(d.idDespesa || d.id || '').replace(/^[pd]_/, '').trim() !== localOriginId
+          )
+        : [];
+      applyGrossCandidate(extractGrossFromDespesa(localPrevMatch, localLinkedRets));
+    }
 
-      if (/^\d+$/.test(rawDespId)) {
-        try {
-          const detRes = await fetchDespesaDetalhe(sessionToken, item.idCondominio, rawDespId);
-          if (detRes.despesa) {
-            if (!resolvedConta && isValidAnalyticalAccountCode(detRes.despesa.contaContabil)) {
-              resolvedConta = detRes.despesa.contaContabil.trim();
-              if (detRes.despesa.descricaoConta) resolvedDescConta = detRes.despesa.descricaoConta;
-            }
-            applyContactFromDespesa(detRes.despesa);
-            if (!resolvedComplemento) {
-              resolvedComplemento = extractRealComplementFromDespesa(detRes.despesa, knownCategoryNames);
-            }
+    // 2. Consultar detalhe e retenções da despesa de origem para garantir valor bruto e metadados completos
+    const rawDespId = String(
+      rawItemObj.id_despesa_des ??
+        rawItemObj.ID_DESPESA_DES ??
+        rawItemObj.idDespesa ??
+        localPrevMatch?.idDespesa ??
+        ''
+    )
+      .replace(/^[pd]_/, '')
+      .trim();
+
+    if (
+      (!hasConfirmedGross ||
+        !resolvedComplemento ||
+        !resolvedConta ||
+        !resolvedIdContato ||
+        !resolvedCpfCnpj ||
+        !resolvedTipoDocumento) &&
+      sessionToken &&
+      /^\d+$/.test(rawDespId)
+    ) {
+      try {
+        const [detRes, retVincRes] = await Promise.all([
+          fetchDespesaDetalhe(sessionToken, item.idCondominio, rawDespId).catch(() => ({
+            despesa: undefined,
+          })),
+          !hasConfirmedGross
+            ? fetchRetencoesVinculadas(
+                sessionToken,
+                item.idCondominio,
+                rawDespId,
+                localPrevMatch?.dataDespesa || item.ultimaDataDespesa,
+                localPrevMatch?.vencimento || item.ultimoVencimento || item.dataVencimentoSugerida
+              ).catch(() => ({ retencoes: [] as DespesaItem[] }))
+            : Promise.resolve({ retencoes: [] as DespesaItem[] }),
+        ]);
+
+        if (detRes.despesa) {
+          if (!resolvedConta && isValidAnalyticalAccountCode(detRes.despesa.contaContabil)) {
+            resolvedConta = detRes.despesa.contaContabil.trim();
+            if (detRes.despesa.descricaoConta) resolvedDescConta = detRes.despesa.descricaoConta;
           }
-        } catch {
-          // fallback silencioso para a busca por período abaixo
+          applyContactFromDespesa(detRes.despesa);
+          if (!resolvedComplemento) {
+            resolvedComplemento = extractRealComplementFromDespesa(detRes.despesa, knownCategoryNames);
+          }
+          applyGrossCandidate(extractGrossFromDespesa(detRes.despesa, retVincRes.retencoes));
+        } else if (retVincRes.retencoes && retVincRes.retencoes.length > 0 && resolvedValorBruto > 0) {
+          const retSum = round2(
+            retVincRes.retencoes
+              .filter((r) => (r.reterImposto !== undefined ? r.reterImposto : true))
+              .reduce((acc, r) => acc + Math.max(0, Number(r.valorRetido || r.valorOriginal || r.valor || 0)), 0)
+          );
+          if (retSum > 0) {
+            applyGrossCandidate({ value: round2(resolvedValorBruto + retSum), confirmedGross: true });
+          }
         }
+      } catch {
+        // fallback silencioso para a busca por período abaixo
       }
     }
 
-    // 3. Se ainda faltar complemento, CNPJ/idContato ou tipo de documento do mês anterior, buscar os 2 meses anteriores
+    // 3. Se ainda faltar valor bruto, complemento, CNPJ/idContato ou tipo de documento do mês anterior, buscar os 2 meses anteriores
     if (
-      (!resolvedComplemento || !resolvedIdContato || !resolvedCpfCnpj || !resolvedTipoDocumento) &&
+      (!hasConfirmedGross || !resolvedComplemento || !resolvedIdContato || !resolvedCpfCnpj || !resolvedTipoDocumento) &&
       sessionToken &&
       item.idCondominio
     ) {
@@ -1075,6 +1295,35 @@ export const PendingRecurrentExpensesView: React.FC<PendingRecurrentExpensesView
             applyContactFromDespesa(apiPrevMatch);
             if (!resolvedComplemento) {
               resolvedComplemento = extractRealComplementFromDespesa(apiPrevMatch, knownCategoryNames);
+            }
+            const prevMatchId = String(apiPrevMatch.idDespesa || apiPrevMatch.id || '')
+              .replace(/^[pd]_/, '')
+              .trim();
+            const prevLinkedRets = prevMatchId
+              ? prevRes.despesas.filter(
+                  (d) =>
+                    String(d.idOrigemRetencao || '').replace(/^[pd]_/, '').trim() === prevMatchId &&
+                    String(d.idDespesa || d.id || '').replace(/^[pd]_/, '').trim() !== prevMatchId
+                )
+              : [];
+            applyGrossCandidate(extractGrossFromDespesa(apiPrevMatch, prevLinkedRets));
+
+            if (!hasConfirmedGross && /^\d+$/.test(prevMatchId) && prevMatchId !== rawDespId) {
+              const [detPrevRes, retPrevRes] = await Promise.all([
+                fetchDespesaDetalhe(sessionToken, item.idCondominio, prevMatchId).catch(() => ({
+                  despesa: undefined,
+                })),
+                fetchRetencoesVinculadas(
+                  sessionToken,
+                  item.idCondominio,
+                  prevMatchId,
+                  apiPrevMatch.dataDespesa,
+                  apiPrevMatch.vencimento
+                ).catch(() => ({ retencoes: [] as DespesaItem[] })),
+              ]);
+              if (detPrevRes.despesa) {
+                applyGrossCandidate(extractGrossFromDespesa(detPrevRes.despesa, retPrevRes.retencoes));
+              }
             }
           }
         }
@@ -1118,7 +1367,7 @@ export const PendingRecurrentExpensesView: React.FC<PendingRecurrentExpensesView
       idGrupoSaldo: resolvedIdGrupoSaldo || undefined,
       grupoSaldo: resolvedGrupoSaldo || undefined,
       tipoRecorrencia: item.tipoRecorrencia,
-      valorSugerido: item.ultimoValor || 0,
+      valorSugerido: resolvedValorBruto,
       vencimentoSugerido: vencimentoIso,
       formaPagamentoId: item.ultimaFormaPagamento || '0',
       tipoDocumentoId: resolvedTipoDocumento || undefined,
@@ -1390,56 +1639,70 @@ export const PendingRecurrentExpensesView: React.FC<PendingRecurrentExpensesView
             </div>
           </div>
 
-          {/* Navegação rápida por competência mensal (< Out/2026 | Nov/2026 | Dez/2026 >) */}
-          <div className="flex items-center gap-1.5 self-start lg:self-center">
-            <div className="inline-flex items-center rounded-lg border border-slate-200 bg-white overflow-hidden divide-x divide-slate-200">
+          {/* Botão Nova Despesa logo acima dos botões de troca de referência */}
+          <div className="flex flex-col items-start lg:items-end gap-2 self-start lg:self-center">
+            {onOpenNewExpense && (
               <button
                 type="button"
-                onClick={() => navigateMonth(-1)}
-                className="px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 transition-colors inline-flex items-center gap-1 cursor-pointer whitespace-nowrap tabular-nums"
-                title="Filtrar mês anterior"
+                onClick={onOpenNewExpense}
+                className="px-3.5 py-2 text-xs font-semibold text-white bg-[#10B981] hover:bg-[#059669] rounded-xl transition-colors shadow-2xs inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
               >
-                <ChevronLeft className="w-3.5 h-3.5 text-slate-400" />
-                <span>{formatShortMonthLabel(activeMonthRef.year, activeMonthRef.month - 1)}</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => setShowDateControls((prev) => !prev)}
-                className={`px-3 py-1.5 text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap tabular-nums ${
-                  showDateControls
-                    ? 'bg-blue-100 text-blue-800'
-                    : 'bg-blue-50 text-blue-700 hover:bg-blue-100/70'
-                }`}
-                title="Clique para abrir opções de período personalizado"
-              >
-                {formatShortMonthLabel(activeMonthRef.year, activeMonthRef.month)}
-              </button>
-
-              <button
-                type="button"
-                onClick={() => navigateMonth(1)}
-                className="px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 transition-colors inline-flex items-center gap-1 cursor-pointer whitespace-nowrap tabular-nums"
-                title="Filtrar próximo mês"
-              >
-                <span>{formatShortMonthLabel(activeMonthRef.year, activeMonthRef.month + 1)}</span>
-                <ChevronRight className="w-3.5 h-3.5 text-slate-400" />
-              </button>
-            </div>
-
-            {datePreset !== 'mes_atual' && (
-              <button
-                type="button"
-                onClick={() => {
-                  applyDatePreset('mes_atual');
-                  setShowDateControls(false);
-                }}
-                className="p-1.5 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded-lg transition-colors cursor-pointer"
-                title="Voltar para o mês atual"
-              >
-                <X className="w-4 h-4" />
+                <Plus className="w-4 h-4" />
+                <span>Nova Despesa</span>
               </button>
             )}
+
+            {/* Navegação rápida por competência mensal (< Out/2026 | Nov/2026 | Dez/2026 >) */}
+            <div className="flex items-center gap-1.5">
+              <div className="inline-flex items-center rounded-lg border border-slate-200 bg-white overflow-hidden divide-x divide-slate-200">
+                <button
+                  type="button"
+                  onClick={() => navigateMonth(-1)}
+                  className="px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 transition-colors inline-flex items-center gap-1 cursor-pointer whitespace-nowrap tabular-nums"
+                  title="Filtrar mês anterior"
+                >
+                  <ChevronLeft className="w-3.5 h-3.5 text-slate-400" />
+                  <span>{formatShortMonthLabel(activeMonthRef.year, activeMonthRef.month - 1)}</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setShowDateControls((prev) => !prev)}
+                  className={`px-3 py-1.5 text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap tabular-nums ${
+                    showDateControls
+                      ? 'bg-blue-100 text-blue-800'
+                      : 'bg-blue-50 text-blue-700 hover:bg-blue-100/70'
+                  }`}
+                  title="Clique para abrir opções de período personalizado"
+                >
+                  {formatShortMonthLabel(activeMonthRef.year, activeMonthRef.month)}
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => navigateMonth(1)}
+                  className="px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 transition-colors inline-flex items-center gap-1 cursor-pointer whitespace-nowrap tabular-nums"
+                  title="Filtrar próximo mês"
+                >
+                  <span>{formatShortMonthLabel(activeMonthRef.year, activeMonthRef.month + 1)}</span>
+                  <ChevronRight className="w-3.5 h-3.5 text-slate-400" />
+                </button>
+              </div>
+
+              {datePreset !== 'mes_atual' && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    applyDatePreset('mes_atual');
+                    setShowDateControls(false);
+                  }}
+                  className="p-1.5 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded-lg transition-colors cursor-pointer"
+                  title="Voltar para o mês atual"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              )}
+            </div>
           </div>
         </div>
       </div>

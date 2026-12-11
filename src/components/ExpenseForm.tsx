@@ -35,13 +35,19 @@ import { AccountCombobox } from './AccountCombobox';
 import { ListSelectButton } from './ListSelectButton';
 import { MaskedDateInput, MaskedDateInputHandle } from './MaskedDateInput';
 import { DespesasSemelhantesModal } from './DespesasSemelhantesModal';
+import { RecorrenteSemelhanteModal, CurrentLaunchSummary } from './RecorrenteSemelhanteModal';
 import { ComplementoInput } from './ComplementoInput';
 import { ConsumoMatriculaInput } from './ConsumoMatriculaInput';
 import { normalizeSearchText, filterAndSortCondominios } from '../lib/stringUtils';
 import { extractCompleteCpfCnpj } from '../lib/cnpjLookup';
 import {
   isComplementEqualToCategory,
-  extractRealComplementFromDespesa
+  extractRealComplementFromDespesa,
+  getCompetenciasForDueDate,
+  prefetchPendingRecurrentForCondominio,
+  getCachedOrAwaitedPendingRecurrent,
+  findSimilarPendingRecurrentExpenses,
+  SimilarRecurrentMatch,
 } from '../lib/recurrentExpensesService';
 import {
   ingestDespesasIntoComplementoIndex,
@@ -88,7 +94,10 @@ import {
   Building2,
   Repeat,
   Wand2,
-  Calculator
+  Calculator,
+  Layers,
+  Copy,
+  FileText
 } from 'lucide-react';
 
 interface ExpenseFormProps {
@@ -202,12 +211,18 @@ export const ExpenseForm: React.FC<ExpenseFormProps> = ({
   prefillData = null,
   onClearPrefill,
   modalMode = false,
-  installmentMode = false,
+  installmentMode: initialInstallmentMode = false,
   onCloseModal,
 }) => {
+  const [installmentMode, setInstallmentMode] = useState<boolean>(initialInstallmentMode);
   const [cadastrarOutroAposSalvar, setCadastrarOutroAposSalvar] = useState<boolean>(false);
   // Installment (Despesa Parcelada) 2-step state
   const [installmentStep, setInstallmentStep] = useState<1 | 2>(1);
+
+  useEffect(() => {
+    setInstallmentMode(initialInstallmentMode);
+    setInstallmentStep(1);
+  }, [initialInstallmentMode]);
   const [numParcelas, setNumParcelas] = useState<string>('');
   const [parcelaInicial, setParcelaInicial] = useState<string>('1');
   const [serieNota, setSerieNota] = useState<string>('');
@@ -246,6 +261,11 @@ export const ExpenseForm: React.FC<ExpenseFormProps> = ({
 
   // Duplicidade Modal State
   const [isDespesasSemelhantesOpen, setIsDespesasSemelhantesOpen] = useState<boolean>(false);
+
+  // Detecção inteligente de despesa recorrente semelhante ao salvar
+  const [similarRecurrentMatches, setSimilarRecurrentMatches] = useState<SimilarRecurrentMatch[]>([]);
+  const [isRecorrenteSemelhanteOpen, setIsRecorrenteSemelhanteOpen] = useState<boolean>(false);
+  const [checkingSimilarRecurrent, setCheckingSimilarRecurrent] = useState<boolean>(false);
 
   // APROPRIAÇÕES Section
   const [apropriacoes, setApropriacoes] = useState<ApropriacaoRow[]>([
@@ -311,15 +331,92 @@ export const ExpenseForm: React.FC<ExpenseFormProps> = ({
   const skipNextFornecedorFocusDropdownRef = useRef<boolean>(false);
   const searchTimeoutRef = useRef<NodeJS.Timeout | null>(null);
 
-  // Ao abrir o formulário de despesa única, posiciona o cursor no campo Fornecedor
+  // Ao abrir o formulário de despesa única, posiciona o cursor no campo Fornecedor (apenas na abertura inicial)
   useEffect(() => {
-    if (installmentMode) return;
+    if (initialInstallmentMode) return;
     const timer = window.setTimeout(() => {
       skipNextFornecedorFocusDropdownRef.current = true;
       fornecedorInputRef.current?.focus();
     }, 30);
     return () => window.clearTimeout(timer);
-  }, [installmentMode]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // Pré-carregamento silencioso em segundo plano das recorrentes pendentes do condomínio ativo
+  // (garante verificação instantânea em memória ao clicar em Salvar, sem lentidão)
+  const isEligibleForRecurrentSimilarityCheck =
+    !installmentMode &&
+    !prefillData?.sourceRecurrentKey &&
+    !!activeCondominioId &&
+    activeCondominioId !== '-1' &&
+    activeCondominioId !== 'todos';
+
+  const contasMapForRecurrent = useMemo(() => {
+    const map = new Map<string, ContaAnalitica>();
+    (contas || []).forEach((c) => {
+      if (c?.codigo) map.set(c.codigo, c);
+    });
+    return map;
+  }, [contas]);
+
+  const condominiosRef = useRef<CondominioItem[]>(condominios);
+  condominiosRef.current = condominios;
+  const contasMapRef = useRef<Map<string, ContaAnalitica>>(contasMapForRecurrent);
+  contasMapRef.current = contasMapForRecurrent;
+  const despesasRef = useRef<DespesaItem[]>(despesas);
+  despesasRef.current = despesas;
+
+  const prefetchCompetenciaKey = useMemo(
+    () => getCompetenciasForDueDate(vencimento).join('|'),
+    [vencimento]
+  );
+
+  useEffect(() => {
+    if (!sessionToken || !isEligibleForRecurrentSimilarityCheck) return;
+    void prefetchPendingRecurrentForCondominio(sessionToken, {
+      idCondominio: activeCondominioId,
+      dueDateIso: vencimento,
+      condominiosList: condominiosRef.current,
+      contasMap: contasMapRef.current,
+      pastDespesas: despesasRef.current,
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [sessionToken, isEligibleForRecurrentSimilarityCheck, activeCondominioId, prefetchCompetenciaKey]);
+
+  const handleToggleInstallmentMode = () => {
+    setSubmitResult(null);
+    setParcelasError(null);
+    setInstallmentStep(1);
+    setInstallmentMode((prev) => {
+      const next = !prev;
+      if (next && !numParcelas) {
+        window.setTimeout(() => {
+          numParcelasInputRef.current?.focus();
+          numParcelasInputRef.current?.select();
+        }, 40);
+      }
+      return next;
+    });
+  };
+
+  // Seleciona automaticamente o conteúdo de campos de consumo ao entrar via Tab, Enter ou clique com o mouse
+  const handleSelectAllOnMouseDown = (e: React.MouseEvent<HTMLInputElement>) => {
+    const el = e.currentTarget;
+    if (document.activeElement !== el) {
+      el.dataset.selectOnMouseUp = '1';
+    }
+  };
+  const handleSelectAllOnMouseUp = (e: React.MouseEvent<HTMLInputElement>) => {
+    const el = e.currentTarget;
+    if (el.dataset.selectOnMouseUp === '1') {
+      e.preventDefault();
+      el.select();
+      delete el.dataset.selectOnMouseUp;
+    }
+  };
+  const handleSelectAllOnFocus = (e: React.FocusEvent<HTMLInputElement>) => {
+    e.currentTarget.select();
+  };
   const favorecidosRef = useRef<FavorecidoItem[]>([]);
   const selectedFavorecidoRef = useRef<FavorecidoItem | null>(null);
   const lastAutoOpenedDocRef = useRef<string>('');
@@ -513,7 +610,9 @@ export const ExpenseForm: React.FC<ExpenseFormProps> = ({
 
     if (prefillData.vencimentoSugerido) {
       setVencimento(prefillData.vencimentoSugerido);
-      setDataDocumento(prefillData.vencimentoSugerido);
+      setDataDocumento(prefillData.dataDocumentoSugerida || prefillData.vencimentoSugerido);
+    } else if (prefillData.dataDocumentoSugerida) {
+      setDataDocumento(prefillData.dataDocumentoSugerida);
     }
 
     if (prefillData.tipoRecorrencia) {
@@ -524,39 +623,96 @@ export const ExpenseForm: React.FC<ExpenseFormProps> = ({
       setFormaPagamento(prefillData.formaPagamentoId);
     }
 
+    if (prefillData.idContaBancaria) {
+      setContaBancaria(prefillData.idContaBancaria);
+    }
+
     const resolvedPrefillDoc = resolveTipoDocumentoId(prefillData.tipoDocumentoId);
     setTipoDocumento(resolvedPrefillDoc || '1');
-
-    const valorStr = prefillData.valorSugerido > 0 ? formatMoedaBR(prefillData.valorSugerido) : '';
-
-    const initialValidConta = isValidAnalyticalAccountCode(prefillData.contaContabil)
-      ? prefillData.contaContabil.trim()
-      : '';
+    setNumeroDocumento(prefillData.numeroDocumento || '');
 
     const knownCatNames = [
       prefillData.descricaoConta || '',
       ...(contas || []).map((c) => c.nome || ''),
     ].filter(Boolean);
 
-    const safePrefillComplemento =
-      prefillData.complemento &&
-      !isComplementEqualToCategory(prefillData.complemento, prefillData.descricaoConta, knownCatNames)
-        ? prefillData.complemento.trim()
+    if (prefillData.apropriacoes && prefillData.apropriacoes.length > 0) {
+      const mappedAps: ApropriacaoRow[] = prefillData.apropriacoes.map((ap, idx) => {
+        const validConta = isValidAnalyticalAccountCode(ap.contaContabil)
+          ? ap.contaContabil.trim()
+          : '';
+        const safeCompl =
+          ap.complemento &&
+          !isComplementEqualToCategory(ap.complemento, ap.descricaoConta, knownCatNames)
+            ? ap.complemento.trim()
+            : '';
+        const gs = resolveGrupoSaldo(ap.idGrupoSaldo || ap.grupoSaldo);
+        return {
+          id: String(idx + 1),
+          contaId: validConta,
+          complemento: safeCompl,
+          valor: ap.valor > 0 ? formatMoedaBR(ap.valor) : '',
+          idGrupoSaldo: gs.id,
+        };
+      });
+      setApropriacoes(mappedAps);
+    } else {
+      const valorStr = prefillData.valorSugerido > 0 ? formatMoedaBR(prefillData.valorSugerido) : '';
+
+      const initialValidConta = isValidAnalyticalAccountCode(prefillData.contaContabil)
+        ? prefillData.contaContabil.trim()
         : '';
 
-    const prefillGrupoSaldo = resolveGrupoSaldo(
-      prefillData.idGrupoSaldo || prefillData.grupoSaldo
-    );
+      const safePrefillComplemento =
+        prefillData.complemento &&
+        !isComplementEqualToCategory(prefillData.complemento, prefillData.descricaoConta, knownCatNames)
+          ? prefillData.complemento.trim()
+          : '';
 
-    setApropriacoes([
-      {
-        id: '1',
-        contaId: initialValidConta,
-        complemento: safePrefillComplemento,
-        valor: valorStr,
-        idGrupoSaldo: prefillGrupoSaldo.id,
-      },
-    ]);
+      const prefillGrupoSaldo = resolveGrupoSaldo(
+        prefillData.idGrupoSaldo || prefillData.grupoSaldo
+      );
+
+      setApropriacoes([
+        {
+          id: '1',
+          contaId: initialValidConta,
+          complemento: safePrefillComplemento,
+          valor: valorStr,
+          idGrupoSaldo: prefillGrupoSaldo.id,
+        },
+      ]);
+    }
+
+    if (prefillData.retencoes && prefillData.retencoes.length > 0) {
+      const baseDataDoc = prefillData.dataDocumentoSugerida || prefillData.vencimentoSugerido || dataDocumento;
+      const baseVenc = prefillData.vencimentoSugerido || vencimento;
+      const mappedRets: RetencaoRow[] = prefillData.retencoes.map((ret, idx) => ({
+        id: `${Date.now()}_${idx}`,
+        imposto: String(ret.imposto || '2'),
+        vencimento:
+          ret.vencimento ||
+          calcularVencimentoEncargo(String(ret.imposto || '2'), baseDataDoc, baseVenc, impostosList),
+        valor: ret.valor > 0 ? formatMoedaBR(ret.valor) : '',
+        reter: ret.reter !== undefined ? ret.reter : true,
+        complemento: ret.complemento || '',
+      }));
+      setRetencoes(mappedRets);
+      setOpenRetencoes(true);
+    } else {
+      setRetencoes([]);
+      setOpenRetencoes(false);
+    }
+
+    const hasPrefillTrib = Boolean(
+      prefillData.classificacaoTributaria ||
+      prefillData.servicoPrestado ||
+      prefillData.naturezaRendimento
+    );
+    setClassificacaoTributaria(prefillData.classificacaoTributaria || '');
+    setServicoPrestado(prefillData.servicoPrestado || '');
+    setNaturezaRendimento(prefillData.naturezaRendimento || '');
+    setOpenTributacao(hasPrefillTrib);
 
     const hasPrefillConsumo = Boolean(
       prefillData.consumoMatricula ||
@@ -572,8 +728,10 @@ export const ExpenseForm: React.FC<ExpenseFormProps> = ({
     setCodigoInstalacao(prefillData.codigoInstalacao || '');
     setOpenConsumo(hasPrefillConsumo);
 
-    // Não preencher observações internas automaticamente
-    setObservacoesInternas('');
+    // Em cópia de lançamento, reaproveita observações internas se houver; em recorrente, mantém limpo
+    setObservacoesInternas(
+      prefillData.prefillMode === 'duplicate' ? prefillData.observacao || '' : ''
+    );
   }, [prefillData, activeCondominioId, onSelectCondominio]);
 
   // Hidratação exata do Favorecido/CNPJ quando o lançamento vem de Despesa Não Lançada (resolve homônimos como Claro com vários CNPJs)
@@ -1389,9 +1547,32 @@ export const ExpenseForm: React.FC<ExpenseFormProps> = ({
   };
 
   const handleAddRetencao = () => {
-    const defaultImpostoId = impostosList[0]?.id || '2';
+    const usedIds = new Set(retencoes.map((r) => String(r.imposto)));
+    let nextImpostoId = impostosList[0]?.id || '2';
+
+    if (impostosList.length > 0 && retencoes.length > 0) {
+      const lastImpostoId = String(retencoes[retencoes.length - 1].imposto);
+      const lastIdx = impostosList.findIndex((imp) => String(imp.id) === lastImpostoId);
+
+      // Avança para o próximo imposto ainda não ativo na sequência (ex.: ISS -> PCC -> INSS -> IRRF)
+      let foundUnused: ImpostoItem | undefined;
+      for (let offset = 1; offset <= impostosList.length; offset += 1) {
+        const candidate = impostosList[(Math.max(0, lastIdx) + offset) % impostosList.length];
+        if (!usedIds.has(String(candidate.id))) {
+          foundUnused = candidate;
+          break;
+        }
+      }
+
+      if (foundUnused) {
+        nextImpostoId = foundUnused.id;
+      } else if (lastIdx >= 0) {
+        nextImpostoId = impostosList[(lastIdx + 1) % impostosList.length].id;
+      }
+    }
+
     const vencEncargo = calcularVencimentoEncargo(
-      defaultImpostoId,
+      nextImpostoId,
       dataDocumento,
       vencimento,
       impostosList
@@ -1400,14 +1581,14 @@ export const ExpenseForm: React.FC<ExpenseFormProps> = ({
       ...prev,
       {
         id: String(Date.now()),
-        imposto: defaultImpostoId,
+        imposto: nextImpostoId,
         vencimento: vencEncargo,
         valor: '',
         reter: true,
         complemento: '',
       },
     ]);
-    applyTributacaoHintsForImposto(defaultImpostoId);
+    applyTributacaoHintsForImposto(nextImpostoId);
   };
 
   const handleRemoveRetencao = (id: string) => {
@@ -1626,101 +1807,19 @@ export const ExpenseForm: React.FC<ExpenseFormProps> = ({
     );
   };
 
-  // Form Submission
-  const handleSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setSubmitResult(null);
-
-    if (installmentMode && installmentStep === 1) {
-      handleGoToParcelasStep();
-      return;
-    }
-
-    if (!fornecedor.trim()) {
-      setSubmitResult({
-        type: 'erro',
-        message: 'Por favor, informe o fornecedor ou favorecido da despesa.',
-      });
-      return;
-    }
-
+  // Executa o envio real à API Superlógica (preservando 100% dos campos digitados;
+  // se `linkedRecurrentMatch` for informado, apenas aplica o vínculo e a baixa cirúrgica da recorrência)
+  const executeSubmit = async (linkedRecurrentMatch: SimilarRecurrentMatch | null = null) => {
     const firstConta = (apropriacoes[0]?.contaId || '').trim();
-    const invalidAproIndex = apropriacoes.findIndex(
-      (ap) => !isValidAnalyticalAccountCode((ap.contaId || '').trim())
-    );
-    if (!firstConta || invalidAproIndex !== -1) {
-      const invalidCode = apropriacoes[invalidAproIndex]?.contaId;
-      setSubmitResult({
-        type: 'erro',
-        message: invalidCode
-          ? `Conta contábil inválida ("${invalidCode}") na apropriação ${invalidAproIndex + 1}. Selecione uma conta analítica válida no plano de contas (ex: 2.1.1).`
-          : 'Por favor, selecione uma conta contábil analítica válida nas Apropriações.',
-      });
-      return;
-    }
-
     const totalApropriacoes = apropriacoes.reduce(
       (sum, ap) => sum + parseMoneyInput(ap.valor),
       0
     );
     const finalValor = totalApropriacoes;
 
-    if (finalValor <= 0) {
-      setSubmitResult({
-        type: 'erro',
-        message: 'Por favor, informe o valor nas Apropriações.',
-      });
-      return;
-    }
-
-    if (!vencimento) {
-      setSubmitResult({
-        type: 'erro',
-        message: 'Por favor, informe a data de vencimento.',
-      });
-      return;
-    }
-
     let parcelasPayload: DespesaParcelaInput[] | undefined = undefined;
     let resolvedParcelaInicial: number | undefined = undefined;
     if (installmentMode) {
-      if (parcelasList.length < 2) {
-        setSubmitResult({
-          type: 'erro',
-          message: 'Gere ao menos 2 parcelas antes de salvar.',
-        });
-        return;
-      }
-
-      const missingDueIdx = parcelasList.findIndex((p) => !p.vencimento);
-      if (missingDueIdx !== -1) {
-        setSubmitResult({
-          type: 'erro',
-          message: `Informe a data de vencimento da parcela ${parcelasList[missingDueIdx].numeroParcela}.`,
-        });
-        return;
-      }
-
-      const invalidValIdx = parcelasList.findIndex((p) => parseMoneyInput(p.valor) <= 0);
-      if (invalidValIdx !== -1) {
-        setSubmitResult({
-          type: 'erro',
-          message: `Informe um valor maior que zero para a parcela ${parcelasList[invalidValIdx].numeroParcela}.`,
-        });
-        return;
-      }
-
-      const totalParcelasCheck =
-        Math.round(parcelasList.reduce((acc, p) => acc + parseMoneyInput(p.valor), 0) * 100) / 100;
-      const expectedTotal = Math.max(0, Math.round((finalValor - valorRetido) * 100) / 100);
-      if (Math.abs(totalParcelasCheck - expectedTotal) >= 0.005) {
-        setSubmitResult({
-          type: 'erro',
-          message: `A soma das parcelas (R$ ${formatMoedaBR(totalParcelasCheck)}) difere do ${valorRetido > 0 ? 'total líquido da despesa (após retenções)' : 'total da despesa'} (R$ ${formatMoedaBR(expectedTotal)}). Clique em "Atualizar" ou "Dividir igualmente" antes de salvar.`,
-        });
-        return;
-      }
-
       resolvedParcelaInicial = Math.max(1, parseInt(parcelaInicial.trim(), 10) || 1);
       parcelasPayload = parcelasList.map((p) => ({
         vencimento: p.vencimento,
@@ -1736,6 +1835,10 @@ export const ExpenseForm: React.FC<ExpenseFormProps> = ({
     let flRec: string | number = -1;
     if (installmentMode) {
       flRec = 0; // Despesas parceladas são extraordinárias / não recorrentes
+    } else if (linkedRecurrentMatch) {
+      if (linkedRecurrentMatch.item.tipoRecorrencia === 'recorrente_variavel') flRec = 2;
+      else if (linkedRecurrentMatch.item.tipoRecorrencia === 'sindico') flRec = 3;
+      else flRec = 1;
     } else if (tipoRecorrencia === 'recorrente_fixa') flRec = 1;
     else if (tipoRecorrencia === 'recorrente_variavel') flRec = 2;
     else if (tipoRecorrencia === 'extraordinaria') flRec = 0;
@@ -1830,6 +1933,8 @@ export const ExpenseForm: React.FC<ExpenseFormProps> = ({
     });
 
     setSubmitting(false);
+    setIsRecorrenteSemelhanteOpen(false);
+    setSimilarRecurrentMatches([]);
 
     if (res.error) {
       setSubmitResult({
@@ -1844,7 +1949,9 @@ export const ExpenseForm: React.FC<ExpenseFormProps> = ({
         respData?.description ||
         (installmentMode
           ? `Despesa parcelada (${parcelasList.length}x) lançada com sucesso no Superlógica!`
-          : 'Despesa lançada com sucesso no Superlógica!');
+          : linkedRecurrentMatch
+            ? 'Despesa lançada e vinculada à recorrência com sucesso!'
+            : 'Despesa lançada com sucesso no Superlógica!');
       setSubmitResult({
         type: 'sucesso',
         message: successMsg,
@@ -1872,11 +1979,16 @@ export const ExpenseForm: React.FC<ExpenseFormProps> = ({
         }))
       );
 
-      const launchedRecurrentKey = prefillData?.sourceRecurrentKey;
-      const launchedRecurrentId = prefillData?.sourceRecurrentId;
-      const launchedCondominioId = prefillData?.idCondominio || activeCondominioId;
-      const launchedFornecedor = prefillData?.fornecedor || fornecedor.trim();
+      const launchedRecurrentKey =
+        linkedRecurrentMatch?.occurrenceKey || prefillData?.sourceRecurrentKey;
+      const launchedRecurrentId =
+        linkedRecurrentMatch?.item.id || prefillData?.sourceRecurrentId;
+      const launchedCondominioId =
+        linkedRecurrentMatch?.item.idCondominio || prefillData?.idCondominio || activeCondominioId;
+      const launchedFornecedor =
+        linkedRecurrentMatch?.item.fornecedor || prefillData?.fornecedor || fornecedor.trim();
       const launchedCompetencia =
+        linkedRecurrentMatch?.competencia ||
         prefillData?.sourceCompetencia ||
         (vencimento && /^\d{4}-\d{2}/.test(vencimento) ? vencimento.slice(0, 7) : undefined);
       const createdDespesaId = respData?.id_despesa || respData?.id_despesa_des || respData?.id;
@@ -1933,6 +2045,174 @@ export const ExpenseForm: React.FC<ExpenseFormProps> = ({
     }
   };
 
+  // Form Submission
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSubmitResult(null);
+
+    if (installmentMode && installmentStep === 1) {
+      handleGoToParcelasStep();
+      return;
+    }
+
+    if (!fornecedor.trim()) {
+      setSubmitResult({
+        type: 'erro',
+        message: 'Por favor, informe o fornecedor ou favorecido da despesa.',
+      });
+      return;
+    }
+
+    const firstConta = (apropriacoes[0]?.contaId || '').trim();
+    const invalidAproIndex = apropriacoes.findIndex(
+      (ap) => !isValidAnalyticalAccountCode((ap.contaId || '').trim())
+    );
+    if (!firstConta || invalidAproIndex !== -1) {
+      const invalidCode = apropriacoes[invalidAproIndex]?.contaId;
+      setSubmitResult({
+        type: 'erro',
+        message: invalidCode
+          ? `Conta contábil inválida ("${invalidCode}") na apropriação ${invalidAproIndex + 1}. Selecione uma conta analítica válida no plano de contas (ex: 2.1.1).`
+          : 'Por favor, selecione uma conta contábil analítica válida nas Apropriações.',
+      });
+      return;
+    }
+
+    const totalApropriacoes = apropriacoes.reduce(
+      (sum, ap) => sum + parseMoneyInput(ap.valor),
+      0
+    );
+    const finalValor = totalApropriacoes;
+
+    if (finalValor <= 0) {
+      setSubmitResult({
+        type: 'erro',
+        message: 'Por favor, informe o valor nas Apropriações.',
+      });
+      return;
+    }
+
+    if (!vencimento) {
+      setSubmitResult({
+        type: 'erro',
+        message: 'Por favor, informe a data de vencimento.',
+      });
+      return;
+    }
+
+    if (installmentMode) {
+      if (parcelasList.length < 2) {
+        setSubmitResult({
+          type: 'erro',
+          message: 'Gere ao menos 2 parcelas antes de salvar.',
+        });
+        return;
+      }
+
+      const missingDueIdx = parcelasList.findIndex((p) => !p.vencimento);
+      if (missingDueIdx !== -1) {
+        setSubmitResult({
+          type: 'erro',
+          message: `Informe a data de vencimento da parcela ${parcelasList[missingDueIdx].numeroParcela}.`,
+        });
+        return;
+      }
+
+      const invalidValIdx = parcelasList.findIndex((p) => parseMoneyInput(p.valor) <= 0);
+      if (invalidValIdx !== -1) {
+        setSubmitResult({
+          type: 'erro',
+          message: `Informe um valor maior que zero para a parcela ${parcelasList[invalidValIdx].numeroParcela}.`,
+        });
+        return;
+      }
+
+      const totalParcelasCheck =
+        Math.round(parcelasList.reduce((acc, p) => acc + parseMoneyInput(p.valor), 0) * 100) / 100;
+      const expectedTotal = Math.max(0, Math.round((finalValor - valorRetido) * 100) / 100);
+      if (Math.abs(totalParcelasCheck - expectedTotal) >= 0.005) {
+        setSubmitResult({
+          type: 'erro',
+          message: `A soma das parcelas (R$ ${formatMoedaBR(totalParcelasCheck)}) difere do ${valorRetido > 0 ? 'total líquido da despesa (após retenções)' : 'total da despesa'} (R$ ${formatMoedaBR(expectedTotal)}). Clique em "Atualizar" ou "Dividir igualmente" antes de salvar.`,
+        });
+        return;
+      }
+    }
+
+    // Verificação inteligente de despesa recorrente semelhante (somente lançamento único manual)
+    if (isEligibleForRecurrentSimilarityCheck && sessionToken) {
+      setCheckingSimilarRecurrent(true);
+      try {
+        const { items: pendingPool } = await getCachedOrAwaitedPendingRecurrent(
+          sessionToken,
+          {
+            idCondominio: activeCondominioId,
+            dueDateIso: vencimento,
+            condominiosList: condominiosRef.current,
+            contasMap: contasMapRef.current,
+            pastDespesas: despesasRef.current,
+          },
+          1500
+        );
+
+        const isSameAsPrefillSupplier =
+          !!prefillData?.fornecedor &&
+          normalizeSearchText(fornecedor.trim()) === normalizeSearchText(prefillData.fornecedor);
+        const checkContactId =
+          (selectedFavorecido?.id && /^\d+$/.test(String(selectedFavorecido.id))
+            ? String(selectedFavorecido.id)
+            : undefined) ||
+          (isSameAsPrefillSupplier && prefillData?.idContato && /^\d+$/.test(String(prefillData.idContato))
+            ? String(prefillData.idContato)
+            : undefined);
+        const checkCpfCnpj =
+          selectedFavorecido?.cpfCnpj ||
+          (isSameAsPrefillSupplier ? prefillData?.cpfCnpjFornecedor : undefined);
+
+        const matches = findSimilarPendingRecurrentExpenses(pendingPool, {
+          idCondominio: activeCondominioId,
+          fornecedor: selectedFavorecido?.nome || fornecedor.trim(),
+          idContato: checkContactId,
+          cpfCnpj: checkCpfCnpj,
+          vencimentoIso: vencimento,
+          valorBruto: finalValor,
+          valorLiquido: valorLiquidoDespesa > 0 ? valorLiquidoDespesa : undefined,
+          contaContabil: firstConta,
+          consumoMatricula: consumoMatricula.trim() || undefined,
+        });
+
+        if (matches.length > 0) {
+          setCheckingSimilarRecurrent(false);
+          setSimilarRecurrentMatches(matches);
+          setIsRecorrenteSemelhanteOpen(true);
+          return;
+        }
+      } catch {
+        // Fail-open: nunca bloqueia o lançamento em caso de falha momentânea na consulta
+      } finally {
+        setCheckingSimilarRecurrent(false);
+      }
+    }
+
+    await executeSubmit(null);
+  };
+
+  // Resumo atual para exibição no modal de recorrência semelhante
+  const currentLaunchSummaryForModal = useMemo<CurrentLaunchSummary>(() => {
+    const firstContaCode = (apropriacoes[0]?.contaId || '').trim();
+    const firstContaObj = (contas || []).find((c) => c.codigo === firstContaCode);
+    const contaResumo = firstContaCode
+      ? `${firstContaCode}${firstContaObj?.nome ? ` - ${firstContaObj.nome}` : ''}`
+      : undefined;
+    return {
+      fornecedor: selectedFavorecido?.nome || fornecedor.trim(),
+      vencimentoIso: vencimento,
+      valorBruto: valorTotalBruto,
+      valorLiquido: valorLiquidoDespesa,
+      contaResumo,
+    };
+  }, [apropriacoes, contas, selectedFavorecido, fornecedor, vencimento, valorTotalBruto, valorLiquidoDespesa]);
+
   // Fechar modal com Escape quando nenhum submodal estiver aberto
   useEffect(() => {
     if (!modalMode || !onCloseModal) return;
@@ -1941,8 +2221,10 @@ export const ExpenseForm: React.FC<ExpenseFormProps> = ({
         e.key === 'Escape' &&
         !isFavorecidosModalOpen &&
         !isDespesasSemelhantesOpen &&
+        !isRecorrenteSemelhanteOpen &&
         !isCondominioDropdownOpen &&
-        !submitting
+        !submitting &&
+        !checkingSimilarRecurrent
       ) {
         onCloseModal();
       }
@@ -1954,8 +2236,10 @@ export const ExpenseForm: React.FC<ExpenseFormProps> = ({
     onCloseModal,
     isFavorecidosModalOpen,
     isDespesasSemelhantesOpen,
+    isRecorrenteSemelhanteOpen,
     isCondominioDropdownOpen,
     submitting,
+    checkingSimilarRecurrent,
   ]);
 
   const formElementId = modalMode ? 'nova-despesa-modal-form' : 'nova-despesa-page-form';
@@ -2018,9 +2302,11 @@ export const ExpenseForm: React.FC<ExpenseFormProps> = ({
                   ? installmentStep === 1
                     ? 'Quantas parcelas?'
                     : 'Quais as outras informações da despesa?'
-                  : prefillData
-                    ? 'Nova despesa recorrente'
-                    : 'Nova despesa'}
+                  : prefillData?.prefillMode === 'duplicate'
+                    ? 'Nova despesa (Cópia)'
+                    : prefillData
+                      ? 'Nova despesa recorrente'
+                      : 'Nova despesa'}
               </h2>
               <p className="text-xs text-slate-500 truncate mt-0.5">
                 {installmentMode ? 'Nova despesa parcelada · ' : ''}
@@ -2037,16 +2323,33 @@ export const ExpenseForm: React.FC<ExpenseFormProps> = ({
                 Etapa {installmentStep} de 2
               </span>
             )}
-            {!installmentMode && onNavigateToBatchImport && (
-              <button
-                type="button"
-                onClick={onNavigateToBatchImport}
-                className="hidden sm:inline-flex px-3 py-1.5 bg-slate-50 hover:bg-slate-100 border border-slate-200 text-slate-700 rounded-lg text-xs font-medium items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap"
-              >
-                <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-600" />
-                <span>Importar em lote</span>
-              </button>
-            )}
+            <button
+              type="button"
+              onClick={handleToggleInstallmentMode}
+              disabled={submitting}
+              title={
+                installmentMode
+                  ? 'Alternar para lançamento único mantendo os dados preenchidos'
+                  : 'Alternar para lançamento parcelado mantendo os dados preenchidos'
+              }
+              className={`inline-flex px-3 py-1.5 border rounded-lg text-xs font-medium items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap disabled:opacity-50 ${
+                installmentMode
+                  ? 'bg-slate-50 hover:bg-slate-100 border-slate-200 text-slate-700'
+                  : 'bg-indigo-50/70 hover:bg-indigo-100/80 border-indigo-200 text-indigo-700'
+              }`}
+            >
+              {installmentMode ? (
+                <>
+                  <FileText className="w-3.5 h-3.5 text-slate-600" />
+                  <span>Lançamento único</span>
+                </>
+              ) : (
+                <>
+                  <Layers className="w-3.5 h-3.5 text-indigo-600" />
+                  <span>Lançamento parcelado</span>
+                </>
+              )}
+            </button>
             {onCloseModal && (
               <button
                 type="button"
@@ -2075,40 +2378,86 @@ export const ExpenseForm: React.FC<ExpenseFormProps> = ({
         {!modalMode && (
           <div className="flex items-center justify-between gap-4 mb-6">
             <h1 className="text-xl font-normal text-slate-700 tracking-tight">
-              Nova despesa
+              {installmentMode ? 'Nova despesa parcelada' : 'Nova despesa'}
             </h1>
 
-            {onNavigateToBatchImport && (
-              <button
-                type="button"
-                onClick={onNavigateToBatchImport}
-                className="px-3 py-1.5 bg-slate-50 hover:bg-slate-100 border border-slate-200 text-slate-700 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer"
-              >
-                <FileSpreadsheet className="w-4 h-4 text-emerald-600" />
-                Importar em Lote (Excel)
-              </button>
-            )}
+            <button
+              type="button"
+              onClick={handleToggleInstallmentMode}
+              disabled={submitting}
+              className={`px-3 py-1.5 border rounded-lg text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer disabled:opacity-50 ${
+                installmentMode
+                  ? 'bg-slate-50 hover:bg-slate-100 border-slate-200 text-slate-700'
+                  : 'bg-indigo-50/70 hover:bg-indigo-100/80 border-indigo-200 text-indigo-700'
+              }`}
+            >
+              {installmentMode ? (
+                <>
+                  <FileText className="w-4 h-4 text-slate-600" />
+                  <span>Lançamento único</span>
+                </>
+              ) : (
+                <>
+                  <Layers className="w-4 h-4 text-indigo-600" />
+                  <span>Lançamento parcelado</span>
+                </>
+              )}
+            </button>
           </div>
         )}
 
-        {/* Banner de Pré-carregamento de Despesa Recorrente */}
+        {/* Banner de Pré-carregamento (Recorrente ou Cópia de Lançamento) */}
         {prefillData && (
-          <div className="mb-6 bg-purple-50/80 border border-purple-200 rounded-xl p-4 flex items-start justify-between gap-3 animate-in fade-in slide-in-from-top-2 duration-150">
+          <div
+            className={`mb-6 rounded-xl p-4 flex items-start justify-between gap-3 animate-in fade-in slide-in-from-top-2 duration-150 border ${
+              prefillData.prefillMode === 'duplicate'
+                ? 'bg-blue-50/80 border-blue-200'
+                : 'bg-purple-50/80 border-purple-200'
+            }`}
+          >
             <div className="flex items-start gap-3 min-w-0">
-              <div className="w-8 h-8 rounded-lg bg-purple-600 text-white flex items-center justify-center shrink-0">
-                <Repeat className="w-4 h-4" />
+              <div
+                className={`w-8 h-8 rounded-lg text-white flex items-center justify-center shrink-0 ${
+                  prefillData.prefillMode === 'duplicate' ? 'bg-blue-600' : 'bg-purple-600'
+                }`}
+              >
+                {prefillData.prefillMode === 'duplicate' ? (
+                  <Copy className="w-4 h-4" />
+                ) : (
+                  <Repeat className="w-4 h-4" />
+                )}
               </div>
               <div className="min-w-0">
                 <div className="flex items-center gap-2">
-                  <span className="text-xs font-bold text-purple-900">
-                    Pré-carregamento de Despesa Recorrente
+                  <span
+                    className={`text-xs font-bold ${
+                      prefillData.prefillMode === 'duplicate' ? 'text-blue-900' : 'text-purple-900'
+                    }`}
+                  >
+                    {prefillData.prefillMode === 'duplicate'
+                      ? 'Cópia de Lançamento'
+                      : 'Pré-carregamento de Despesa Recorrente'}
                   </span>
-                  <span className="text-[11px] text-purple-700 font-medium">
-                    · {prefillData.tipoRecorrencia === 'recorrente_fixa' ? 'Fixa' : 'Variável (Consumo)'}
-                  </span>
+                  {prefillData.prefillMode !== 'duplicate' && (
+                    <span className="text-[11px] text-purple-700 font-medium">
+                      · {prefillData.tipoRecorrencia === 'recorrente_fixa' ? 'Fixa' : 'Variável (Consumo)'}
+                    </span>
+                  )}
                 </div>
-                <p className="text-xs text-purple-700 mt-0.5">
-                  Os dados foram pré-carregados com base no último lançamento de <strong>{prefillData.fornecedor}</strong> ({prefillData.valorSugerido > 0 ? `R$ ${formatMoedaBR(prefillData.valorSugerido)}` : 'Sem valor anterior'}). Termine de preencher ou ajustar os dados e confirme o lançamento.
+                <p
+                  className={`text-xs mt-0.5 ${
+                    prefillData.prefillMode === 'duplicate' ? 'text-blue-700' : 'text-purple-700'
+                  }`}
+                >
+                  {prefillData.prefillMode === 'duplicate' ? (
+                    <>
+                      Os dados foram copiados do lançamento de <strong>{prefillData.fornecedor}</strong>. Revise vencimento, documento e valores antes de salvar o novo lançamento.
+                    </>
+                  ) : (
+                    <>
+                      Os dados foram pré-carregados com base no último lançamento de <strong>{prefillData.fornecedor}</strong> ({prefillData.valorSugerido > 0 ? `R$ ${formatMoedaBR(prefillData.valorSugerido)}` : 'Sem valor anterior'}). Termine de preencher ou ajustar os dados e confirme o lançamento.
+                    </>
+                  )}
                 </p>
               </div>
             </div>
@@ -2117,7 +2466,11 @@ export const ExpenseForm: React.FC<ExpenseFormProps> = ({
               <button
                 type="button"
                 onClick={onClearPrefill}
-                className="text-purple-500 hover:text-purple-800 p-1.5 rounded-lg hover:bg-purple-100 transition-colors cursor-pointer shrink-0 text-xs font-semibold flex items-center gap-1"
+                className={`p-1.5 rounded-lg transition-colors cursor-pointer shrink-0 text-xs font-semibold flex items-center gap-1 ${
+                  prefillData.prefillMode === 'duplicate'
+                    ? 'text-blue-500 hover:text-blue-800 hover:bg-blue-100'
+                    : 'text-purple-500 hover:text-purple-800 hover:bg-purple-100'
+                }`}
                 title="Descartar pré-carregamento"
               >
                 <X className="w-3.5 h-3.5" />
@@ -3608,6 +3961,9 @@ export const ExpenseForm: React.FC<ExpenseFormProps> = ({
                       type="text"
                       value={diasConsumo}
                       onChange={(e) => setDiasConsumo(e.target.value)}
+                      onMouseDown={handleSelectAllOnMouseDown}
+                      onMouseUp={handleSelectAllOnMouseUp}
+                      onFocus={handleSelectAllOnFocus}
                       className="w-full px-3 py-2 text-xs sm:text-sm border border-slate-300 rounded-lg bg-white focus:outline-none focus:ring-2 focus:ring-blue-500 text-slate-800"
                     />
                   </div>
@@ -3621,6 +3977,9 @@ export const ExpenseForm: React.FC<ExpenseFormProps> = ({
                       type="text"
                       value={totalConsumo}
                       onChange={(e) => setTotalConsumo(e.target.value)}
+                      onMouseDown={handleSelectAllOnMouseDown}
+                      onMouseUp={handleSelectAllOnMouseUp}
+                      onFocus={handleSelectAllOnFocus}
                       className="w-full px-3 py-2 text-xs sm:text-sm border border-slate-300 rounded-lg bg-white focus:outline-none focus:ring-2 focus:ring-blue-500 text-slate-800"
                     />
                   </div>
@@ -3635,6 +3994,9 @@ export const ExpenseForm: React.FC<ExpenseFormProps> = ({
                       type="text"
                       value={codigoInstalacao}
                       onChange={(e) => setCodigoInstalacao(e.target.value)}
+                      onMouseDown={handleSelectAllOnMouseDown}
+                      onMouseUp={handleSelectAllOnMouseUp}
+                      onFocus={handleSelectAllOnFocus}
                       className="w-full px-3 py-2 text-xs sm:text-sm border border-slate-300 rounded-lg bg-white focus:outline-none focus:ring-2 focus:ring-blue-500 text-slate-800"
                     />
                   </div>
@@ -3758,13 +4120,13 @@ export const ExpenseForm: React.FC<ExpenseFormProps> = ({
 
                 <button
                   type="submit"
-                  disabled={submitting}
+                  disabled={submitting || checkingSimilarRecurrent}
                   className="px-6 py-2.5 bg-blue-600 hover:bg-blue-700 disabled:bg-blue-400 text-white rounded-lg text-xs sm:text-sm font-semibold flex items-center justify-center gap-2 shadow-sm transition-all cursor-pointer disabled:cursor-not-allowed"
                 >
-                  {submitting ? (
+                  {submitting || checkingSimilarRecurrent ? (
                     <>
                       <Loader2 className="w-4 h-4 animate-spin" />
-                      <span>Salvando...</span>
+                      <span>{checkingSimilarRecurrent ? 'Verificando...' : 'Salvando...'}</span>
                     </>
                   ) : (
                     <>
@@ -3841,17 +4203,21 @@ export const ExpenseForm: React.FC<ExpenseFormProps> = ({
                 <button
                   type="submit"
                   form={formElementId}
-                  disabled={submitting || (installmentMode && Math.abs(diferencaParcelas) >= 0.005)}
+                  disabled={
+                    submitting ||
+                    checkingSimilarRecurrent ||
+                    (installmentMode && Math.abs(diferencaParcelas) >= 0.005)
+                  }
                   className={`px-5 py-2 text-white rounded-lg text-xs sm:text-sm font-semibold inline-flex items-center justify-center gap-2 shadow-xs transition-colors cursor-pointer disabled:cursor-not-allowed whitespace-nowrap ${
                     installmentMode
                       ? 'bg-indigo-600 hover:bg-indigo-700 disabled:bg-indigo-300'
                       : 'bg-blue-600 hover:bg-blue-700 disabled:bg-blue-400'
                   }`}
                 >
-                  {submitting ? (
+                  {submitting || checkingSimilarRecurrent ? (
                     <>
                       <Loader2 className="w-4 h-4 animate-spin" />
-                      <span>Salvando...</span>
+                      <span>{checkingSimilarRecurrent ? 'Verificando...' : 'Salvando...'}</span>
                     </>
                   ) : (
                     <span>Salvar</span>
@@ -3864,7 +4230,7 @@ export const ExpenseForm: React.FC<ExpenseFormProps> = ({
               <button
                 type="button"
                 onClick={onCloseModal}
-                disabled={submitting}
+                disabled={submitting || checkingSimilarRecurrent}
                 className="px-4 py-2 bg-white hover:bg-slate-100 text-slate-700 border border-slate-300 rounded-lg text-xs sm:text-sm font-medium transition-colors cursor-pointer disabled:opacity-50 whitespace-nowrap"
               >
                 Fechar
@@ -3914,6 +4280,25 @@ export const ExpenseForm: React.FC<ExpenseFormProps> = ({
         fornecedorCpfCnpj={selectedFavorecido?.cpfCnpj}
         numeroDocumento={numeroDocumento}
         despesasSemelhantes={matchingDespesasDuplicadas}
+      />
+
+      {/* Modal de Confirmação de Despesa Recorrente Semelhante */}
+      <RecorrenteSemelhanteModal
+        isOpen={isRecorrenteSemelhanteOpen}
+        matches={similarRecurrentMatches}
+        currentLaunch={currentLaunchSummaryForModal}
+        submitting={submitting}
+        onConfirmLink={(selectedMatch) => {
+          void executeSubmit(selectedMatch);
+        }}
+        onSaveIndependent={() => {
+          void executeSubmit(null);
+        }}
+        onCancel={() => {
+          if (!submitting) {
+            setIsRecorrenteSemelhanteOpen(false);
+          }
+        }}
       />
     </div>
   );

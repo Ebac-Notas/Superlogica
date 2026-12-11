@@ -109,6 +109,7 @@ type ActionTone = 'default' | 'view' | 'edit' | 'danger';
 interface ActionIconButtonProps
   extends React.ButtonHTMLAttributes<HTMLButtonElement> {
   tone?: ActionTone;
+  size?: 'sm' | 'md';
   label: string;
 }
 
@@ -123,6 +124,7 @@ const ACTION_TONE_CLASSES: Record<ActionTone, string> = {
 
 export const ActionIconButton: React.FC<ActionIconButtonProps> = ({
   tone = 'default',
+  size = 'md',
   label,
   className = '',
   disabled,
@@ -134,7 +136,9 @@ export const ActionIconButton: React.FC<ActionIconButtonProps> = ({
     title={label}
     aria-label={label}
     disabled={disabled}
-    className={`w-8 h-8 rounded-full border border-slate-200 bg-white inline-flex items-center justify-center transition-colors shrink-0 ${
+    className={`${
+      size === 'sm' ? 'w-7 h-7' : 'w-8 h-8'
+    } rounded-full border border-slate-200 bg-white inline-flex items-center justify-center transition-colors shrink-0 ${
       disabled
         ? 'text-slate-300 bg-slate-50 border-slate-200/80 cursor-not-allowed opacity-60'
         : `cursor-pointer ${ACTION_TONE_CLASSES[tone]}`

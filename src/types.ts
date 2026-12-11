@@ -298,16 +298,38 @@ export interface PrefillRecurrentData {
   tipoRecorrencia: TipoRecorrencia;
   valorSugerido: number;
   vencimentoSugerido: string; // YYYY-MM-DD
+  dataDocumentoSugerida?: string; // YYYY-MM-DD
   formaPagamentoId?: string;
+  idContaBancaria?: string;
   consumoMatricula?: string;
   unidadeConsumo?: string;
   diasConsumo?: string;
   totalConsumo?: string;
   codigoInstalacao?: string;
   tipoDocumentoId?: string;
+  numeroDocumento?: string;
   observacao?: string;
   idGrupoSaldo?: string;
   grupoSaldo?: string;
+  prefillMode?: 'recurrent' | 'duplicate';
+  apropriacoes?: Array<{
+    contaContabil: string;
+    descricaoConta?: string;
+    complemento?: string;
+    valor: number;
+    idGrupoSaldo?: string;
+    grupoSaldo?: string;
+  }>;
+  retencoes?: Array<{
+    imposto: string;
+    valor: number;
+    reter: boolean;
+    complemento?: string;
+    vencimento?: string;
+  }>;
+  classificacaoTributaria?: string;
+  servicoPrestado?: string;
+  naturezaRendimento?: string;
   // Rastreamento cirúrgico da ocorrência recorrente de origem (para dar baixa apenas neste item após salvar)
   sourceRecurrentId?: string;
   sourceRecurrentKey?: string;

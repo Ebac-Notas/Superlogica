@@ -4,14 +4,19 @@ import {
   ContaAnalitica,
   TipoRecorrencia,
   CondominioItem,
+  PrefillRecurrentData,
   FORMAS_PAGAMENTO,
   getFormaPagamentoNome,
+  resolveTipoDocumentoId,
 } from '../types';
 import {
   deleteDespesa,
   estornarDespesa,
   fetchAllDespesasCondominio,
   fetchDespesaDetalhe,
+  fetchRetencoesVinculadas,
+  getCachedFavorecidosCatalog,
+  subscribeFavorecidosCatalog,
   updateDespesaRecorrenciaTipo,
   FetchDespesasOptions,
   normalizeSuperlogicaDateToIso,
@@ -60,6 +65,7 @@ import {
   Edit3,
   Check,
   Building2,
+  Copy,
 } from 'lucide-react';
 
 interface ExpenseListViewProps {
@@ -76,6 +82,7 @@ interface ExpenseListViewProps {
   onRefresh: (options?: FetchDespesasOptions) => void;
   onNavigateToForm: () => void;
   onOpenInstallmentForm?: () => void;
+  onDuplicateExpense?: (prefill: PrefillRecurrentData) => void;
   onOpenBatchImport?: () => void;
   onOpenPendingRecurrent?: () => void;
   countPendingRecurrent?: number;
@@ -140,6 +147,7 @@ export const ExpenseListView: React.FC<ExpenseListViewProps> = ({
   onRefresh,
   onNavigateToForm,
   onOpenInstallmentForm,
+  onDuplicateExpense,
   onOpenBatchImport,
   onOpenPendingRecurrent,
   countPendingRecurrent = 0,
@@ -493,6 +501,187 @@ export const ExpenseListView: React.FC<ExpenseListViewProps> = ({
     setEditingExpense(desp);
   };
 
+  const [loadingDuplicateId, setLoadingDuplicateId] = useState<string | null>(null);
+  const [favCatalogVersion, setFavCatalogVersion] = useState<number>(0);
+
+  useEffect(() => {
+    return subscribeFavorecidosCatalog(() => {
+      setFavCatalogVersion((v) => v + 1);
+    });
+  }, []);
+
+  // Índice de CPF/CNPJ dos favorecidos para garantir busca por CNPJ mesmo quando a listagem de despesas não traz o documento inline
+  const favorecidoDocLookup = useMemo(() => {
+    const byId = new Map<string, string>();
+    const byNormName = new Map<string, string[]>();
+    const catalog = getCachedFavorecidosCatalog();
+    for (const f of catalog) {
+      const docDigits = String(f.cpfCnpj || '').replace(/\D/g, '');
+      if (!docDigits) continue;
+      if (f.id) {
+        byId.set(String(f.id).trim(), docDigits);
+      }
+      const normName = String(f.nome || '')
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '')
+        .toLowerCase()
+        .trim();
+      if (normName) {
+        const list = byNormName.get(normName) || [];
+        if (!list.includes(docDigits)) {
+          list.push(docDigits);
+          byNormName.set(normName, list);
+        }
+      }
+    }
+    return { byId, byNormName };
+  }, [favCatalogVersion]);
+
+  const handleDuplicateExpense = async (desp: DespesaItem) => {
+    if (!onDuplicateExpense || loadingDuplicateId) return;
+    setLoadingDuplicateId(desp.id);
+    try {
+      const idDesp = cleanNumericId(desp.idDespesa || desp.id);
+      const isChildRetention = Boolean(
+        cleanNumericId(desp.idOrigemRetencao || desp.raw?.id_rv2_origem_des || desp.raw?.id_origemretencao_des)
+      );
+
+      let merged: DespesaItem = desp;
+      let linkedRets: DespesaItem[] = [];
+
+      if (accessToken && idDesp) {
+        const [detRes, retVincRes] = await Promise.all([
+          fetchDespesaDetalhe(accessToken, desp.idCondominio, idDesp, desp.idParcela).catch(() => ({
+            despesa: undefined,
+          })),
+          !isChildRetention
+            ? fetchRetencoesVinculadas(
+                accessToken,
+                desp.idCondominio,
+                idDesp,
+                desp.dataDespesa,
+                desp.vencimento
+              ).catch(() => ({ retencoes: [] as DespesaItem[] }))
+            : Promise.resolve({ retencoes: [] as DespesaItem[] }),
+        ]);
+
+        if (detRes.despesa) {
+          merged = {
+            ...desp,
+            ...detRes.despesa,
+            apropriacoes:
+              detRes.despesa.apropriacoes && detRes.despesa.apropriacoes.length > 0
+                ? detRes.despesa.apropriacoes
+                : desp.apropriacoes,
+          };
+        }
+
+        if (!isChildRetention) {
+          const mergedRetMap = new Map<string, DespesaItem>();
+          for (const d of despesas) {
+            const dOrig = cleanNumericId(d.idOrigemRetencao);
+            const dId = cleanNumericId(d.idDespesa || d.id);
+            if (dOrig === idDesp && dId && dId !== idDesp) {
+              mergedRetMap.set(dId, d);
+            }
+          }
+          for (const r of retVincRes.retencoes || []) {
+            const rId = cleanNumericId(r.idDespesa || r.id);
+            if (rId && rId !== idDesp) {
+              const prev = mergedRetMap.get(rId);
+              mergedRetMap.set(rId, prev ? { ...prev, ...r } : r);
+            }
+          }
+          linkedRets = Array.from(mergedRetMap.values());
+        }
+      }
+
+      const normalAps = (merged.apropriacoes || []).filter((a) => !a.especial && Number(a.valor) > 0);
+      const apSum =
+        Math.round(normalAps.reduce((sum, a) => sum + (Number(a.valor) || 0), 0) * 100) / 100;
+      const retSum =
+        Math.round(
+          linkedRets
+            .filter((r) => (r.reterImposto !== undefined ? r.reterImposto : true))
+            .reduce((acc, r) => acc + Math.max(0, Number(r.valorRetido || r.valorOriginal || r.valor || 0)), 0) * 100
+        ) / 100;
+      const baseVal = merged.valorOriginal && merged.valorOriginal > 0 ? merged.valorOriginal : merged.valor || 0;
+      const isSingleParcel = !merged.totalParcelas || merged.totalParcelas <= 1;
+
+      const grossValue =
+        isSingleParcel && merged.valorTotalNf && merged.valorTotalNf > 0
+          ? merged.valorTotalNf
+          : isSingleParcel && apSum > 0 && apSum >= baseVal - 0.005
+            ? apSum
+            : merged.valorRetido && merged.valorRetido > 0
+              ? Math.round((baseVal + merged.valorRetido) * 100) / 100
+              : retSum > 0
+                ? Math.round((baseVal + retSum) * 100) / 100
+                : baseVal;
+
+      const todayIso = new Date().toISOString().split('T')[0];
+      const vencIso = normalizeSuperlogicaDateToIso(merged.vencimento) || todayIso;
+      const dataDocIso = normalizeSuperlogicaDateToIso(merged.dataDespesa) || vencIso;
+
+      const prefill: PrefillRecurrentData = {
+        prefillMode: 'duplicate',
+        idCondominio: merged.idCondominio,
+        condominioNome: getExpenseCondominioNome(merged),
+        fornecedor: merged.fornecedor,
+        idContato: merged.idContato,
+        cpfCnpjFornecedor: merged.cpfCnpjFornecedor,
+        contaContabil: merged.contaContabil || normalAps[0]?.contaContabil || '',
+        descricaoConta: merged.descricaoConta || normalAps[0]?.descricaoConta || '',
+        complemento: merged.complemento || normalAps[0]?.complemento || '',
+        tipoRecorrencia: merged.recorrente || 'avulsa',
+        valorSugerido: grossValue,
+        vencimentoSugerido: vencIso,
+        dataDocumentoSugerida: dataDocIso,
+        formaPagamentoId: merged.formaPagamento || '0',
+        idContaBancaria: merged.idContaBancaria,
+        tipoDocumentoId:
+          resolveTipoDocumentoId(merged.tipoDocumento || merged.tipoDocumentoNome) || '1',
+        numeroDocumento: merged.numeroDocumento || '',
+        idGrupoSaldo: merged.idGrupoSaldo || normalAps[0]?.idGrupoSaldo,
+        grupoSaldo: merged.grupoSaldo || normalAps[0]?.grupoSaldo,
+        consumoMatricula: merged.consumoMatricula,
+        unidadeConsumo: merged.unidadeConsumo,
+        diasConsumo: merged.diasConsumo,
+        totalConsumo: merged.totalConsumo,
+        codigoInstalacao: merged.codigoInstalacao,
+        classificacaoTributaria: merged.idClassificacaoTributaria,
+        servicoPrestado: merged.idServicoPrestado,
+        naturezaRendimento: merged.idNaturezaRendimento,
+        observacao: merged.observacoesInternas || merged.observacoes || '',
+        apropriacoes:
+          normalAps.length > 0
+            ? normalAps.map((ap) => ({
+                contaContabil: ap.contaContabil,
+                descricaoConta: ap.descricaoConta,
+                complemento: ap.complemento,
+                valor: Number(ap.valor) || 0,
+                idGrupoSaldo: ap.idGrupoSaldo || merged.idGrupoSaldo,
+                grupoSaldo: ap.grupoSaldo || merged.grupoSaldo,
+              }))
+            : undefined,
+        retencoes:
+          linkedRets.length > 0
+            ? linkedRets.map((r) => ({
+                imposto: String(r.idImpostoRetencao || r.raw?.id_rv2_imposto_des || '2'),
+                valor: Math.max(0, Number(r.valorRetido || r.valorOriginal || r.valor || 0)),
+                reter: r.reterImposto !== undefined ? r.reterImposto : true,
+                complemento: r.complemento || '',
+                vencimento: normalizeSuperlogicaDateToIso(r.vencimento) || undefined,
+              }))
+            : undefined,
+      };
+
+      onDuplicateExpense(prefill);
+    } finally {
+      setLoadingDuplicateId(null);
+    }
+  };
+
   // Sync initialTab if changed externally
   useEffect(() => {
     if (initialTab) {
@@ -843,11 +1032,45 @@ export const ExpenseListView: React.FC<ExpenseListViewProps> = ({
     const valorDot = valorNum.toFixed(2);
     const itemCondoNome = condominiosNameMap.get(String(d.idCondominio || '').trim()) || '';
 
+    const rawDocValues = [
+      d.cpfCnpjFornecedor,
+      d.raw?.st_cpf_con,
+      d.raw?.ST_CPF_CON,
+      d.raw?.st_cnpj_con,
+      d.raw?.ST_CNPJ_CON,
+      d.raw?.st_cpfcnpj_con,
+      d.raw?.st_cpfcnpjrecebedor_con,
+      d.raw?.st_cnpj_fav,
+      d.raw?.st_cpf_fav,
+    ]
+      .filter((v) => v !== undefined && v !== null && String(v).trim() !== '')
+      .map((v) => String(v).trim());
+
+    const docDigitsSet = new Set<string>();
+    for (const v of rawDocValues) {
+      const digits = v.replace(/\D/g, '');
+      if (digits) docDigitsSet.add(digits);
+    }
+    const idContatoKey = String(d.idContato || d.raw?.id_contato_con || '').trim();
+    if (idContatoKey && favorecidoDocLookup.byId.has(idContatoKey)) {
+      docDigitsSet.add(favorecidoDocLookup.byId.get(idContatoKey)!);
+    }
+    if (docDigitsSet.size === 0 && d.fornecedor) {
+      const normForn = normalizeSearchText(d.fornecedor);
+      const fromName = favorecidoDocLookup.byNormName.get(normForn);
+      if (fromName) {
+        fromName.forEach((dig) => docDigitsSet.add(dig));
+      }
+    }
+    const docDigitsJoined = Array.from(docDigitsSet).join(' ');
+
     const haystack = normalizeSearchText(
       [
         itemCondoNome,
         d.idCondominio || '',
         d.fornecedor || '',
+        ...rawDocValues,
+        docDigitsJoined,
         d.complemento || '',
         d.numParcela || '',
         d.contaContabil || '',
@@ -868,7 +1091,16 @@ export const ExpenseListView: React.FC<ExpenseListViewProps> = ({
       ].join(' ')
     );
 
-    return tokens.every((token) => haystack.includes(token));
+    return tokens.every((token) => {
+      if (haystack.includes(token)) return true;
+      if (docDigitsJoined && /^[\d.\-\/]+$/.test(token)) {
+        const tokenDigits = token.replace(/\D/g, '');
+        if (tokenDigits.length >= 2 && docDigitsJoined.includes(tokenDigits)) {
+          return true;
+        }
+      }
+      return false;
+    });
   };
 
   // Base ativa: no modo "Buscar em tudo" usa todos os meses filtrados pela pesquisa; no modo normal usa os dados da tela
@@ -878,7 +1110,7 @@ export const ExpenseListView: React.FC<ExpenseListViewProps> = ({
     }
     return despesas;
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [searchAllMode, searchAllRawExpenses, effectiveSearchTerm, despesas]);
+  }, [searchAllMode, searchAllRawExpenses, effectiveSearchTerm, despesas, favorecidoDocLookup]);
 
   // Tab filtering: separate recurring expenses from one-off expenses
   const tabFiltered = useMemo(() => {
@@ -943,7 +1175,7 @@ export const ExpenseListView: React.FC<ExpenseListViewProps> = ({
       return matchesExpenseSearch(d, effectiveSearchTerm);
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [tabFiltered, effectiveSearchTerm, selectedFormasPag, startDate, endDate, filtrarPorDateType, searchAllMode]);
+  }, [tabFiltered, effectiveSearchTerm, selectedFormasPag, startDate, endDate, filtrarPorDateType, searchAllMode, favorecidoDocLookup]);
 
   // Lista final aplicada ao statusFilter selecionado
   const displayedExpenses = useMemo(() => {
@@ -1581,7 +1813,7 @@ export const ExpenseListView: React.FC<ExpenseListViewProps> = ({
                     type="text"
                     value={searchTerm}
                     onChange={(e) => setSearchTerm(e.target.value)}
-                    placeholder="Pesquisar por fornecedor, complemento, conta ou documento..."
+                    placeholder="Pesquisar por fornecedor, CNPJ/CPF, complemento, conta ou documento..."
                     className="w-full h-full pl-10 pr-3 py-2.5 text-xs sm:text-[13px] bg-white text-slate-800 placeholder:text-slate-400 focus:outline-none"
                   />
                 </div>
@@ -2297,6 +2529,7 @@ export const ExpenseListView: React.FC<ExpenseListViewProps> = ({
 
                                 <ActionIconButton
                                   tone="view"
+                                  size="sm"
                                   label="Visualizar Despesa"
                                   onClick={() => setViewingExpense(despesa)}
                                 >
@@ -2305,6 +2538,7 @@ export const ExpenseListView: React.FC<ExpenseListViewProps> = ({
 
                                 <ActionIconButton
                                   tone="edit"
+                                  size="sm"
                                   label={
                                     editBlockedMsg ||
                                     (despesa.idOrigemRetencao
@@ -2323,8 +2557,25 @@ export const ExpenseListView: React.FC<ExpenseListViewProps> = ({
                                   )}
                                 </ActionIconButton>
 
+                                {onDuplicateExpense && (
+                                  <ActionIconButton
+                                    tone="default"
+                                    size="sm"
+                                    label="Duplicar Despesa"
+                                    disabled={loadingDuplicateId === despesa.id}
+                                    onClick={() => handleDuplicateExpense(despesa)}
+                                  >
+                                    {loadingDuplicateId === despesa.id ? (
+                                      <Loader2 className="w-3.5 h-3.5 animate-spin text-blue-600" />
+                                    ) : (
+                                      <Copy className="w-3.5 h-3.5" />
+                                    )}
+                                  </ActionIconButton>
+                                )}
+
                                 <ActionIconButton
                                   tone="danger"
+                                  size="sm"
                                   label={deleteBlockedMsg || 'Excluir Despesa'}
                                   disabled={deletingId === despesa.id || Boolean(deleteBlockedMsg)}
                                   onClick={() => requestDelete(despesa)}

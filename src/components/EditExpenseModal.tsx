@@ -714,9 +714,29 @@ export const EditExpenseModal: React.FC<EditExpenseModalProps> = ({
   const isServicoPrestadoMissingForInss = hasInssRetencao && !servicoPrestado;
 
   const handleAddRetencaoRow = () => {
-    const defaultImp = impostosList[0]?.id || '2';
+    const usedIds = new Set(retencoesDraft.map((r) => String(r.imposto)));
+    let nextImp = impostosList[0]?.id || '2';
+
+    if (impostosList.length > 0 && retencoesDraft.length > 0) {
+      const lastImpostoId = String(retencoesDraft[retencoesDraft.length - 1].imposto);
+      const lastIdx = impostosList.findIndex((imp) => String(imp.id) === lastImpostoId);
+      let foundUnused: ImpostoItem | undefined;
+      for (let offset = 1; offset <= impostosList.length; offset += 1) {
+        const candidate = impostosList[(Math.max(0, lastIdx) + offset) % impostosList.length];
+        if (!usedIds.has(String(candidate.id))) {
+          foundUnused = candidate;
+          break;
+        }
+      }
+      if (foundUnused) {
+        nextImp = foundUnused.id;
+      } else if (lastIdx >= 0) {
+        nextImp = impostosList[(lastIdx + 1) % impostosList.length].id;
+      }
+    }
+
     const suggestedVenc = calcularVencimentoRetencao(
-      defaultImp,
+      nextImp,
       dataDespesa,
       vencimento,
       impostosList
@@ -725,14 +745,14 @@ export const EditExpenseModal: React.FC<EditExpenseModalProps> = ({
       ...prev,
       {
         id: `ret_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
-        imposto: defaultImp,
+        imposto: nextImp,
         vencimento: suggestedVenc,
         valor: '',
         reter: true,
         complemento: '',
       },
     ]);
-    if (isImpostoPcc(defaultImp, impostosList)) {
+    if (isImpostoPcc(nextImp, impostosList)) {
       setNaturezaRendimento(NATUREZA_RENDIMENTO_PCC_PADRAO);
     }
     setRetencoesDirty(true);

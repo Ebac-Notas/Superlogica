@@ -719,6 +719,7 @@ export default function App() {
         createdDespesaId: opts.createdDespesaId,
       });
       setRecurrentBaixaVersion((v) => v + 1);
+      setOfficialPendingRecurrentCount((prev) => (prev !== null && prev > 0 ? prev - 1 : prev));
       gaveSurgicalBaixa = true;
     }
 
@@ -966,6 +967,16 @@ export default function App() {
                 onRefresh={(opts) => loadDespesasData(opts || true)}
                 onNavigateToForm={() => openNewExpenseModal(null, 'single')}
                 onOpenInstallmentForm={() => openNewExpenseModal(null, 'installment')}
+                onDuplicateExpense={(prefill) => {
+                  if (
+                    prefill.idCondominio &&
+                    selectedCondominioId !== '-1' &&
+                    prefill.idCondominio !== selectedCondominioId
+                  ) {
+                    handleSelectCondominio(prefill.idCondominio);
+                  }
+                  openNewExpenseModal(prefill, 'single');
+                }}
                 onOpenBatchImport={() => setActiveView('batch_import')}
                 onOpenPendingRecurrent={() => setActiveView('pending_recurrent')}
                 countPendingRecurrent={countPendingRecurrent}
@@ -989,6 +1000,7 @@ export default function App() {
                 sessionToken={session.access_token}
                 onSelectCondominio={handleSelectCondominio}
                 onRefresh={() => loadDespesasData(true)}
+                onOpenNewExpense={() => openNewExpenseModal(null, 'single')}
                 onOpenWhatsAppReminders={() => setActiveView('whatsapp_reminders')}
                 loading={loadingDespesas}
                 baixaVersion={recurrentBaixaVersion}
