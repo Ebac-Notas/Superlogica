@@ -21,6 +21,20 @@ import {
   isImpostoPcc,
   NATUREZA_RENDIMENTO_PCC_PADRAO,
 } from './tributacaoData';
+import {
+  extractPositionalDocument,
+  parseDeterministicInvoice,
+  type ExtractionOrigin,
+  type MathValidationSummary,
+  type PdfLayoutRuleRecord,
+  type PositionalDocumentMap,
+} from './pdfDeterministicExtractor';
+import {
+  autoEnqueueLayoutForLearning,
+  fetchActiveLayoutRules,
+  findMatchingLayoutRule,
+  recordRuleUsageStats,
+} from './pdfLayoutMemoryService';
 
 export type PdfDocumentType = 'nota_fiscal' | 'boleto' | 'nf_com_boleto' | 'outro';
 export type PdfExtractionMode = 'standard' | 'high_precision';
@@ -79,11 +93,20 @@ export interface PdfExtractionPayload {
   boletos: ExtractedBoletoInfo[];
 }
 
+export type PdfExtractionSource = 'deterministic_local' | 'supabase_edge' | 'local_server';
+
 export interface PdfExtractionResult {
   success: boolean;
-  source?: 'supabase_edge' | 'local_server';
+  source?: PdfExtractionSource;
   model?: string;
   data?: PdfExtractionPayload;
+  extractionOrigin?: ExtractionOrigin;
+  docMap?: PositionalDocumentMap;
+  matchedRule?: PdfLayoutRuleRecord | null;
+  fieldConfidence?: Record<string, number>;
+  lowConfidenceFields?: string[];
+  mathValidation?: MathValidationSummary;
+  autoQueuedForLearning?: boolean;
   error?: string;
   code?: string;
   status?: number;
@@ -154,9 +177,20 @@ export interface PdfLaunchItem {
   objectUrl: string;
   status: PdfQueueStatus;
   errorMessage?: string;
-  extractionSource?: 'supabase_edge' | 'local_server';
+  extractionSource?: PdfExtractionSource;
+  extractionOrigin?: ExtractionOrigin;
+  extractionStageLabel?: string;
   extractionModel?: string;
   extractionModeUsed?: PdfExtractionMode;
+  matchedRuleId?: string;
+  matchedRuleName?: string;
+  layoutFingerprint?: string;
+  docMap?: PositionalDocumentMap;
+  fieldConfidence?: Record<string, number>;
+  lowConfidenceFields?: string[];
+  mathValidation?: MathValidationSummary;
+  autoQueuedForLearning?: boolean;
+  layoutLearnedOnLaunch?: boolean;
   extraction?: PdfExtractionPayload;
   linkedBoletos: LinkedBoletoFile[];
   condominioId: string;
@@ -180,6 +214,13 @@ export function formatNumberPtBr(val: number): string {
     minimumFractionDigits: 2,
     maximumFractionDigits: 2,
   });
+}
+
+export function formatConfidencePercent(raw?: number): number {
+  const n = Number(raw);
+  if (!Number.isFinite(n) || n <= 0) return 0;
+  const pct = n <= 1 ? n * 100 : n;
+  return Math.max(0, Math.min(100, Math.round(pct)));
 }
 
 export function parseMoneyPtBr(val: string | number | undefined | null): number {
@@ -502,9 +543,100 @@ async function callSingleExtractionAttempt(params: {
 }
 
 /**
- * Extrai dados estruturados de um PDF (1 arquivo por chamada) com retry automático em caso de HTTP 429/503 (backoff exponencial).
+ * Pipeline padrão determinística (100% local, sem dependência de IA durante o expediente):
+ * 1) Extração posicional com PDF.js + OCR local automático (tesseract.js) só em páginas escaneadas
+ * 2) Consulta às regras globais de layout no Supabase (independente de fornecedor)
+ * 3) Parser genérico + validação matemática e FEBRABAN Módulo 10/11
+ * 4) Enfileiramento 100% automático na nuvem (`pdf_layout_learning_queue`) se layout inédito ou confiança < 85%
  */
-export async function extractInvoicePdf(params: {
+export async function extractInvoicePdfDeterministic(params: {
+  file: File;
+  condominios: CondominioItem[];
+  rulesOverride?: PdfLayoutRuleRecord[];
+  onProgress?: (stageLabel: string) => void;
+  signal?: AbortSignal;
+}): Promise<PdfExtractionResult> {
+  const { file, condominios, rulesOverride, onProgress, signal } = params;
+
+  if (file.size > MAX_PDF_SIZE_BYTES) {
+    return {
+      success: false,
+      error: `O arquivo "${file.name}" ultrapassa o limite máximo de 15 MB.`,
+      code: 'INVALID_PDF',
+    };
+  }
+
+  try {
+    if (signal?.aborted) {
+      throw new DOMException('Aborted', 'AbortError');
+    }
+
+    const docMap = await extractPositionalDocument(file, onProgress);
+
+    if (signal?.aborted) {
+      throw new DOMException('Aborted', 'AbortError');
+    }
+
+    onProgress?.('Aplicando regras de layout e validando campos...');
+    const rules = rulesOverride ?? (await fetchActiveLayoutRules());
+    const matchedRule = findMatchingLayoutRule(docMap, rules);
+
+    const parsed = parseDeterministicInvoice({
+      docMap,
+      matchedRule,
+      condominios,
+    });
+
+    const normalizedPayload = normalizeExtractionData(parsed.payload);
+    // Preserva a confiança exata na escala 0..1 do motor determinístico
+    normalizedPayload.confianca = parsed.payload.confianca;
+
+    if (matchedRule) {
+      void recordRuleUsageStats(matchedRule, parsed.payload.confianca);
+    }
+
+    let autoQueuedForLearning = false;
+    if (parsed.needsLearning) {
+      const queueRes = await autoEnqueueLayoutForLearning({
+        docMap,
+        extraction: normalizedPayload,
+        matchedRule,
+      });
+      autoQueuedForLearning = queueRes.queued;
+    }
+
+    return {
+      success: true,
+      source: 'deterministic_local',
+      model: matchedRule
+        ? `regra:${matchedRule.layout_name}`
+        : docMap.ocrUsed
+          ? 'ocr_local_tesseract'
+          : 'parser_local_posicional',
+      data: normalizedPayload,
+      extractionOrigin: parsed.extractionOrigin,
+      docMap,
+      matchedRule,
+      fieldConfidence: parsed.fieldConfidence,
+      lowConfidenceFields: parsed.lowConfidenceFields,
+      mathValidation: parsed.mathValidation,
+      autoQueuedForLearning,
+    };
+  } catch (err: any) {
+    if (err?.name === 'AbortError') throw err;
+    return {
+      success: false,
+      source: 'deterministic_local',
+      error: err?.message || 'Falha ao ler o documento PDF localmente.',
+      code: 'LOCAL_PARSE_ERROR',
+    };
+  }
+}
+
+/**
+ * Fallback manual opcional via Gemini (chamado apenas se o operador clicar explicitamente em "Reextrair com IA").
+ */
+export async function extractInvoicePdfWithAiFallback(params: {
   sessionToken: string;
   file: File;
   mode?: PdfExtractionMode;
@@ -541,7 +673,12 @@ export async function extractInvoicePdf(params: {
       signal: params.signal,
     });
 
-    if (res.success) return res;
+    if (res.success) {
+      return {
+        ...res,
+        extractionOrigin: 'ia_fallback',
+      };
+    }
     lastResult = res;
 
     const isTransientRetryable =
@@ -553,12 +690,109 @@ export async function extractInvoicePdf(params: {
       break;
     }
 
-    // Backoff exponencial: 2.5s, 6s
     const waitMs = attempt === 0 ? 2500 : 6000;
     await sleep(waitMs);
   }
 
   return lastResult;
+}
+
+/**
+ * Entrada principal: executa a pipeline determinística local por padrão (zero chamadas à IA).
+ * Caso `forceAiFallback: true` seja informado explicitamente, aciona o fallback Gemini.
+ */
+export async function extractInvoicePdf(params: {
+  sessionToken: string;
+  file: File;
+  condominios?: CondominioItem[];
+  mode?: PdfExtractionMode;
+  forceAiFallback?: boolean;
+  onProgress?: (stageLabel: string) => void;
+  signal?: AbortSignal;
+}): Promise<PdfExtractionResult> {
+  if (params.forceAiFallback) {
+    return extractInvoicePdfWithAiFallback({
+      sessionToken: params.sessionToken,
+      file: params.file,
+      mode: params.mode,
+      signal: params.signal,
+    });
+  }
+  return extractInvoicePdfDeterministic({
+    file: params.file,
+    condominios: params.condominios || [],
+    onProgress: params.onProgress,
+    signal: params.signal,
+  });
+}
+
+/**
+ * Reaplica instantaneamente as regras atualizadas do Supabase sobre um item já lido em memória
+ * (sem reler o PDF, sem rodar OCR novamente e sem tocar em itens já lançados ou editados manualmente).
+ */
+export function reapplyRulesToLocalItem(params: {
+  item: PdfLaunchItem;
+  rules: PdfLayoutRuleRecord[];
+  condominios: CondominioItem[];
+  favorecidos: FavorecidoItem[];
+  impostosList: ImpostoItem[];
+}): PdfLaunchItem {
+  const { item, rules, condominios, favorecidos, impostosList } = params;
+  if (
+    item.status === 'lancado' ||
+    item.status === 'aguardando' ||
+    item.status === 'extraindo' ||
+    !item.docMap
+  ) {
+    return item;
+  }
+
+  const matchedRule = findMatchingLayoutRule(item.docMap, rules);
+  const parsed = parseDeterministicInvoice({
+    docMap: item.docMap,
+    matchedRule,
+    condominios,
+  });
+
+  const normalizedPayload = normalizeExtractionData(parsed.payload);
+  normalizedPayload.confianca = parsed.payload.confianca;
+
+  const { condominio, codigo3 } = matchCondominioFromExtraction(normalizedPayload, condominios);
+  const matchedFav = matchFavorecidoFromExtraction(normalizedPayload, favorecidos);
+  const condoId = condominio?.id || item.condominioId || '';
+
+  const { draft, pendingReasons, boletoDivergencia } = buildDraftFromItemData({
+    extraction: normalizedPayload,
+    linkedBoletos: item.linkedBoletos,
+    condominioId: condoId,
+    matchedFavorecido: matchedFav,
+    impostosList,
+    existingDraft: item.draft,
+  });
+
+  return {
+    ...item,
+    status: pendingReasons.length > 0 ? 'pendencia' : 'pronto',
+    extractionSource: 'deterministic_local',
+    extractionOrigin: parsed.extractionOrigin,
+    extractionModel: matchedRule
+      ? `regra:${matchedRule.layout_name}`
+      : item.docMap.ocrUsed
+        ? 'ocr_local_tesseract'
+        : 'parser_local_posicional',
+    matchedRuleId: matchedRule?.id,
+    matchedRuleName: matchedRule?.layout_name,
+    layoutFingerprint: item.docMap.layoutFingerprint,
+    fieldConfidence: parsed.fieldConfidence,
+    lowConfidenceFields: parsed.lowConfidenceFields,
+    mathValidation: parsed.mathValidation,
+    extraction: normalizedPayload,
+    condominioId: condoId,
+    codigoCondominio3: codigo3,
+    pendingReasons,
+    boletoDivergencia,
+    draft,
+  };
 }
 
 /**
@@ -702,12 +936,12 @@ export function buildDraftFromItemData(params: {
 
   // Regra de forma de pagamento e vencimento:
   // - Com boleto (no mesmo PDF ou pareado): Forma = Boleto ('0'), vencimento + linha digitável do boleto
-  // - NF isolada (sem boleto): Forma = Pix ('12'), vencimento apenas se constar na nota, senão vazio
+  // - NF avulsa (sem boleto): Forma = Pix ('12'), vencimento SEMPRE vazio para preenchimento manual do operador
   const primaryBoleto = allBoletos[0];
   const formaPagamento = hasBoletos ? '0' : '12';
   const vencimento = hasBoletos
     ? primaryBoleto?.vencimento || extraction.documento.dataVencimentoNota || ''
-    : extraction.documento.dataVencimentoNota || '';
+    : '';
   const codigoBarras = hasBoletos ? primaryBoleto?.linhaDigitavel || '' : '';
 
   // Monta os 4 tributos retidos (ISS, PCC, INSS, IR)

@@ -23,6 +23,7 @@ import {
   Layers,
   Check,
   X,
+  BookOpen,
 } from 'lucide-react';
 import {
   CondominioItem,
@@ -79,6 +80,7 @@ import {
   buildDraftFromItemData,
   createInitialEmptyItem,
   extractInvoicePdf,
+  formatConfidencePercent,
   formatLinhaDigitavelDisplay,
   formatNumberPtBr,
   getAllBoletosForItem,
@@ -87,12 +89,28 @@ import {
   normalizeDocNumber,
   onlyDigits,
   parseMoneyPtBr,
+  reapplyRulesToLocalItem,
   reconcileAndSortPdfQueue,
   sortPdfQueueByCondoCode,
 } from '../lib/pdfInvoiceService';
+import type {
+  ExtractionOrigin,
+  PdfLayoutRuleRecord,
+} from '../lib/pdfDeterministicExtractor';
+import {
+  deleteLayoutRule,
+  deleteLearningQueueItem,
+  fetchActiveLayoutRules,
+  fetchLearningQueue,
+  saveOperatorLearnedRule,
+  toggleLayoutRuleActive,
+  triggerCloudAiInstructorBatch,
+  type PdfLearningQueueRecord,
+} from '../lib/pdfLayoutMemoryService';
 import { AccountCombobox } from './AccountCombobox';
 import { ComplementoInput } from './ComplementoInput';
 import { MaskedDateInput } from './MaskedDateInput';
+import { PdfLayoutLearningDrawer } from './PdfLayoutLearningDrawer';
 import { PdfPreviewPane, PdfTabDocument } from './PdfPreviewPane';
 import { QuickRegisterSupplierModal } from './QuickRegisterSupplierModal';
 
@@ -138,6 +156,20 @@ function formatImpostoOptionLabel(imp: ImpostoItem): string {
   return `${imp.id}. ${nome}`;
 }
 
+function formatExtractionOriginShort(origin?: ExtractionOrigin): string {
+  switch (origin) {
+    case 'regra_layout':
+      return 'Layout aprendido';
+    case 'ocr_local':
+      return 'OCR local';
+    case 'ia_fallback':
+      return 'IA (fallback)';
+    case 'parser_local':
+    default:
+      return 'Leitura local';
+  }
+}
+
 export const PdfInvoiceLaunchView: React.FC<PdfInvoiceLaunchViewProps> = ({
   sessionToken,
   condominios,
@@ -179,6 +211,18 @@ export const PdfInvoiceLaunchView: React.FC<PdfInvoiceLaunchViewProps> = ({
     message: string;
   } | null>(null);
 
+  // Memória compartilhada de layouts e fila da IA Instrutora (Supabase)
+  const [layoutDrawerOpen, setLayoutDrawerOpen] = useState<boolean>(false);
+  const [layoutRules, setLayoutRules] = useState<PdfLayoutRuleRecord[]>([]);
+  const [learningQueue, setLearningQueue] = useState<PdfLearningQueueRecord[]>([]);
+  const [loadingLayoutMemory, setLoadingLayoutMemory] = useState<boolean>(false);
+  const [processingLearningQueue, setProcessingLearningQueue] = useState<boolean>(false);
+  const [layoutDrawerFeedback, setLayoutDrawerFeedback] = useState<{
+    type: 'success' | 'info' | 'error';
+    message: string;
+  } | null>(null);
+  const autoInstructorTriggeredRef = useRef<boolean>(false);
+
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const uploadOrderSeqRef = useRef<number>(1);
   const inFlightIdsRef = useRef<Set<string>>(new Set());
@@ -186,6 +230,9 @@ export const PdfInvoiceLaunchView: React.FC<PdfInvoiceLaunchViewProps> = ({
   const [workerTick, setWorkerTick] = useState<number>(0);
   const condoPickerRef = useRef<HTMLDivElement | null>(null);
   const supplierPickerRef = useRef<HTMLDivElement | null>(null);
+
+  const layoutRulesRef = useRef<PdfLayoutRuleRecord[]>(layoutRules);
+  layoutRulesRef.current = layoutRules;
 
   // Refs atualizados para o worker de extração
   const condominiosRef = useRef<CondominioItem[]>(condominios);
@@ -239,6 +286,48 @@ export const PdfInvoiceLaunchView: React.FC<PdfInvoiceLaunchViewProps> = ({
       unsubHist();
     };
   }, [sessionToken]);
+
+  const refreshLayoutMemory = useCallback(async (forceRules = true) => {
+    setLoadingLayoutMemory(true);
+    try {
+      const [rules, qItems] = await Promise.all([
+        fetchActiveLayoutRules(forceRules),
+        fetchLearningQueue(),
+      ]);
+      setLayoutRules(rules);
+      setLearningQueue(qItems);
+      return { rules, qItems };
+    } finally {
+      setLoadingLayoutMemory(false);
+    }
+  }, []);
+
+  // Carrega regras de layout do Supabase e dispara tentativa silenciosa se houver itens vencidos na fila
+  useEffect(() => {
+    if (!sessionToken) return;
+    let cancelled = false;
+    refreshLayoutMemory(true)
+      .then((res) => {
+        if (cancelled || !res || autoInstructorTriggeredRef.current) return;
+        const nowMs = Date.now();
+        const hasDue = res.qItems.some(
+          (q) =>
+            q.status === 'pendente' &&
+            q.attempts < q.max_attempts &&
+            new Date(q.next_retry_at).getTime() <= nowMs
+        );
+        if (hasDue) {
+          autoInstructorTriggeredRef.current = true;
+          void triggerCloudAiInstructorBatch(sessionToken, { maxItems: 2 }).then(() => {
+            if (!cancelled) void refreshLayoutMemory(true);
+          });
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [sessionToken, refreshLayoutMemory]);
 
   // Fecha dropdowns ao clicar fora
   useEffect(() => {
@@ -347,10 +436,12 @@ export const PdfInvoiceLaunchView: React.FC<PdfInvoiceLaunchViewProps> = ({
       .catch(() => {});
   }, [sessionToken, dupCompetenciaKey]);
 
-  // Worker de extração individual (1 PDF por chamada ao Gemini, máx. 2 requisições simultâneas)
+  // Worker de extração individual: pipeline determinística local por padrão (sem IA);
+  // fallback via IA somente quando o operador clica explicitamente em "Reextrair com IA"
   const processQueueItem = useCallback(
     async (item: PdfLaunchItem, mode: PdfExtractionMode) => {
       inFlightIdsRef.current.add(item.id);
+      const isAiFallback = mode === 'high_precision';
 
       setQueue((prev) =>
         prev.map((it) =>
@@ -360,6 +451,9 @@ export const PdfInvoiceLaunchView: React.FC<PdfInvoiceLaunchViewProps> = ({
                 status: 'extraindo',
                 errorMessage: undefined,
                 extractionModeUsed: mode,
+                extractionStageLabel: isAiFallback
+                  ? 'Consultando IA (fallback manual)...'
+                  : 'Lendo texto posicional do PDF...',
               }
             : it
         )
@@ -369,7 +463,18 @@ export const PdfInvoiceLaunchView: React.FC<PdfInvoiceLaunchViewProps> = ({
         const result = await extractInvoicePdf({
           sessionToken,
           file: item.file,
+          condominios: condominiosRef.current,
           mode,
+          forceAiFallback: isAiFallback,
+          onProgress: (stageLabel) => {
+            setQueue((prev) =>
+              prev.map((it) =>
+                it.id === item.id && it.status === 'extraindo'
+                  ? { ...it, extractionStageLabel: stageLabel }
+                  : it
+              )
+            );
+          },
         });
 
         setQueue((prev) => {
@@ -380,6 +485,7 @@ export const PdfInvoiceLaunchView: React.FC<PdfInvoiceLaunchViewProps> = ({
               return {
                 ...it,
                 status: 'erro' as const,
+                extractionStageLabel: undefined,
                 errorMessage:
                   result?.error || 'Falha ao extrair dados deste PDF.',
                 extractionSource: result?.source,
@@ -410,8 +516,18 @@ export const PdfInvoiceLaunchView: React.FC<PdfInvoiceLaunchViewProps> = ({
               ...it,
               extraction,
               extractionSource: result.source,
+              extractionOrigin: result.extractionOrigin || (isAiFallback ? 'ia_fallback' : 'parser_local'),
+              extractionStageLabel: undefined,
               extractionModel: result.model,
               extractionModeUsed: mode,
+              matchedRuleId: result.matchedRule?.id,
+              matchedRuleName: result.matchedRule?.layout_name,
+              layoutFingerprint: result.docMap?.layoutFingerprint || it.layoutFingerprint,
+              docMap: result.docMap || it.docMap,
+              fieldConfidence: result.fieldConfidence,
+              lowConfidenceFields: result.lowConfidenceFields,
+              mathValidation: result.mathValidation,
+              autoQueuedForLearning: Boolean(result.autoQueuedForLearning),
               condominioId: resolvedCondoId,
               codigoCondominio3: codigo3,
               draft: built.draft,
@@ -430,6 +546,10 @@ export const PdfInvoiceLaunchView: React.FC<PdfInvoiceLaunchViewProps> = ({
             impostosRef.current
           );
         });
+
+        if (result?.autoQueuedForLearning) {
+          void fetchLearningQueue().then(setLearningQueue).catch(() => {});
+        }
       } catch (err: any) {
         setQueue((prev) =>
           prev.map((it) =>
@@ -437,6 +557,7 @@ export const PdfInvoiceLaunchView: React.FC<PdfInvoiceLaunchViewProps> = ({
               ? {
                   ...it,
                   status: 'erro',
+                  extractionStageLabel: undefined,
                   errorMessage: err?.message || 'Erro inesperado durante a leitura do PDF.',
                 }
               : it
@@ -552,6 +673,138 @@ export const PdfInvoiceLaunchView: React.FC<PdfInvoiceLaunchViewProps> = ({
       return remaining;
     });
   };
+
+  // Ações do Drawer "Layouts & Aprendizado"
+  const handleRunCloudInstructorNow = useCallback(
+    async (queueId?: string) => {
+      setProcessingLearningQueue(true);
+      setLayoutDrawerFeedback(null);
+      try {
+        const res = await triggerCloudAiInstructorBatch(sessionToken, {
+          queueId,
+          maxItems: queueId ? 1 : 3,
+        });
+        const refreshed = await refreshLayoutMemory(true);
+        if (!res.success) {
+          setLayoutDrawerFeedback({
+            type: 'error',
+            message: res.error || 'Não foi possível processar a fila da IA Instrutora.',
+          });
+        } else if (res.processed === 0) {
+          setLayoutDrawerFeedback({
+            type: 'info',
+            message: 'Nenhum layout elegível para processamento imediato (os demais aguardam janela de retentativa).',
+          });
+        } else if (res.learned > 0) {
+          const activeRules = refreshed?.rules || layoutRulesRef.current;
+          setQueue((prev) => {
+            let changed = false;
+            const updated = prev.map((it) => {
+              if (
+                it.status === 'lancado' ||
+                it.status === 'aguardando' ||
+                it.status === 'extraindo' ||
+                it.draft.dirty ||
+                !it.docMap
+              ) {
+                return it;
+              }
+              changed = true;
+              return reapplyRulesToLocalItem({
+                item: it,
+                rules: activeRules,
+                condominios: condominiosRef.current,
+                favorecidos: favorecidosRef.current,
+                impostosList: impostosRef.current,
+              });
+            });
+            return changed
+              ? reconcileAndSortPdfQueue(
+                  updated,
+                  condominiosRef.current,
+                  favorecidosRef.current,
+                  impostosRef.current
+                )
+              : prev;
+          });
+          setLayoutDrawerFeedback({
+            type: 'success',
+            message: `${res.learned} ${res.learned === 1 ? 'layout aprendido' : 'layouts aprendidos'}${res.modelUsed ? ` (${res.modelUsed})` : ''}${res.retrying > 0 ? ` · ${res.retrying} reagendado(s)` : ''} e reaplicado(s) à fila aberta.`,
+          });
+        } else {
+          setLayoutDrawerFeedback({
+            type: 'info',
+            message: `${res.retrying} ${res.retrying === 1 ? 'layout reagendado' : 'layouts reagendados'} automaticamente (IA temporariamente indisponível).`,
+          });
+        }
+        return res;
+      } finally {
+        setProcessingLearningQueue(false);
+      }
+    },
+    [sessionToken, refreshLayoutMemory]
+  );
+
+  const handleToggleRuleActive = useCallback(async (ruleId: string, nextActive: boolean) => {
+    const ok = await toggleLayoutRuleActive(ruleId, nextActive);
+    if (ok) {
+      setLayoutRules((prev) =>
+        prev.map((r) => (r.id === ruleId ? { ...r, is_active: nextActive } : r))
+      );
+    }
+  }, []);
+
+  const handleDeleteRule = useCallback(async (ruleId: string) => {
+    const ok = await deleteLayoutRule(ruleId);
+    if (ok) {
+      setLayoutRules((prev) => prev.filter((r) => r.id !== ruleId));
+    }
+  }, []);
+
+  const handleDeleteQueueItem = useCallback(async (queueId: string) => {
+    const ok = await deleteLearningQueueItem(queueId);
+    if (ok) {
+      setLearningQueue((prev) => prev.filter((q) => q.id !== queueId));
+    }
+  }, []);
+
+  const handleReapplyRulesToBatch = useCallback(() => {
+    const activeRules = layoutRulesRef.current;
+    let reappliedCount = 0;
+    setQueue((prev) => {
+      const updated = prev.map((it) => {
+        if (
+          it.status === 'lancado' ||
+          it.status === 'aguardando' ||
+          it.status === 'extraindo' ||
+          !it.docMap
+        ) {
+          return it;
+        }
+        reappliedCount++;
+        return reapplyRulesToLocalItem({
+          item: it,
+          rules: activeRules,
+          condominios: condominiosRef.current,
+          favorecidos: favorecidosRef.current,
+          impostosList: impostosRef.current,
+        });
+      });
+      return reconcileAndSortPdfQueue(
+        updated,
+        condominiosRef.current,
+        favorecidosRef.current,
+        impostosRef.current
+      );
+    });
+    setLayoutDrawerFeedback({
+      type: 'success',
+      message:
+        reappliedCount > 0
+          ? `Regras reaplicadas instantaneamente em ${reappliedCount} ${reappliedCount === 1 ? 'documento aberto' : 'documentos abertos'}.`
+          : 'Não há documentos abertos com mapa posicional para reaplicar.',
+    });
+  }, []);
 
   // Atualizar campos do draft do item selecionado
   const updateSelectedDraft = useCallback(
@@ -1004,31 +1257,77 @@ export const PdfInvoiceLaunchView: React.FC<PdfInvoiceLaunchViewProps> = ({
     const targetBruto = draftMetrics.bruto;
     const targetLiquido = draftMetrics.liquido;
 
-    return existingList
-      .filter((exp) => {
-        const expSupplierDoc = onlyDigits(exp.cpfCnpjFornecedor);
-        const expSupplierName = normalizeSearchText(exp.fornecedor);
-        const sameSupplier =
-          (d.fornecedorId && exp.idContato && String(exp.idContato) === String(d.fornecedorId)) ||
-          (targetSupplierDoc.length >= 11 && expSupplierDoc === targetSupplierDoc) ||
-          (targetSupplierName.length >= 5 &&
-            expSupplierName.length >= 5 &&
-            (expSupplierName.includes(targetSupplierName) ||
-              targetSupplierName.includes(expSupplierName)));
-        if (!sameSupplier) return false;
+    const parseAnyDateMs = (raw?: string): number | null => {
+      if (!raw) return null;
+      const trimmed = String(raw).trim();
+      const isoMatch = trimmed.match(/^(\d{4})-(\d{2})-(\d{2})/);
+      if (isoMatch) {
+        return new Date(Number(isoMatch[1]), Number(isoMatch[2]) - 1, Number(isoMatch[3])).getTime();
+      }
+      const brMatch = trimmed.match(/^(\d{2})\/(\d{2})\/(\d{4})/);
+      if (brMatch) {
+        return new Date(Number(brMatch[3]), Number(brMatch[2]) - 1, Number(brMatch[1])).getTime();
+      }
+      return null;
+    };
 
-        const expDoc = normalizeDocNumber(exp.numeroDocumento);
-        const sameDoc = targetDoc.length >= 2 && expDoc === targetDoc;
-        const expVal = Number(exp.valor || 0);
-        const expOrig = Number(exp.valorOriginal || exp.valor || 0);
-        const sameValue =
-          (targetLiquido > 0 && Math.abs(expVal - targetLiquido) <= 0.05) ||
-          (targetBruto > 0 && (Math.abs(expVal - targetBruto) <= 0.05 || Math.abs(expOrig - targetBruto) <= 0.05));
+    const refDateMs = parseAnyDateMs(dupRefDate);
+    const MAX_VALUE_ONLY_DAY_DIFF = 25;
 
-        return sameDoc || sameValue;
-      })
-      .slice(0, 3);
-  }, [selectedItem, dupCompetenciaKey, despesasCacheByKey, draftMetrics]);
+    const exactDocMatches: DespesaItem[] = [];
+    const valueOnlyMatches: DespesaItem[] = [];
+
+    for (const exp of existingList) {
+      const expSupplierDoc = onlyDigits(exp.cpfCnpjFornecedor);
+      const expSupplierName = normalizeSearchText(exp.fornecedor);
+      const sameSupplier =
+        (d.fornecedorId && exp.idContato && String(exp.idContato) === String(d.fornecedorId)) ||
+        (targetSupplierDoc.length >= 11 && expSupplierDoc === targetSupplierDoc) ||
+        (targetSupplierName.length >= 5 &&
+          expSupplierName.length >= 5 &&
+          (expSupplierName.includes(targetSupplierName) ||
+            targetSupplierName.includes(expSupplierName)));
+      if (!sameSupplier) continue;
+
+      const expDoc = normalizeDocNumber(exp.numeroDocumento);
+
+      // Se ambos possuem nº de documento e são diferentes (ex: notas de meses anteriores de contrato fixo), dispensa
+      if (targetDoc.length >= 1 && expDoc.length >= 1 && expDoc !== targetDoc) {
+        continue;
+      }
+
+      const sameDoc = targetDoc.length >= 1 && expDoc === targetDoc;
+      if (sameDoc) {
+        exactDocMatches.push(exp);
+        continue;
+      }
+
+      // Sem nº de documento em um dos lados: só alerta se valor bater e data estiver próxima (<= 25 dias)
+      const expVal = Number(exp.valor || 0);
+      const expOrig = Number(exp.valorOriginal || exp.valor || 0);
+      const sameValue =
+        (targetLiquido > 0 && Math.abs(expVal - targetLiquido) <= 0.05) ||
+        (targetBruto > 0 &&
+          (Math.abs(expVal - targetBruto) <= 0.05 || Math.abs(expOrig - targetBruto) <= 0.05));
+      if (!sameValue) continue;
+
+      if (refDateMs !== null) {
+        const expDateMs = parseAnyDateMs(exp.vencimento) ?? parseAnyDateMs(exp.dataDespesa);
+        if (expDateMs !== null) {
+          const daysDiff = Math.abs(expDateMs - refDateMs) / 86_400_000;
+          if (daysDiff > MAX_VALUE_ONLY_DAY_DIFF) continue;
+        }
+      }
+
+      valueOnlyMatches.push(exp);
+    }
+
+    // Prioriza sempre correspondências exatas de número do documento
+    if (exactDocMatches.length > 0) {
+      return exactDocMatches.slice(0, 3);
+    }
+    return valueOnlyMatches.slice(0, 3);
+  }, [selectedItem, dupCompetenciaKey, dupRefDate, despesasCacheByKey, draftMetrics]);
 
   // Alertas EFD-Reinf
   const hasPccRetencao = useMemo(
@@ -1298,31 +1597,100 @@ export const PdfInvoiceLaunchView: React.FC<PdfInvoiceLaunchViewProps> = ({
           ''
       );
 
-      // Marca item como lançado na fila e opcionalmente avança para a próxima pendente
+      // Aprendizado incremental automático no Supabase ao confirmar o lançamento
+      let layoutLearned = false;
+      let learnedSummary = '';
+      const shouldLearnLayout =
+        Boolean(selectedItem.docMap) &&
+        (Boolean(selectedItem.draft.dirty) ||
+          !selectedItem.matchedRuleId ||
+          formatConfidencePercent(selectedItem.extraction?.confianca) < 85);
+
+      let refreshedRulesAfterLearn: PdfLayoutRuleRecord[] | null = null;
+      const learnedFingerprint = selectedItem.docMap?.layoutFingerprint || '';
+
+      if (shouldLearnLayout && selectedItem.docMap) {
+        const existingRule =
+          layoutRulesRef.current.find(
+            (r) =>
+              r.id === selectedItem.matchedRuleId ||
+              r.layout_fingerprint === selectedItem.docMap?.layoutFingerprint
+          ) || null;
+        const learnedRes = await saveOperatorLearnedRule({
+          docMap: selectedItem.docMap,
+          draft: d,
+          existingRule,
+          impostosList: impostosRef.current,
+        });
+        layoutLearned = learnedRes.saved;
+        if (learnedRes.saved) {
+          const metaParts: string[] = [];
+          if (learnedRes.version) metaParts.push(`v${learnedRes.version}`);
+          if (typeof learnedRes.fieldCount === 'number' && learnedRes.fieldCount > 0) {
+            metaParts.push(`${learnedRes.fieldCount} ${learnedRes.fieldCount === 1 ? 'campo' : 'campos'}`);
+          }
+          learnedSummary = metaParts.length > 0 ? ` (${metaParts.join(' · ')})` : '';
+          const refreshed = await refreshLayoutMemory(true).catch(() => null);
+          refreshedRulesAfterLearn = refreshed?.rules || layoutRulesRef.current;
+        }
+      }
+
+      // Marca item como lançado na fila, reaplica a regra recém-aprendida às notas pendentes do mesmo layout e avança
       const launchedId = selectedItem.id;
       let nextToSelect: string | null = null;
       setQueue((prev) => {
-        const updated = prev.map((it) =>
-          it.id === launchedId
-            ? {
-                ...it,
-                status: 'lancado' as const,
-                createdDespesaId: createdId || undefined,
-                launchedAt: new Date().toISOString(),
-              }
-            : it
-        );
+        let reappliedAny = false;
+        const updated = prev.map((it) => {
+          if (it.id === launchedId) {
+            return {
+              ...it,
+              status: 'lancado' as const,
+              createdDespesaId: createdId || undefined,
+              launchedAt: new Date().toISOString(),
+              layoutLearnedOnLaunch: layoutLearned || it.layoutLearnedOnLaunch,
+            };
+          }
+          if (
+            refreshedRulesAfterLearn &&
+            learnedFingerprint &&
+            it.status !== 'lancado' &&
+            it.status !== 'aguardando' &&
+            it.status !== 'extraindo' &&
+            !it.draft.dirty &&
+            it.docMap?.layoutFingerprint === learnedFingerprint
+          ) {
+            reappliedAny = true;
+            return reapplyRulesToLocalItem({
+              item: it,
+              rules: refreshedRulesAfterLearn,
+              condominios: condominiosRef.current,
+              favorecidos: favorecidosRef.current,
+              impostosList: impostosRef.current,
+            });
+          }
+          return it;
+        });
+
+        const finalQueue = reappliedAny
+          ? reconcileAndSortPdfQueue(
+              updated,
+              condominiosRef.current,
+              favorecidosRef.current,
+              impostosRef.current
+            )
+          : updated;
+
         if (advanceToNext) {
-          const currentIdx = updated.findIndex((it) => it.id === launchedId);
-          const after = updated
+          const currentIdx = finalQueue.findIndex((it) => it.id === launchedId);
+          const after = finalQueue
             .slice(currentIdx + 1)
             .find((it) => it.status !== 'lancado');
-          const before = updated
+          const before = finalQueue
             .slice(0, currentIdx)
             .find((it) => it.status !== 'lancado');
           nextToSelect = after?.id || before?.id || null;
         }
-        return updated;
+        return finalQueue;
       });
 
       onExpenseCreated?.(d.condominioId);
@@ -1330,11 +1698,14 @@ export const PdfInvoiceLaunchView: React.FC<PdfInvoiceLaunchViewProps> = ({
       if (advanceToNext && nextToSelect) {
         setSelectedItemId(nextToSelect);
       } else {
+        const baseMsg = createdId
+          ? `Despesa lançada com sucesso na Superlógica (ID #${createdId}).`
+          : 'Despesa lançada com sucesso na Superlógica.';
         setSubmitFeedback({
           type: 'success',
-          message: createdId
-            ? `Despesa lançada com sucesso na Superlógica (ID #${createdId}).`
-            : 'Despesa lançada com sucesso na Superlógica.',
+          message: layoutLearned
+            ? `${baseMsg} Layout atualizado na biblioteca compartilhada${learnedSummary}.`
+            : baseMsg,
         });
       }
     } catch (err: any) {
@@ -1447,6 +1818,24 @@ export const PdfInvoiceLaunchView: React.FC<PdfInvoiceLaunchViewProps> = ({
 
             <button
               type="button"
+              onClick={() => {
+                setLayoutDrawerOpen(true);
+                void refreshLayoutMemory(true);
+              }}
+              className="px-3 py-2 text-xs font-medium text-slate-700 bg-white hover:bg-slate-50 border border-slate-200 rounded-lg inline-flex items-center gap-1.5 cursor-pointer transition-colors"
+              title="Gerenciar layouts compartilhados no Supabase e acompanhar a fila automática da IA Instrutora"
+            >
+              <BookOpen className="w-3.5 h-3.5 text-[#2563EB]" />
+              <span>Layouts & Aprendizado</span>
+              {learningQueue.filter((q) => q.status === 'pendente' || q.status === 'processando').length > 0 && (
+                <span className="text-[11px] font-mono tabular-nums text-amber-700 font-semibold">
+                  · {learningQueue.filter((q) => q.status === 'pendente' || q.status === 'processando').length} na fila
+                </span>
+              )}
+            </button>
+
+            <button
+              type="button"
               onClick={() => fileInputRef.current?.click()}
               className="px-3.5 py-2 text-xs font-semibold text-white bg-[#2563EB] hover:bg-blue-700 rounded-lg inline-flex items-center gap-1.5 cursor-pointer shadow-2xs transition-colors"
             >
@@ -1503,11 +1892,11 @@ export const PdfInvoiceLaunchView: React.FC<PdfInvoiceLaunchViewProps> = ({
               </div>
 
               <div className="pt-3 flex flex-wrap items-center justify-center gap-x-3 gap-y-1 text-[11px] text-slate-500">
-                <span>Máx. 15 MB por PDF</span>
+                <span>Leitura local instantânea (sem depender de IA)</span>
                 <span aria-hidden="true">·</span>
-                <span>ISS, PCC, INSS e IR identificados automaticamente</span>
+                <span>OCR automático apenas em PDFs escaneados</span>
                 <span aria-hidden="true">·</span>
-                <span>Multi-boletos roteados para Despesa Parcelada</span>
+                <span>Biblioteca compartilhada de layouts no Supabase</span>
               </div>
             </div>
           </div>
@@ -1626,9 +2015,11 @@ export const PdfInvoiceLaunchView: React.FC<PdfInvoiceLaunchViewProps> = ({
                                 <span className="text-slate-500">Na fila...</span>
                               )}
                               {isExtracting && (
-                                <span className="inline-flex items-center gap-1 text-blue-700 font-medium">
-                                  <Loader2 className="w-3 h-3 animate-spin" />
-                                  Lendo PDF...
+                                <span className="inline-flex items-center gap-1 text-blue-700 font-medium truncate">
+                                  <Loader2 className="w-3 h-3 animate-spin shrink-0" />
+                                  <span className="truncate">
+                                    {item.extractionStageLabel || 'Lendo PDF...'}
+                                  </span>
                                 </span>
                               )}
                               {isLaunched && (
@@ -1655,6 +2046,16 @@ export const PdfInvoiceLaunchView: React.FC<PdfInvoiceLaunchViewProps> = ({
                                 </span>
                               )}
                             </div>
+
+                            {item.extraction && !isExtracting && !isWaiting && (
+                              <div className="mt-1 flex items-center gap-1.5 text-[10px] text-slate-500">
+                                <span>{formatExtractionOriginShort(item.extractionOrigin)}</span>
+                                <span className="text-slate-300">·</span>
+                                <span className="font-mono tabular-nums">
+                                  {formatConfidencePercent(item.extraction.confianca)}%
+                                </span>
+                              </div>
+                            )}
                           </div>
 
                           <div
@@ -1710,11 +2111,16 @@ export const PdfInvoiceLaunchView: React.FC<PdfInvoiceLaunchViewProps> = ({
                   <div className="min-w-0">
                     <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-900 truncate">
                       <span>Conferência de Lançamento</span>
-                      {selectedItem.extractionModel && (
+                      {selectedItem.extraction && (
                         <>
                           <span className="text-slate-300">·</span>
-                          <span className="text-[11px] font-mono font-normal text-slate-500">
-                            {selectedItem.extractionModel}
+                          <span className="text-[11px] font-normal text-slate-600 truncate">
+                            {formatExtractionOriginShort(selectedItem.extractionOrigin)}
+                            {selectedItem.matchedRuleName ? ` (${selectedItem.matchedRuleName})` : ''}
+                          </span>
+                          <span className="text-slate-300">·</span>
+                          <span className="text-[11px] font-mono tabular-nums font-medium text-slate-700">
+                            {formatConfidencePercent(selectedItem.extraction.confianca)}%
                           </span>
                         </>
                       )}
@@ -1728,10 +2134,10 @@ export const PdfInvoiceLaunchView: React.FC<PdfInvoiceLaunchViewProps> = ({
                         handleReprocessItem(selectedItem.id, 'high_precision')
                       }
                       className="px-2 py-1 text-[11px] font-medium text-slate-700 hover:text-slate-900 bg-white hover:bg-slate-100 border border-slate-200 rounded-md inline-flex items-center gap-1 shrink-0 cursor-pointer"
-                      title="Reprocessar este PDF usando Gemini Flash (gemini-4-hydrogen) para layouts complexos ou escaneados"
+                      title="Fallback opcional: reextrair este PDF usando IA caso o layout local precise de apoio"
                     >
                       <Sparkles className="w-3 h-3 text-blue-600" />
-                      <span>Alta precisão</span>
+                      <span>Reextrair com IA</span>
                     </button>
                   )}
                 </div>
@@ -1742,7 +2148,10 @@ export const PdfInvoiceLaunchView: React.FC<PdfInvoiceLaunchViewProps> = ({
                   {selectedItem.status === 'extraindo' && (
                     <div className="p-3 rounded-lg bg-blue-50 border border-blue-200 text-xs text-blue-900 flex items-center gap-2">
                       <Loader2 className="w-4 h-4 animate-spin text-blue-600 shrink-0" />
-                      <span>Extraindo dados fiscais, impostos e boletos deste PDF...</span>
+                      <span>
+                        {selectedItem.extractionStageLabel ||
+                          'Lendo camadas de texto, regras de layout e códigos de barras localmente...'}
+                      </span>
                     </div>
                   )}
 
@@ -1761,14 +2170,14 @@ export const PdfInvoiceLaunchView: React.FC<PdfInvoiceLaunchViewProps> = ({
                           onClick={() => handleReprocessItem(selectedItem.id, 'standard')}
                           className="px-2.5 py-1 text-[11px] font-semibold bg-white border border-rose-300 text-rose-800 rounded-md hover:bg-rose-100 cursor-pointer"
                         >
-                          Tentar novamente
+                          Reler localmente
                         </button>
                         <button
                           type="button"
                           onClick={() => handleReprocessItem(selectedItem.id, 'high_precision')}
                           className="px-2.5 py-1 text-[11px] font-semibold bg-white border border-slate-300 text-slate-800 rounded-md hover:bg-slate-100 cursor-pointer"
                         >
-                          Tentar com Alta Precisão
+                          Tentar com IA (fallback)
                         </button>
                       </div>
                     </div>
@@ -1779,10 +2188,39 @@ export const PdfInvoiceLaunchView: React.FC<PdfInvoiceLaunchViewProps> = ({
                       <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
                       <span>
                         Despesa lançada com sucesso no Superlógica
-                        {selectedItem.createdDespesaId ? ` (ID #${selectedItem.createdDespesaId})` : ''}.
+                        {selectedItem.createdDespesaId ? ` (ID #${selectedItem.createdDespesaId})` : ''}
+                        {selectedItem.layoutLearnedOnLaunch
+                          ? ' · Layout atualizado na biblioteca compartilhada.'
+                          : '.'}
                       </span>
                     </div>
                   )}
+
+                  {selectedItem.autoQueuedForLearning &&
+                    selectedItem.status !== 'lancado' &&
+                    selectedItem.status !== 'extraindo' && (
+                      <div className="px-3 py-2 rounded-lg bg-slate-50 border border-slate-200 text-[11px] text-slate-600 flex items-center justify-between gap-2">
+                        <span>
+                          Layout inédito ou com baixa confiança — enviado automaticamente à fila de aprendizado na nuvem. Ao confirmar o lançamento, suas correções também atualizam a regra.
+                        </span>
+                      </div>
+                    )}
+
+                  {selectedItem.mathValidation?.checked &&
+                    !selectedItem.mathValidation.valid &&
+                    !selectedItem.boletoDivergencia &&
+                    selectedItem.status !== 'lancado' && (
+                      <div className="p-3 rounded-lg bg-amber-50 border border-amber-200 text-xs text-amber-950 flex items-start gap-2">
+                        <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+                        <div>
+                          <p className="font-semibold">Conferência matemática pendente</p>
+                          <p className="text-[11px] text-amber-900 mt-0.5">
+                            {selectedItem.mathValidation.notes[0] ||
+                              'Verifique se o Valor Bruto menos as retenções confere com o valor líquido/boleto.'}
+                          </p>
+                        </div>
+                      </div>
+                    )}
 
                   {/* Faixa de vinculação manual quando for Boleto avulso sem NF */}
                   {selectedItem.extraction?.tipoArquivo === 'boleto' &&
@@ -1941,14 +2379,20 @@ export const PdfInvoiceLaunchView: React.FC<PdfInvoiceLaunchViewProps> = ({
                         }`}
                       >
                         <span className="truncate">
-                          {activeCondoObj ? (
-                            <>
-                              <span className="font-mono tabular-nums font-semibold mr-1.5">
-                                {extractCondominioCode3(activeCondoObj) || activeCondoObj.id}
-                              </span>
-                              {activeCondoObj.nome}
-                            </>
-                          ) : (
+                          {activeCondoObj ? (() => {
+                            const code = extractCondominioCode3(activeCondoObj) || activeCondoObj.id;
+                            const cleanNome = String(activeCondoObj.nome || '')
+                              .replace(new RegExp(`^0*${String(code).replace(/^0+/, '')}\\s*[-–—]?\\s*`), '')
+                              .trim();
+                            return (
+                              <>
+                                <span className="font-mono tabular-nums font-semibold mr-1.5">
+                                  {code}
+                                </span>
+                                {cleanNome || activeCondoObj.nome}
+                              </>
+                            );
+                          })() : (
                             'Selecionar condomínio (não identificado automaticamente)...'
                           )}
                         </span>
@@ -1973,6 +2417,10 @@ export const PdfInvoiceLaunchView: React.FC<PdfInvoiceLaunchViewProps> = ({
                           <div className="max-h-52 overflow-y-auto py-1">
                             {filteredCondominios.map((c) => {
                               const selected = String(c.id) === String(activeCondominioId);
+                              const code = extractCondominioCode3(c) || c.id;
+                              const cleanNome = String(c.nome || '')
+                                .replace(new RegExp(`^0*${String(code).replace(/^0+/, '')}\\s*[-–—]?\\s*`), '')
+                                .trim();
                               return (
                                 <button
                                   key={c.id}
@@ -1993,9 +2441,9 @@ export const PdfInvoiceLaunchView: React.FC<PdfInvoiceLaunchViewProps> = ({
                                 >
                                   <span className="truncate">
                                     <span className="font-mono tabular-nums opacity-70 mr-1.5">
-                                      {extractCondominioCode3(c) || c.id}
+                                      {code}
                                     </span>
-                                    {c.nome}
+                                    {cleanNome || c.nome}
                                   </span>
                                   {selected && <Check className="w-3.5 h-3.5 shrink-0" />}
                                 </button>
@@ -2940,6 +3388,32 @@ export const PdfInvoiceLaunchView: React.FC<PdfInvoiceLaunchViewProps> = ({
           selectedItem?.extraction?.emissor.nomeFantasia || ''
         )}
         onCreated={handleQuickSupplierCreated}
+      />
+
+      {/* Painel Lateral de Layouts Compartilhados e Fila da IA Instrutora */}
+      <PdfLayoutLearningDrawer
+        isOpen={layoutDrawerOpen}
+        onClose={() => setLayoutDrawerOpen(false)}
+        rules={layoutRules}
+        learningQueue={learningQueue}
+        loading={loadingLayoutMemory}
+        processingQueue={processingLearningQueue}
+        openLocalItemsCount={
+          queue.filter(
+            (it) =>
+              it.status !== 'lancado' &&
+              it.status !== 'aguardando' &&
+              it.status !== 'extraindo' &&
+              Boolean(it.docMap)
+          ).length
+        }
+        lastRunFeedback={layoutDrawerFeedback}
+        onRefresh={() => void refreshLayoutMemory(true)}
+        onRunInstructorNow={handleRunCloudInstructorNow}
+        onToggleRuleActive={handleToggleRuleActive}
+        onDeleteRule={handleDeleteRule}
+        onDeleteQueueItem={handleDeleteQueueItem}
+        onReapplyRulesToBatch={handleReapplyRulesToBatch}
       />
     </div>
   );

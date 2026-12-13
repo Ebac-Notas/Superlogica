@@ -72,11 +72,22 @@ export default defineConfig(() => {
       alias: {
         '@': path.resolve(__dirname, '.'),
       },
+      dedupe: ['react', 'react-dom'],
     },
     build: {
       target: 'esnext',
     },
     optimizeDeps: {
+      include: [
+        'react',
+        'react-dom',
+        'react-dom/client',
+        'react/jsx-runtime',
+        'react/jsx-dev-runtime',
+        'jspdf',
+        'jspdf-autotable',
+        'xlsx',
+      ],
       esbuildOptions: {
         target: 'esnext',
       },

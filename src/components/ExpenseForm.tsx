@@ -307,7 +307,7 @@ export const ExpenseForm: React.FC<ExpenseFormProps> = ({
   const [codigoInstalacao, setCodigoInstalacao] = useState<string>('');
 
   const [openOutros, setOpenOutros] = useState<boolean>(!installmentMode);
-  const [tipoRecorrencia, setTipoRecorrencia] = useState<TipoRecorrencia>('avulsa');
+  const [tipoRecorrencia, setTipoRecorrencia] = useState<TipoRecorrencia>('extraordinaria');
   const [observacoesInternas, setObservacoesInternas] = useState<string>('');
 
   // Files attachment
@@ -2007,6 +2007,7 @@ export const ExpenseForm: React.FC<ExpenseFormProps> = ({
       setValorDesconto('');
       setValorJuros('');
       setValorMulta('');
+      setTipoRecorrencia('extraordinaria');
       setObservacoesInternas('');
       setRetencoes([]);
       setOpenRetencoes(false);
@@ -4039,10 +4040,10 @@ export const ExpenseForm: React.FC<ExpenseFormProps> = ({
                     onChange={(e) => setTipoRecorrencia(e.target.value as TipoRecorrencia)}
                     className="w-full px-3 py-2 text-xs sm:text-sm border border-slate-300 rounded-lg bg-white text-slate-800 focus:outline-none focus:ring-2 focus:ring-blue-500 cursor-pointer"
                   >
-                    <option value="avulsa">Não é uma despesa recorrente</option>
+                    <option value="extraordinaria">Extraordinária</option>
                     <option value="recorrente_fixa">Recorrente com valor fixo</option>
                     <option value="recorrente_variavel">Recorrente com valor variável</option>
-                    <option value="extraordinaria">Extraordinária</option>
+                    <option value="avulsa">Automática</option>
                   </select>
                 </div>
 

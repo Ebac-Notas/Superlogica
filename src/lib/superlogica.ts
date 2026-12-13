@@ -1649,7 +1649,13 @@ export async function submitDespesa(
   }
 
   // Handle Retenções de Impostos primeiro para conhecer o total retido antes de montar DESPESA_PARCELA
+  const targetCreateGs = resolveDominantGrupoSaldo(
+    payload.apropriacoes,
+    payload.ID_GRUPOSALDO_GS || payload.ST_NOMEGRUPOSALDO_GS
+  );
   let totalRetido = 0;
+  let validRetsCount = 0;
+  const retencaoDatesIso: string[] = [];
   if (payload.retencoes && payload.retencoes.length > 0) {
     const validRets = payload.retencoes.filter((ret) => {
       const vRet = parseMonetaryValue(ret.valor);
@@ -1657,6 +1663,7 @@ export async function submitDespesa(
     });
 
     if (validRets.length > 0) {
+      validRetsCount = validRets.length;
       const parsedTotalDoc =
         payload.VL_VALORDOCUMENTO_DES !== undefined ? parseMonetaryValue(payload.VL_VALORDOCUMENTO_DES) : 0;
       const totalNf = parsedTotalDoc > 0 ? parsedTotalDoc : valorNum;
@@ -1668,12 +1675,20 @@ export async function submitDespesa(
           totalRetido = Math.round((totalRetido + vRet) * 100) / 100;
         }
         const vAliq = ret.aliquota ? parseFloat(String(ret.aliquota).replace(',', '.')) : undefined;
+        const retVencSource = ret.vencimento || payload.DT_VENCIMENTO_DES;
+        const retVencIso = normalizeSuperlogicaDateToIso(retVencSource);
+        if (retVencIso) retencaoDatesIso.push(retVencIso);
+
         body[`RETENCOES[${idx}][ID_RV2_IMPOSTO_DES]`] = String(ret.imposto || '2');
-        body[`RETENCOES[${idx}][DT_VENCIMENTO_PDES]`] = formatDataSuperlogica(ret.vencimento || payload.DT_VENCIMENTO_DES);
+        body[`RETENCOES[${idx}][DT_VENCIMENTO_PDES]`] = formatDataSuperlogica(retVencSource);
         body[`RETENCOES[${idx}][FL_RETERIMPOSTO_DES]`] = ret.reter ? '1' : '0';
         // Campo oficial exigido pela Superlógica para reconhecer e gerar a retenção
         body[`RETENCOES[${idx}][VL_RV2_VALORRETIDO_DES]`] = vRet.toFixed(2);
         body[`RETENCOES[${idx}][VL_VALOR_PDES]`] = vRet.toFixed(2);
+        if (targetCreateGs.id !== '1') {
+          body[`RETENCOES[${idx}][ID_GRUPOSALDO_GS]`] = targetCreateGs.id;
+          body[`RETENCOES[${idx}][ST_NOMEGRUPOSALDO_GS]`] = targetCreateGs.nome;
+        }
         if (ret.complemento) {
           body[`RETENCOES[${idx}][ST_COMPLEMENTO_PDES]`] = ret.complemento;
         }
@@ -1987,13 +2002,197 @@ export async function submitDespesa(
     }
 
     const createdDespesaId = itemData?.id_despesa_des || itemData?.data?.id_despesa_des || itemData?.ID_DESPESA_DES;
-    let resolvedFirstParcelaId =
-      itemData?.data?.despesa_parcela?.[0]?.id_parcela_pdes ||
-      itemData?.despesa_parcela?.[0]?.id_parcela_pdes ||
-      itemData?.id_parcela_pdes ||
-      itemData?.data?.id_parcela_pdes ||
-      itemData?.ID_PARCELA_PDES;
     const isMultiParcel = !!(parcelasList && parcelasList.length > 1);
+    const expectedFirstDueIso = parcelasList?.[0]?.vencimento || payload.DT_VENCIMENTO_DES;
+    const expectedFirstParcelaNum = parcelasList?.[0]?.numeroParcela ?? parcelaInicialNum;
+
+    // IMPORTANTE: Em despesas parceladas (NM_PARCELAS > 1), o campo escalar `id_parcela_pdes` retornado
+    // pelo POST /v2/condor/despesas/ corresponde frequentemente à ÚLTIMA parcela inserida (LAST_INSERT_ID).
+    // Portanto, para despesas parceladas NUNCA confiamos no escalar `id_parcela_pdes`; só usamos o escalar em parcela única.
+    let resolvedFirstParcelaId: string | undefined = !isMultiParcel
+      ? cleanStr(
+          itemData?.data?.despesa_parcela?.[0]?.id_parcela_pdes ||
+          itemData?.despesa_parcela?.[0]?.id_parcela_pdes ||
+          itemData?.id_parcela_pdes ||
+          itemData?.data?.id_parcela_pdes ||
+          itemData?.ID_PARCELA_PDES
+        ) || undefined
+      : undefined;
+
+    const parseCleanParcelaId = (rawId: any): string =>
+      String(rawId || '').replace(/^[pd]_/, '').split('_')[0].trim();
+
+    const compareParcelasChronologically = (
+      a: { parcelaAtual?: number; vencimento?: string; idParcela?: string },
+      b: { parcelaAtual?: number; vencimento?: string; idParcela?: string }
+    ): number => {
+      if (a.parcelaAtual && b.parcelaAtual && a.parcelaAtual !== b.parcelaAtual) {
+        return a.parcelaAtual - b.parcelaAtual;
+      }
+      const dateCmp = String(a.vencimento || '').localeCompare(String(b.vencimento || ''));
+      if (dateCmp !== 0) return dateCmp;
+      const numA = parseInt(parseCleanParcelaId(a.idParcela), 10);
+      const numB = parseInt(parseCleanParcelaId(b.idParcela), 10);
+      if (Number.isFinite(numA) && Number.isFinite(numB) && numA !== numB) {
+        return numA - numB;
+      }
+      return String(a.idParcela || '').localeCompare(String(b.idParcela || ''));
+    };
+
+    const pickExactFirstParcela = (
+      candidates: Array<{ idParcela?: string; vencimento?: string; parcelaAtual?: number; valor?: number; valorOriginal?: number }>
+    ) => {
+      const valid = candidates.filter((p) => {
+        const cid = parseCleanParcelaId(p?.idParcela);
+        return /^\d+$/.test(cid) && Number(cid) > 0;
+      });
+      if (valid.length === 0) return undefined;
+
+      const sorted = [...valid].sort(compareParcelasChronologically);
+
+      // 1. Correspondência exata de vencimento + número da 1ª parcela
+      const exactBoth = sorted.find(
+        (p) =>
+          expectedFirstDueIso &&
+          p.vencimento === expectedFirstDueIso &&
+          p.parcelaAtual === expectedFirstParcelaNum
+      );
+      if (exactBoth) return exactBoth;
+
+      // 2. Correspondência exata do vencimento da 1ª parcela (menor número / menor ID em empate)
+      if (expectedFirstDueIso) {
+        const exactDue = sorted.find((p) => p.vencimento === expectedFirstDueIso);
+        if (exactDue) return exactDue;
+      }
+
+      // 3. Correspondência exata do número da 1ª parcela
+      const exactNum = sorted.find((p) => p.parcelaAtual === expectedFirstParcelaNum);
+      if (exactNum) return exactNum;
+
+      // 4. Trava de segurança: se só encontramos 1 parcela de uma despesa multiparcela e ela tem
+      // vencimento da última parcela (diferente da 1ª), nunca liquidar a parcela errada
+      if (isMultiParcel && sorted.length === 1 && expectedFirstDueIso) {
+        const onlyDue = String(sorted[0].vencimento || '').trim();
+        if (onlyDue && onlyDue !== expectedFirstDueIso) {
+          return undefined;
+        }
+      }
+
+      return sorted[0];
+    };
+
+    // Busca todas as parcelas criadas para uma despesa parcelada cobrindo toda a janela de vencimentos
+    let cachedCreatedDetalhe: { despesa?: DespesaItem; parcelas?: DespesaParcelaResumo[] } | null = null;
+    const fetchAllCreatedParcelas = async (): Promise<DespesaParcelaResumo[]> => {
+      if (!createdDespesaId) return [];
+      const condoIdStr = String(payload.ID_CONDOMINIO_COND).trim();
+      const despIdStr = String(createdDespesaId).replace(/^[pd]_/, '').split('_')[0].trim();
+
+      const det = await fetchDespesaDetalhe(accessToken, condoIdStr, despIdStr);
+      cachedCreatedDetalhe = det;
+
+      const byId = new Map<string, DespesaParcelaResumo>();
+      const addCandidate = (p: DespesaParcelaResumo | undefined) => {
+        if (!p) return;
+        const cid = parseCleanParcelaId(p.idParcela);
+        if (!cid || byId.has(cid)) return;
+        byId.set(cid, { ...p, idParcela: cid });
+      };
+
+      (det.parcelas || []).forEach(addCandidate);
+      if (byId.size === 0 && det.despesa?.idParcela) {
+        addCandidate({
+          idParcela: parseCleanParcelaId(det.despesa.idParcela),
+          vencimento: det.despesa.vencimento,
+          valor: det.despesa.valor,
+          valorOriginal: det.despesa.valorOriginal ?? det.despesa.valor,
+          liquidada: det.despesa.liquidada,
+          dataLiquidacao: det.despesa.dataLiquidacao,
+          formaPagamento: det.despesa.formaPagamento,
+          numParcela: det.despesa.numParcela,
+          parcelaAtual: det.despesa.parcelaAtual,
+          totalParcelas: det.despesa.totalParcelas,
+        });
+      }
+
+      // Se ainda faltam parcelas (ex.: filtro de mês padrão da API omitiu a 1ª ou outras parcelas),
+      // consulta explicitamente toda a janela de vencimentos da despesa parcelada
+      const expectedCount = parcelasList?.length || 1;
+      const hasFirstDue =
+        !expectedFirstDueIso ||
+        Array.from(byId.values()).some((p) => p.vencimento === expectedFirstDueIso);
+
+      if (isMultiParcel && (byId.size < expectedCount || !hasFirstDue)) {
+        const dueDates = (parcelasList || [])
+          .map((p) => p.vencimento)
+          .filter((d): d is string => Boolean(d && /^\d{4}-\d{2}-\d{2}$/.test(d)))
+          .sort();
+
+        const shiftIsoDays = (iso: string, days: number): string => {
+          const [y, m, d] = iso.split('-').map(Number);
+          const dt = new Date(Date.UTC(y, m - 1, d + days));
+          return `${dt.getUTCFullYear()}-${String(dt.getUTCMonth() + 1).padStart(2, '0')}-${String(dt.getUTCDate()).padStart(2, '0')}`;
+        };
+
+        const rangeStartIso = dueDates[0] ? shiftIsoDays(dueDates[0], -10) : undefined;
+        const rangeEndIso = dueDates[dueDates.length - 1]
+          ? shiftIsoDays(dueDates[dueDates.length - 1], 10)
+          : undefined;
+
+        const wideQuery = new URLSearchParams({
+          acao: 'despesas',
+          idDespesa: despIdStr,
+          idCondominio: condoIdStr,
+          comStatus: 'todas',
+          comParcelas: '1',
+          itensPorPagina: '150',
+        });
+        if (rangeStartIso) wideQuery.set('dtInicio', formatDataSuperlogica(rangeStartIso));
+        if (rangeEndIso) wideQuery.set('dtFim', formatDataSuperlogica(rangeEndIso));
+
+        try {
+          const wRes = await fetch(`${baseUrl}?${wideQuery.toString()}`, {
+            method: 'GET',
+            headers: getSuperlogicaHeaders(accessToken),
+          });
+          if (wRes.ok) {
+            const wData = await wRes.json();
+            const wRawList: any[] = Array.isArray(wData)
+              ? wData
+              : Array.isArray(wData?.data)
+                ? wData.data
+                : [];
+            wRawList.forEach((row, idx) => {
+              const rowDespId = cleanStr(row?.id_despesa_des);
+              if (rowDespId && rowDespId !== despIdStr) return;
+              const parsedItems = parseApiDespesaRaw(row, condoIdStr, idx);
+              parsedItems.forEach((it) => {
+                const cid = parseCleanParcelaId(it.idParcela || it.id);
+                if (!cid || byId.has(cid)) return;
+                byId.set(cid, {
+                  idParcela: cid,
+                  vencimento: it.vencimento,
+                  valor: it.valor,
+                  valorOriginal: it.valorOriginal ?? it.valor,
+                  liquidada: it.liquidada,
+                  dataLiquidacao: it.dataLiquidacao,
+                  formaPagamento: it.formaPagamento,
+                  numParcela: it.numParcela,
+                  parcelaAtual: it.parcelaAtual,
+                  totalParcelas: it.totalParcelas,
+                });
+              });
+            });
+          }
+        } catch {
+          // non-blocking
+        }
+      }
+
+      return Array.from(byId.values()).sort(compareParcelasChronologically);
+    };
+
+    let fetchedCreatedParcelas: DespesaParcelaResumo[] | null = null;
 
     // Pós-criação para despesa parcelada com retenções:
     // Verifica os valores efetivamente gravados pela Superlógica nas parcelas e, se divergirem
@@ -2001,14 +2200,12 @@ export async function submitDespesa(
     // ou diferença de centavos), ajusta as parcelas via PUT preservando as retenções criadas.
     if (isMultiParcel && totalRetido > 0 && createdDespesaId) {
       try {
-        const det = await fetchDespesaDetalhe(
-          accessToken,
-          String(payload.ID_CONDOMINIO_COND).trim(),
-          String(createdDespesaId)
-        );
-        const savedParcelas = det.parcelas || [];
-        if (savedParcelas[0]?.idParcela && !resolvedFirstParcelaId) {
-          resolvedFirstParcelaId = savedParcelas[0].idParcela;
+        const savedParcelas = await fetchAllCreatedParcelas();
+        fetchedCreatedParcelas = savedParcelas;
+        const det = cachedCreatedDetalhe || {};
+        const firstMatched = pickExactFirstParcela(savedParcelas);
+        if (firstMatched?.idParcela) {
+          resolvedFirstParcelaId = firstMatched.idParcela;
         }
         if (savedParcelas.length === targetNetParcelas.length) {
           const needsParcelaSync = savedParcelas.some((sp, idx) => {
@@ -2148,23 +2345,64 @@ export async function submitDespesa(
       }
     }
 
+    // Pós-criação: a Superlógica cria as despesas filhas de retenção sempre no saldo Ordinário (id=1).
+    // Quando a despesa principal é apropriada em Fundo de Reserva (3) ou Extraordinário / Taxa Extra (2),
+    // sincroniza automaticamente o Grupo de Saldo de todas as retenções vinculadas.
+    if (validRetsCount > 0 && targetCreateGs.id !== '1' && createdDespesaId) {
+      try {
+        await syncLinkedRetencoesGrupoSaldo(accessToken, {
+          idCondominio: String(payload.ID_CONDOMINIO_COND).trim(),
+          idDespesaOrigem: String(createdDespesaId),
+          targetGrupoSaldo: targetCreateGs,
+          dataEmissaoIso: normalizeSuperlogicaDateToIso(payload.DT_DESPESA_DES) || undefined,
+          dataVencimentoIso: normalizeSuperlogicaDateToIso(payload.DT_VENCIMENTO_DES) || undefined,
+          extraDatesIso: retencaoDatesIso,
+          retryIfEmpty: true,
+        });
+      } catch (gsSyncErr) {
+        console.warn('[submitDespesa] Sincronização pós-criação do Grupo de Saldo nas retenções:', gsSyncErr);
+      }
+    }
+
     // If marked as already paid (immediate liquidation / "Liquidar primeira parcela"), trigger liquidation strictly on the 1st parcel
     if (payload.IS_LIQUIDADA_IMEDIATA) {
       let createdParcelaId = resolvedFirstParcelaId;
 
-      // Para despesa parcelada, se o POST não retornou o ID da 1ª parcela diretamente, consulta os detalhes para localizar exatamente a 1ª parcela
-      if (isMultiParcel && !createdParcelaId && createdDespesaId) {
+      // Para despesa parcelada, SEMPRE localizamos a 1ª parcela real (por vencimento, nº da parcela e menor ID numérico)
+      // evitando liquidar a última parcela cujo ID costuma vir no campo escalar `id_parcela_pdes` do POST.
+      if (isMultiParcel && createdDespesaId) {
         try {
-          const det = await fetchDespesaDetalhe(
-            accessToken,
-            String(payload.ID_CONDOMINIO_COND),
-            String(createdDespesaId)
-          );
-          if (det.despesa?.idParcela) {
-            createdParcelaId = det.despesa.idParcela;
-          }
+          const allCreatedParcelas =
+            fetchedCreatedParcelas && fetchedCreatedParcelas.length > 0
+              ? fetchedCreatedParcelas
+              : await fetchAllCreatedParcelas();
+
+          // Fallback extra: se o próprio POST retornou a lista completa `despesa_parcela` com todas as parcelas
+          const postParcelasRaw: any[] = Array.isArray(itemData?.data?.despesa_parcela)
+            ? itemData.data.despesa_parcela
+            : Array.isArray(itemData?.despesa_parcela)
+              ? itemData.despesa_parcela
+              : Array.isArray(data) && data.length >= (parcelasList?.length || 2)
+                ? data
+                : [];
+
+          const parsedPostParcelas = postParcelasRaw.map((rp: any) => {
+            const rawNumStr = cleanStr(rp?.st_parcela_pdes || rp?.ST_PARCELA_PDES || rp?.num_parcela);
+            const numMatch = rawNumStr.match(/^(\d+)/);
+            return {
+              idParcela: parseCleanParcelaId(rp?.id_parcela_pdes || rp?.ID_PARCELA_PDES || rp?.data?.id_parcela_pdes),
+              vencimento: normalizeSuperlogicaDateToIso(rp?.dt_vencimento_pdes || rp?.DT_VENCIMENTO_PDES) || undefined,
+              parcelaAtual: numMatch ? parseInt(numMatch[1], 10) : undefined,
+            };
+          });
+
+          const bestFirst =
+            pickExactFirstParcela(allCreatedParcelas) ||
+            pickExactFirstParcela(parsedPostParcelas);
+
+          createdParcelaId = bestFirst?.idParcela || undefined;
         } catch {
-          // non-blocking
+          createdParcelaId = undefined;
         }
       }
 
@@ -3507,6 +3745,145 @@ export async function fetchRetencoesVinculadas(
   }
 }
 
+function resolveDominantGrupoSaldo(
+  apropriacoes?: Array<{
+    idGrupoSaldo?: string;
+    grupoSaldo?: string;
+    ID_GRUPOSALDO_GS?: string;
+    ST_NOMEGRUPOSALDO_GS?: string;
+    valor?: number | string;
+    VL_VALOR_PDES?: number | string;
+    especial?: boolean;
+  }>,
+  fallbackIdOrNome?: string | number | null
+) {
+  const valid = (apropriacoes || []).filter((ap) => !ap.especial);
+  if (valid.length === 0) {
+    return resolveGrupoSaldo(fallbackIdOrNome);
+  }
+  const totalsById = new Map<string, number>();
+  for (const ap of valid) {
+    const gs = resolveGrupoSaldo(
+      ap.idGrupoSaldo || ap.grupoSaldo || ap.ID_GRUPOSALDO_GS || ap.ST_NOMEGRUPOSALDO_GS || fallbackIdOrNome
+    );
+    const rawVal = ap.valor ?? ap.VL_VALOR_PDES ?? 0;
+    let val = 0;
+    if (typeof rawVal === 'number') {
+      val = isNaN(rawVal) ? 0 : rawVal;
+    } else {
+      const s = String(rawVal).trim();
+      val = parseFloat(s.includes(',') ? s.replace(/\./g, '').replace(',', '.') : s) || 0;
+    }
+    totalsById.set(gs.id, (totalsById.get(gs.id) || 0) + (val > 0 ? val : 1));
+  }
+  let bestId = resolveGrupoSaldo(fallbackIdOrNome).id;
+  let bestTotal = -1;
+  for (const [id, total] of totalsById.entries()) {
+    if (total > bestTotal || (total === bestTotal && id !== '1' && bestId === '1')) {
+      bestTotal = total;
+      bestId = id;
+    }
+  }
+  return resolveGrupoSaldo(bestId);
+}
+
+/**
+ * Sincroniza o Grupo de Saldo (Ordinário / Extraordinário / Fundo de Reserva) de todas as
+ * despesas filhas de retenção vinculadas a uma despesa principal (não liquidadas).
+ */
+async function syncLinkedRetencoesGrupoSaldo(
+  accessToken: string,
+  params: {
+    idCondominio: string;
+    idDespesaOrigem: string;
+    targetGrupoSaldo: ReturnType<typeof resolveGrupoSaldo>;
+    dataEmissaoIso?: string;
+    dataVencimentoIso?: string;
+    extraDatesIso?: string[];
+    retryIfEmpty?: boolean;
+  }
+): Promise<{ updatedCount: number }> {
+  const { idCondominio, idDespesaOrigem, targetGrupoSaldo, retryIfEmpty } = params;
+  const cleanOriginId = String(idDespesaOrigem || '').replace(/^[pd]_/, '').split('_')[0].trim();
+  if (!idCondominio || !cleanOriginId) return { updatedCount: 0 };
+
+  const allIsoDates = [
+    params.dataEmissaoIso,
+    params.dataVencimentoIso,
+    ...(params.extraDatesIso || []),
+  ]
+    .map((d) => normalizeSuperlogicaDateToIso(d))
+    .filter((d): d is string => Boolean(d && /^\d{4}-\d{2}-\d{2}$/.test(d)))
+    .sort();
+
+  const minIso = allIsoDates[0];
+  const maxIso = allIsoDates[allIsoDates.length - 1];
+
+  let res = await fetchRetencoesVinculadas(accessToken, idCondominio, cleanOriginId, minIso, maxIso);
+  if (res.retencoes.length === 0 && retryIfEmpty) {
+    await new Promise((resolve) => setTimeout(resolve, 700));
+    res = await fetchRetencoesVinculadas(accessToken, idCondominio, cleanOriginId, minIso, maxIso);
+  }
+
+  let updatedCount = 0;
+  for (const ret of res.retencoes) {
+    const isRetLiquidada = Boolean(
+      ret.liquidada || (ret.dataLiquidacao && ret.dataLiquidacao !== '0000-00-00')
+    );
+    if (isRetLiquidada) continue;
+
+    const retNormalApro = (ret.apropriacoes || []).filter((a) => !a.especial && a.contaContabil);
+    const alreadySynced =
+      retNormalApro.length > 0
+        ? retNormalApro.every(
+            (a) =>
+              resolveGrupoSaldo(a.idGrupoSaldo || a.grupoSaldo || ret.idGrupoSaldo || ret.grupoSaldo).id ===
+              targetGrupoSaldo.id
+          )
+        : resolveGrupoSaldo(ret.idGrupoSaldo || ret.grupoSaldo).id === targetGrupoSaldo.id;
+
+    if (alreadySynced) continue;
+
+    const updatedApro =
+      ret.apropriacoes && ret.apropriacoes.length > 0
+        ? ret.apropriacoes.map((ap) =>
+            ap.especial
+              ? ap
+              : {
+                  ...ap,
+                  idGrupoSaldo: targetGrupoSaldo.id,
+                  grupoSaldo: targetGrupoSaldo.nome,
+                }
+          )
+        : undefined;
+
+    const updatedRet: DespesaItem = {
+      ...ret,
+      idGrupoSaldo: targetGrupoSaldo.id,
+      grupoSaldo: targetGrupoSaldo.nome,
+      retencoes: undefined,
+      apropriacoes: updatedApro,
+    };
+
+    const putRes = await updateDespesa(accessToken, updatedRet, {
+      skipLinkedRetencoesGrupoSync: true,
+    });
+    if (putRes.success) {
+      updatedCount += 1;
+    } else {
+      console.warn(
+        `[syncLinkedRetencoesGrupoSaldo] Falha ao atualizar saldo da retenção #${ret.idDespesa || ret.id}:`,
+        putRes.error
+      );
+    }
+  }
+
+  if (updatedCount > 0) {
+    clearSuperlogicaCache();
+  }
+  return { updatedCount };
+}
+
 export interface FetchDespesasOptions {
   forceRefresh?: boolean;
   dtInicio?: string; // YYYY-MM-DD or MM/DD/YYYY or DD/MM/YYYY
@@ -4292,7 +4669,11 @@ async function applyDespesaRecorrenciaOnApi(
 export async function updateDespesa(
   accessToken: string,
   despesa: DespesaItem,
-  options?: { syncRecorrencia?: boolean }
+  options?: {
+    syncRecorrencia?: boolean;
+    syncLinkedRetencoesGrupo?: boolean;
+    skipLinkedRetencoesGrupoSync?: boolean;
+  }
 ): Promise<{ success: boolean; data?: any; error?: string }> {
   const baseUrl = getEdgeFunctionUrl();
   const formatSuperlogicaDate = (isoDate: string) => {
@@ -4378,6 +4759,7 @@ export async function updateDespesa(
     despesa.raw?.FL_RECORRENTE;
   const shouldVerifyRecorrencia =
     !!cleanDespesaId &&
+    !options?.skipLinkedRetencoesGrupoSync &&
     (options?.syncRecorrencia === true ||
       (originalRawFlRec !== undefined &&
         originalRawFlRec !== null &&
@@ -4686,6 +5068,57 @@ export async function updateDespesa(
           data,
           error: `Os demais dados foram salvos, mas a Superlógica não aplicou a alteração da recorrência. ${recRes.error || ''}`.trim(),
         };
+      }
+    }
+
+    // Sincroniza o Grupo de Saldo das retenções vinculadas quando o saldo da despesa principal é alterado
+    // ou quando retenções são criadas/recriadas em uma despesa com Fundo de Reserva (3) ou Extraordinário (2).
+    const isParentLiquidada = Boolean(
+      despesa.liquidada || (despesa.dataLiquidacao && despesa.dataLiquidacao !== '0000-00-00')
+    );
+    const resolvedTargetGs = resolveDominantGrupoSaldo(
+      Array.isArray(payload.APROPRIACAO) ? payload.APROPRIACAO : undefined,
+      despesa.idGrupoSaldo || despesa.grupoSaldo
+    );
+    const rawAproFirst = Array.isArray(despesa.raw?.apropriacao)
+      ? despesa.raw.apropriacao[0]
+      : Array.isArray(despesa.raw?.APROPRIACAO)
+        ? despesa.raw.APROPRIACAO[0]
+        : despesa.raw?.apropriacao || despesa.raw?.APROPRIACAO;
+    const prevRawGsVal =
+      rawAproFirst?.id_gruposaldo_gs ??
+      rawAproFirst?.ID_GRUPOSALDO_GS ??
+      rawAproFirst?.st_nomegruposaldo_gs ??
+      rawAproFirst?.ST_NOMEGRUPOSALDO_GS ??
+      despesa.raw?.id_gruposaldo_gs ??
+      despesa.raw?.ID_GRUPOSALDO_GS ??
+      despesa.raw?.st_nomegruposaldo_gs ??
+      despesa.raw?.ST_NOMEGRUPOSALDO_GS;
+    const rawGsChanged =
+      Boolean(prevRawGsVal) && resolveGrupoSaldo(prevRawGsVal).id !== resolvedTargetGs.id;
+    const sentNonEmptyRetencoes = Array.isArray(despesa.retencoes) && despesa.retencoes.length > 0;
+    const shouldSyncLinkedRetGs =
+      !options?.skipLinkedRetencoesGrupoSync &&
+      !despesa.idOrigemRetencao &&
+      !isParentLiquidada &&
+      Boolean(cleanDespesaId) &&
+      (options?.syncLinkedRetencoesGrupo === true ||
+        rawGsChanged ||
+        (sentNonEmptyRetencoes && resolvedTargetGs.id !== '1'));
+
+    if (shouldSyncLinkedRetGs) {
+      try {
+        await syncLinkedRetencoesGrupoSaldo(accessToken, {
+          idCondominio: String(despesa.idCondominio),
+          idDespesaOrigem: cleanDespesaId,
+          targetGrupoSaldo: resolvedTargetGs,
+          dataEmissaoIso: despesa.dataDespesa,
+          dataVencimentoIso: despesa.vencimento,
+          extraDatesIso: (despesa.retencoes || []).map((r) => r.vencimento).filter(Boolean),
+          retryIfEmpty: sentNonEmptyRetencoes,
+        });
+      } catch (gsSyncErr) {
+        console.warn('[updateDespesa] Sincronização do Grupo de Saldo nas retenções vinculadas:', gsSyncErr);
       }
     }
 

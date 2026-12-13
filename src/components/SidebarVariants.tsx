@@ -209,7 +209,7 @@ const CondominioInlinePicker: React.FC<CondominioInlinePickerProps> = ({
 type SubmenuPillarId = 'rotina' | 'relatorios' | 'cadastros';
 
 const getSubmenuPillarFromView = (view: AppView): SubmenuPillarId => {
-  if (view === 'relatorios') return 'relatorios';
+  if (view === 'relatorios' || view === 'despesas_mes_atual') return 'relatorios';
   return 'rotina';
 };
 
@@ -431,14 +431,24 @@ export const SidebarOption3TwoTier: React.FC<SidebarVariantProps> = ({
           )}
 
           {activeSubmenu === 'relatorios' && (
-            <button
-              type="button"
-              onClick={() => navigate('relatorios')}
-              className={subRowClass(activeView === 'relatorios')}
-            >
-              <span className="truncate">Relatórios (004B)</span>
-              <span className="text-[11px] text-slate-400">Excel</span>
-            </button>
+            <>
+              <button
+                type="button"
+                onClick={() => navigate('despesas_mes_atual')}
+                className={subRowClass(activeView === 'despesas_mes_atual')}
+              >
+                <span className="truncate">Despesas Mês Atual</span>
+                <span className="text-[11px] text-slate-400">PDF/Excel</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => navigate('relatorios')}
+                className={subRowClass(activeView === 'relatorios')}
+              >
+                <span className="truncate">Relatórios (004B)</span>
+                <span className="text-[11px] text-slate-400">Excel</span>
+              </button>
+            </>
           )}
 
           {activeSubmenu === 'cadastros' && onOpenFavorecidos && (
@@ -461,6 +471,14 @@ export const SidebarOption3TwoTier: React.FC<SidebarVariantProps> = ({
         {/* Quick Shortcuts Footer */}
         <div className="p-3 border-t border-slate-100 space-y-1 bg-slate-50/50">
           <div className="px-2 pb-1 text-[11px] font-semibold text-slate-400">Acesso Rápido</div>
+          <button
+            type="button"
+            onClick={() => navigate('despesas_mes_atual')}
+            className="w-full flex items-center gap-2 px-2 py-1.5 rounded-md text-xs text-slate-600 hover:bg-slate-100 hover:text-slate-900 transition-colors cursor-pointer"
+          >
+            <FileText className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+            <span className="truncate">Despesas Mês Atual</span>
+          </button>
           <button
             type="button"
             onClick={() => navigate('relatorios')}

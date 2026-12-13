@@ -377,6 +377,144 @@ async function startServer() {
     }
   });
 
+  app.post('/api/nf/teach-layout', async (req, res) => {
+    try {
+      const auth = await verifySupabaseBearerToken(req.headers.authorization);
+      if ('error' in auth) {
+        return res.status(auth.status).json({
+          error: auth.error,
+          code: auth.status === 403 ? 'FORBIDDEN' : 'UNAUTHORIZED',
+        });
+      }
+
+      const ai = getGeminiClient();
+      if (!ai) {
+        return res.status(503).json({
+          error: 'GEMINI_API_KEY não configurada no servidor.',
+          code: 'GEMINI_KEY_MISSING',
+        });
+      }
+
+      const { layoutFingerprint, layoutHint, documentType, positionalSample, operatorGroundTruth } =
+        req.body || {};
+
+      if (!layoutFingerprint || !positionalSample) {
+        return res.status(400).json({ error: 'Amostra posicional e assinatura do layout são obrigatórias.' });
+      }
+
+      const envDefaultModel = (process.env.GEMINI_MODEL || 'gemini-3.1-flash-lite').trim();
+      const primaryModel = ALLOWED_MODELS.has(envDefaultModel)
+        ? envDefaultModel
+        : 'gemini-3.1-flash-lite';
+      const modelChain =
+        primaryModel === 'gemini-4-hydrogen'
+          ? ['gemini-4-hydrogen']
+          : [primaryModel, 'gemini-4-hydrogen'];
+
+      const fieldSelectorSchema = {
+        type: Type.OBJECT,
+        properties: {
+          anchors: { type: Type.ARRAY, items: { type: Type.STRING } },
+          direction: { type: Type.STRING, enum: ['same_line', 'right', 'below', 'any'] },
+          regex: { type: Type.STRING },
+          region: {
+            type: Type.OBJECT,
+            properties: {
+              xMin: { type: Type.NUMBER },
+              xMax: { type: Type.NUMBER },
+              yMin: { type: Type.NUMBER },
+              yMax: { type: Type.NUMBER },
+            },
+          },
+        },
+        required: ['anchors', 'direction'],
+      };
+
+      const instructorSchema = {
+        type: Type.OBJECT,
+        properties: {
+          layoutName: { type: Type.STRING },
+          documentType: { type: Type.STRING, enum: ['nota_fiscal', 'boleto', 'nf_com_boleto', 'outro'] },
+          fields: {
+            type: Type.OBJECT,
+            properties: {
+              numeroDocumento: fieldSelectorSchema,
+              dataEmissao: fieldSelectorSchema,
+              dataVencimentoNota: fieldSelectorSchema,
+              valorBruto: fieldSelectorSchema,
+              valorLiquido: fieldSelectorSchema,
+              tomadorCnpj: fieldSelectorSchema,
+              emissorCnpj: fieldSelectorSchema,
+              emissorNome: fieldSelectorSchema,
+              issValor: fieldSelectorSchema,
+              pccValor: fieldSelectorSchema,
+              inssValor: fieldSelectorSchema,
+              irValor: fieldSelectorSchema,
+            },
+          },
+        },
+        required: ['layoutName', 'documentType', 'fields'],
+      };
+
+      const promptPayload = JSON.stringify({
+        layoutFingerprint: String(layoutFingerprint).slice(0, 120),
+        layoutHint: String(layoutHint || '').slice(0, 120),
+        documentType: String(documentType || 'nota_fiscal'),
+        positionalSample,
+        operatorGroundTruth: operatorGroundTruth || null,
+      });
+
+      let lastErr: any = null;
+
+      for (const model of modelChain) {
+        try {
+          const thinkingLevel =
+            model === 'gemini-4-hydrogen' ? ThinkingLevel.MEDIUM : ThinkingLevel.HIGH;
+
+          const response = await ai.models.generateContent({
+            model,
+            contents: promptPayload,
+            config: {
+              systemInstruction:
+                'Você é um engenheiro especialista em extração determinística de documentos fiscais e bancários brasileiros. Crie uma regra declarativa JSON reutilizável para qualquer fornecedor com este mesmo layout, usando apenas rótulos fixos (anchors), direção espacial e região normalizada (0..1). Nunca inclua nome de fornecedor no layoutName.',
+              responseMimeType: 'application/json',
+              responseSchema: instructorSchema,
+              thinkingConfig: { thinkingLevel },
+            },
+          });
+
+          const rawText = (response.text || '').trim();
+          if (!rawText) continue;
+          const parsed = JSON.parse(rawText);
+
+          return res.json({
+            success: true,
+            model,
+            layoutName: String(parsed.layoutName || layoutHint || 'Layout Aprendido').slice(0, 90),
+            ruleSpec: {
+              version: 1,
+              documentType: parsed.documentType || documentType || 'nota_fiscal',
+              fields: parsed.fields || {},
+            },
+          });
+        } catch (err: any) {
+          lastErr = err;
+        }
+      }
+
+      const status = Number(lastErr?.status || lastErr?.statusCode || 502);
+      return res.status(status >= 400 && status < 600 ? status : 502).json({
+        error: String(lastErr?.message || 'IA indisponível no momento. Tentaremos novamente automaticamente.'),
+        code: status === 429 ? 'RATE_LIMIT' : 'GEMINI_ERROR',
+      });
+    } catch (err: any) {
+      return res.status(500).json({
+        error: String(err?.message || 'Erro interno ao processar aprendizado de layout.'),
+        code: 'INTERNAL_ERROR',
+      });
+    }
+  });
+
   if (process.env.NODE_ENV !== 'production') {
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({

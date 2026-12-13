@@ -2,6 +2,7 @@ import React, { useState, useMemo, useEffect, useRef } from 'react';
 import {
   DespesaItem,
   ContaAnalitica,
+  ContaBancariaItem,
   TipoRecorrencia,
   CondominioItem,
   PrefillRecurrentData,
@@ -12,6 +13,8 @@ import {
 import {
   deleteDespesa,
   estornarDespesa,
+  liquidarDespesa,
+  fetchContasBancarias,
   fetchAllDespesasCondominio,
   fetchDespesaDetalhe,
   fetchRetencoesVinculadas,
@@ -24,6 +27,8 @@ import {
 import {
   getCondominioClosingDateIso,
   getDespesaClosedPeriodBlockReason,
+  checkDateAgainstClosingPeriod,
+  getNextOpenDateIso,
 } from '../lib/closingDateGuard';
 import { EditExpenseModal } from './EditExpenseModal';
 import { ViewExpenseModal } from './ViewExpenseModal';
@@ -633,7 +638,7 @@ export const ExpenseListView: React.FC<ExpenseListViewProps> = ({
         contaContabil: merged.contaContabil || normalAps[0]?.contaContabil || '',
         descricaoConta: merged.descricaoConta || normalAps[0]?.descricaoConta || '',
         complemento: merged.complemento || normalAps[0]?.complemento || '',
-        tipoRecorrencia: merged.recorrente || 'avulsa',
+        tipoRecorrencia: merged.recorrente || 'extraordinaria',
         valorSugerido: grossValue,
         vencimentoSugerido: vencIso,
         dataDocumentoSugerida: dataDocIso,
@@ -1216,17 +1221,18 @@ export const ExpenseListView: React.FC<ExpenseListViewProps> = ({
     pageSize,
   ]);
 
+  const pageStartIdx = (safeCurrentPage - 1) * pageSize;
+
   const paginatedExpenses = useMemo(() => {
-    const startIdx = (safeCurrentPage - 1) * pageSize;
-    return displayedExpenses.slice(startIdx, startIdx + pageSize);
-  }, [displayedExpenses, safeCurrentPage, pageSize]);
+    return displayedExpenses.slice(pageStartIdx, pageStartIdx + pageSize);
+  }, [displayedExpenses, pageStartIdx, pageSize]);
 
   const getRowSelectionKey = (d: DespesaItem, fallbackIdx: number) =>
     `${d.idCondominio || 'c'}_${d.id}_${d.idParcela || fallbackIdx}`;
 
   const visibleRowKeys = useMemo(
-    () => paginatedExpenses.map((d, idx) => getRowSelectionKey(d, idx)),
-    [paginatedExpenses]
+    () => paginatedExpenses.map((d, idx) => getRowSelectionKey(d, pageStartIdx + idx)),
+    [paginatedExpenses, pageStartIdx]
   );
 
   const allVisibleChecked =
@@ -1253,19 +1259,23 @@ export const ExpenseListView: React.FC<ExpenseListViewProps> = ({
     });
   };
 
-  const selectedVisibleSummary = useMemo(() => {
-    if (selectedRowKeys.size === 0) return { count: 0, total: 0 };
-    let count = 0;
-    let total = 0;
+  const selectedExpensesList = useMemo(() => {
+    if (selectedRowKeys.size === 0) return [];
+    const list: DespesaItem[] = [];
     displayedExpenses.forEach((d, idx) => {
       const key = getRowSelectionKey(d, idx);
       if (selectedRowKeys.has(key)) {
-        count += 1;
-        total += d.valor;
+        list.push(d);
       }
     });
-    return { count, total };
+    return list;
   }, [displayedExpenses, selectedRowKeys]);
+
+  const selectedVisibleSummary = useMemo(() => {
+    if (selectedExpensesList.length === 0) return { count: 0, total: 0 };
+    const total = selectedExpensesList.reduce((acc, d) => acc + (d.valor || 0), 0);
+    return { count: selectedExpensesList.length, total };
+  }, [selectedExpensesList]);
 
   const pageNumbersToShow = useMemo(() => {
     const pages: number[] = [];
@@ -1332,6 +1342,262 @@ export const ExpenseListView: React.FC<ExpenseListViewProps> = ({
   const [confirmEstornoDespesa, setConfirmEstornoDespesa] = useState<DespesaItem | null>(null);
   const [estornando, setEstornando] = useState<boolean>(false);
   const [liquidatingExpense, setLiquidatingExpense] = useState<DespesaItem | null>(null);
+
+  // Ações em lote para itens selecionados (excluir / liquidar com confirmação)
+  const [bulkDeleteModalOpen, setBulkDeleteModalOpen] = useState<boolean>(false);
+  const [bulkLiquidateModalOpen, setBulkLiquidateModalOpen] = useState<boolean>(false);
+  const [bulkLiquidateDate, setBulkLiquidateDate] = useState<string>(() => {
+    const now = new Date();
+    return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+  });
+  const [bulkLiquidateContaId, setBulkLiquidateContaId] = useState<string>('');
+  const [bulkContasBancarias, setBulkContasBancarias] = useState<ContaBancariaItem[]>([]);
+  const [loadingBulkContas, setLoadingBulkContas] = useState<boolean>(false);
+  const [bulkActionRunning, setBulkActionRunning] = useState<boolean>(false);
+  const [bulkProgress, setBulkProgress] = useState<{ done: number; total: number } | null>(null);
+  const [bulkModalError, setBulkModalError] = useState<string | null>(null);
+
+  const bulkEligibility = useMemo(() => {
+    const liquidatable: DespesaItem[] = [];
+    const deletable: DespesaItem[] = [];
+    let alreadyLiquidatedCount = 0;
+    let closedPeriodDeleteBlockedCount = 0;
+
+    for (const desp of selectedExpensesList) {
+      const isPaid = Boolean(
+        desp.liquidada || (desp.dataLiquidacao && desp.dataLiquidacao !== '0000-00-00')
+      );
+      if (isPaid) {
+        alreadyLiquidatedCount += 1;
+        continue;
+      }
+      liquidatable.push(desp);
+
+      const delBlock = getDespesaClosedPeriodBlockReason(
+        desp,
+        getExpenseClosingDateIso(desp),
+        'excluir'
+      );
+      if (delBlock) {
+        closedPeriodDeleteBlockedCount += 1;
+      } else {
+        deletable.push(desp);
+      }
+    }
+
+    const liquidatableCondoIds = Array.from(
+      new Set(
+        liquidatable
+          .map((d) => String(d.idCondominio || (condominioId !== '-1' ? condominioId : '')).trim())
+          .filter(Boolean)
+      )
+    );
+
+    return {
+      liquidatable,
+      liquidatableTotal: liquidatable.reduce((acc, d) => acc + (d.valor || 0), 0),
+      deletable,
+      deletableTotal: deletable.reduce((acc, d) => acc + (d.valor || 0), 0),
+      alreadyLiquidatedCount,
+      closedPeriodDeleteBlockedCount,
+      singleCondoIdForLiquidate: liquidatableCondoIds.length === 1 ? liquidatableCondoIds[0] : '',
+    };
+  }, [selectedExpensesList, condominioId, condominios]);
+
+  // Carrega contas bancárias reais ao abrir a confirmação de liquidação em lote (quando há 1 condomínio)
+  useEffect(() => {
+    if (!bulkLiquidateModalOpen) return;
+    const targetCondoId = bulkEligibility.singleCondoIdForLiquidate;
+    if (!targetCondoId || !accessToken) {
+      setBulkContasBancarias([]);
+      setBulkLiquidateContaId('');
+      return;
+    }
+    let active = true;
+    setLoadingBulkContas(true);
+    fetchContasBancarias(accessToken, targetCondoId)
+      .then((res) => {
+        if (!active) return;
+        setBulkContasBancarias(res.contasBancarias || []);
+      })
+      .catch(() => {
+        if (active) setBulkContasBancarias([]);
+      })
+      .finally(() => {
+        if (active) setLoadingBulkContas(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [bulkLiquidateModalOpen, bulkEligibility.singleCondoIdForLiquidate, accessToken]);
+
+  const bulkLiquidateClosedError = useMemo(() => {
+    if (!bulkLiquidateModalOpen || !bulkLiquidateDate) return null;
+    for (const desp of bulkEligibility.liquidatable) {
+      const closingIso = getExpenseClosingDateIso(desp);
+      const err = checkDateAgainstClosingPeriod(
+        bulkLiquidateDate,
+        closingIso,
+        'a data de liquidação'
+      );
+      if (err) return err;
+    }
+    return null;
+  }, [bulkLiquidateModalOpen, bulkLiquidateDate, bulkEligibility.liquidatable]);
+
+  const openBulkDeleteModal = () => {
+    if (bulkEligibility.deletable.length === 0) return;
+    setBulkModalError(null);
+    setBulkProgress(null);
+    setBulkDeleteModalOpen(true);
+  };
+
+  const openBulkLiquidateModal = () => {
+    if (bulkEligibility.liquidatable.length === 0) return;
+    setBulkModalError(null);
+    setBulkProgress(null);
+    setBulkLiquidateContaId('');
+    const now = new Date();
+    const todayIso = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+    const singleClosing = bulkEligibility.singleCondoIdForLiquidate
+      ? getCondominioClosingDateIso(bulkEligibility.singleCondoIdForLiquidate)
+      : undefined;
+    const minOpen = singleClosing ? getNextOpenDateIso(singleClosing) : undefined;
+    setBulkLiquidateDate(minOpen && todayIso < minOpen ? minOpen : todayIso);
+    setBulkLiquidateModalOpen(true);
+  };
+
+  const handleConfirmBulkDelete = async () => {
+    const targets = bulkEligibility.deletable;
+    if (targets.length === 0 || bulkActionRunning) return;
+
+    setBulkActionRunning(true);
+    setBulkModalError(null);
+    setBulkProgress({ done: 0, total: targets.length });
+
+    let succeeded = 0;
+    const errors: string[] = [];
+
+    try {
+      for (let i = 0; i < targets.length; i++) {
+        const desp = targets[i];
+        const res = await deleteDespesa(accessToken, desp.id, desp.idParcela, {
+          idCondominio: desp.idCondominio || (condominioId !== '-1' ? condominioId : undefined),
+          vencimento: desp.vencimento,
+          dataDespesa: desp.dataDespesa,
+          dataLiquidacao: desp.dataLiquidacao,
+          liquidada: desp.liquidada,
+          raw: desp.raw,
+        });
+        if (res.success) {
+          succeeded += 1;
+        } else {
+          errors.push(`${desp.fornecedor || `#${desp.id}`}: ${res.error || 'erro ao excluir'}`);
+        }
+        setBulkProgress({ done: i + 1, total: targets.length });
+      }
+
+      setBulkDeleteModalOpen(false);
+      setSelectedRowKeys(new Set());
+      if (succeeded > 0) {
+        syncWithApi();
+        invalidateAllPeriodCacheAndRefreshIfActive();
+      }
+
+      if (errors.length === 0) {
+        setActionFeedback({
+          type: 'success',
+          message: `${succeeded} ${succeeded === 1 ? 'despesa excluída' : 'despesas excluídas'} com sucesso.`,
+        });
+      } else if (succeeded > 0) {
+        setActionFeedback({
+          type: 'error',
+          message: `${succeeded} excluída(s), mas ${errors.length} falharam (${errors[0]}).`,
+        });
+      } else {
+        setActionFeedback({
+          type: 'error',
+          message: `Não foi possível excluir os itens selecionados (${errors[0]}).`,
+        });
+      }
+      setTimeout(() => setActionFeedback(null), 5000);
+    } finally {
+      setBulkActionRunning(false);
+      setBulkProgress(null);
+    }
+  };
+
+  const handleConfirmBulkLiquidate = async () => {
+    const targets = bulkEligibility.liquidatable;
+    if (targets.length === 0 || bulkActionRunning) return;
+
+    if (!bulkLiquidateDate) {
+      setBulkModalError('Informe a data de pagamento.');
+      return;
+    }
+    if (bulkLiquidateClosedError) {
+      setBulkModalError(bulkLiquidateClosedError);
+      return;
+    }
+
+    setBulkActionRunning(true);
+    setBulkModalError(null);
+    setBulkProgress({ done: 0, total: targets.length });
+
+    let succeeded = 0;
+    const errors: string[] = [];
+
+    try {
+      for (let i = 0; i < targets.length; i++) {
+        const desp = targets[i];
+        const targetCondoId = desp.idCondominio || (condominioId !== '-1' ? condominioId : '');
+        const res = await liquidarDespesa(accessToken, {
+          idCondominio: targetCondoId,
+          idDespesa: desp.idDespesa || desp.id,
+          idParcela: desp.idParcela,
+          valor: desp.valor,
+          dataLiquidacao: bulkLiquidateDate,
+          formaPagamento: desp.formaPagamento || '0',
+          idContaBancaria: bulkLiquidateContaId || desp.idContaBancaria || undefined,
+          expectedFornecedor: desp.fornecedor,
+        });
+        if (res.success) {
+          succeeded += 1;
+        } else {
+          errors.push(`${desp.fornecedor || `#${desp.id}`}: ${res.error || 'erro ao liquidar'}`);
+        }
+        setBulkProgress({ done: i + 1, total: targets.length });
+      }
+
+      setBulkLiquidateModalOpen(false);
+      setSelectedRowKeys(new Set());
+      if (succeeded > 0) {
+        syncWithApi();
+        invalidateAllPeriodCacheAndRefreshIfActive();
+      }
+
+      if (errors.length === 0) {
+        setActionFeedback({
+          type: 'success',
+          message: `${succeeded} ${succeeded === 1 ? 'despesa liquidada' : 'despesas liquidadas'} com sucesso.`,
+        });
+      } else if (succeeded > 0) {
+        setActionFeedback({
+          type: 'error',
+          message: `${succeeded} liquidada(s), mas ${errors.length} falharam (${errors[0]}).`,
+        });
+      } else {
+        setActionFeedback({
+          type: 'error',
+          message: `Não foi possível liquidar os itens selecionados (${errors[0]}).`,
+        });
+      }
+      setTimeout(() => setActionFeedback(null), 5000);
+    } finally {
+      setBulkActionRunning(false);
+      setBulkProgress(null);
+    }
+  };
 
   const requestDelete = (desp: DespesaItem) => {
     if (desp.liquidada || (desp.dataLiquidacao && desp.dataLiquidacao !== '0000-00-00')) {
@@ -2248,7 +2514,7 @@ export const ExpenseListView: React.FC<ExpenseListViewProps> = ({
                           ? 'pendente'
                           : 'a_vencer';
 
-                    const rowKey = getRowSelectionKey(despesa, rowIdx);
+                    const rowKey = getRowSelectionKey(despesa, pageStartIdx + rowIdx);
                     const isChecked = selectedRowKeys.has(rowKey);
                     const rowCondoNome =
                       condominioId === '-1' ? getExpenseCondominioNome(despesa) : '';
@@ -2591,6 +2857,63 @@ export const ExpenseListView: React.FC<ExpenseListViewProps> = ({
                   })}
                 </tbody>
               </table>
+            </div>
+          )}
+
+          {/* Barra discreta de ações em lote acima do rodapé quando houver itens selecionados */}
+          {displayedExpenses.length > 0 && selectedExpensesList.length > 0 && (
+            <div className="px-4 sm:px-5 py-2.5 bg-slate-50/90 border-t border-slate-200 flex flex-wrap items-center justify-between gap-2.5 text-xs">
+              <div className="flex items-center gap-2 text-slate-600 tabular-nums">
+                <span>
+                  <strong className="font-semibold text-slate-800">
+                    {selectedVisibleSummary.count}
+                  </strong>{' '}
+                  {selectedVisibleSummary.count === 1 ? 'selecionado' : 'selecionados'}
+                </span>
+                <span className="text-slate-300" aria-hidden="true">·</span>
+                <span className="font-medium text-slate-700">
+                  {formatCurrency(selectedVisibleSummary.total)}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setSelectedRowKeys(new Set())}
+                  className="ml-1 text-slate-500 hover:text-slate-800 underline underline-offset-2 cursor-pointer"
+                >
+                  Limpar
+                </button>
+              </div>
+
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={openBulkLiquidateModal}
+                  disabled={bulkEligibility.liquidatable.length === 0}
+                  title={
+                    bulkEligibility.liquidatable.length === 0
+                      ? 'Todos os itens selecionados já estão liquidados'
+                      : `Liquidar ${bulkEligibility.liquidatable.length} ${bulkEligibility.liquidatable.length === 1 ? 'item em aberto' : 'itens em aberto'}`
+                  }
+                  className="px-3 py-1.5 rounded-lg text-xs font-medium bg-white border border-slate-200 text-slate-700 hover:bg-emerald-50 hover:text-emerald-800 hover:border-emerald-200 disabled:opacity-45 disabled:cursor-not-allowed inline-flex items-center gap-1.5 transition-colors cursor-pointer"
+                >
+                  <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" />
+                  <span>Liquidar selecionados</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={openBulkDeleteModal}
+                  disabled={bulkEligibility.deletable.length === 0}
+                  title={
+                    bulkEligibility.deletable.length === 0
+                      ? 'Nenhum item selecionado pode ser excluído (já liquidados ou em período fechado)'
+                      : `Excluir ${bulkEligibility.deletable.length} ${bulkEligibility.deletable.length === 1 ? 'item selecionado' : 'itens selecionados'}`
+                  }
+                  className="px-3 py-1.5 rounded-lg text-xs font-medium bg-white border border-slate-200 text-slate-700 hover:bg-rose-50 hover:text-rose-700 hover:border-rose-200 disabled:opacity-45 disabled:cursor-not-allowed inline-flex items-center gap-1.5 transition-colors cursor-pointer"
+                >
+                  <Trash2 className="w-3.5 h-3.5 text-rose-600" />
+                  <span>Excluir selecionados</span>
+                </button>
+              </div>
             </div>
           )}
 
@@ -3273,6 +3596,235 @@ export const ExpenseListView: React.FC<ExpenseListViewProps> = ({
                     <Check className="w-4 h-4" />
                     <span>Confirmar Alteração</span>
                   </>
+                )}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Bulk Delete Confirmation Modal */}
+      {bulkDeleteModalOpen && (
+        <div
+          className="fixed inset-0 z-50 bg-black/50 backdrop-blur-xs flex items-center justify-center p-4"
+          onClick={() => {
+            if (!bulkActionRunning) setBulkDeleteModalOpen(false);
+          }}
+        >
+          <div
+            className="bg-white rounded-2xl max-w-md w-full p-5 shadow-2xl border border-slate-200"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-start gap-3">
+              <div className="w-10 h-10 bg-rose-50 border border-rose-100 rounded-xl flex items-center justify-center shrink-0">
+                <Trash2 className="w-5 h-5 text-rose-600" />
+              </div>
+              <div className="min-w-0">
+                <h3 className="text-base font-semibold text-slate-900">
+                  Excluir despesas selecionadas
+                </h3>
+                <p className="text-xs text-slate-600 mt-1 leading-relaxed">
+                  Confirma a exclusão de{' '}
+                  <strong className="text-slate-900">
+                    {bulkEligibility.deletable.length}{' '}
+                    {bulkEligibility.deletable.length === 1 ? 'despesa' : 'despesas'}
+                  </strong>{' '}
+                  ({formatCurrency(bulkEligibility.deletableTotal)}) na Superlógica? Esta ação não poderá ser desfeita.
+                </p>
+              </div>
+            </div>
+
+            {(bulkEligibility.alreadyLiquidatedCount > 0 ||
+              bulkEligibility.closedPeriodDeleteBlockedCount > 0) && (
+              <div className="mt-3.5 px-3 py-2.5 rounded-xl bg-slate-50 border border-slate-200 text-xs text-slate-600 space-y-1">
+                {bulkEligibility.alreadyLiquidatedCount > 0 && (
+                  <p>
+                    • {bulkEligibility.alreadyLiquidatedCount}{' '}
+                    {bulkEligibility.alreadyLiquidatedCount === 1
+                      ? 'item já liquidado será ignorado'
+                      : 'itens já liquidados serão ignorados'}{' '}
+                    (estorne antes para excluir).
+                  </p>
+                )}
+                {bulkEligibility.closedPeriodDeleteBlockedCount > 0 && (
+                  <p>
+                    • {bulkEligibility.closedPeriodDeleteBlockedCount}{' '}
+                    {bulkEligibility.closedPeriodDeleteBlockedCount === 1
+                      ? 'item em período fechado será ignorado'
+                      : 'itens em período fechado serão ignorados'}
+                    .
+                  </p>
+                )}
+              </div>
+            )}
+
+            {bulkProgress && (
+              <div className="mt-3.5 text-xs text-slate-600 flex items-center gap-2 tabular-nums">
+                <Loader2 className="w-3.5 h-3.5 animate-spin text-rose-600" />
+                <span>
+                  Excluindo {bulkProgress.done} de {bulkProgress.total}...
+                </span>
+              </div>
+            )}
+
+            <div className="flex justify-end gap-2.5 mt-5">
+              <button
+                type="button"
+                disabled={bulkActionRunning}
+                onClick={() => setBulkDeleteModalOpen(false)}
+                className="px-4 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-semibold rounded-xl transition-colors cursor-pointer disabled:opacity-50"
+              >
+                Cancelar
+              </button>
+              <button
+                type="button"
+                disabled={bulkActionRunning || bulkEligibility.deletable.length === 0}
+                onClick={() => void handleConfirmBulkDelete()}
+                className="px-4 py-2 bg-rose-600 hover:bg-rose-700 text-white text-xs font-semibold rounded-xl transition-colors cursor-pointer inline-flex items-center gap-1.5 disabled:opacity-50"
+              >
+                {bulkActionRunning ? (
+                  <>
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    <span>Excluindo...</span>
+                  </>
+                ) : (
+                  <span>Confirmar exclusão</span>
+                )}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Bulk Liquidate Confirmation Modal */}
+      {bulkLiquidateModalOpen && (
+        <div
+          className="fixed inset-0 z-50 bg-black/50 backdrop-blur-xs flex items-center justify-center p-4"
+          onClick={() => {
+            if (!bulkActionRunning) setBulkLiquidateModalOpen(false);
+          }}
+        >
+          <div
+            className="bg-white rounded-2xl max-w-md w-full p-5 shadow-2xl border border-slate-200"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-start gap-3">
+              <div className="w-10 h-10 bg-emerald-50 border border-emerald-100 rounded-xl flex items-center justify-center shrink-0">
+                <CheckCircle2 className="w-5 h-5 text-emerald-600" />
+              </div>
+              <div className="min-w-0">
+                <h3 className="text-base font-semibold text-slate-900">
+                  Liquidar despesas selecionadas
+                </h3>
+                <p className="text-xs text-slate-600 mt-1 leading-relaxed">
+                  Confirma a liquidação de{' '}
+                  <strong className="text-slate-900">
+                    {bulkEligibility.liquidatable.length}{' '}
+                    {bulkEligibility.liquidatable.length === 1 ? 'despesa em aberto' : 'despesas em aberto'}
+                  </strong>{' '}
+                  totalizando{' '}
+                  <strong className="text-slate-900 tabular-nums">
+                    {formatCurrency(bulkEligibility.liquidatableTotal)}
+                  </strong>
+                  ?
+                </p>
+              </div>
+            </div>
+
+            <div className="mt-4 space-y-3">
+              <div>
+                <label className="block text-[11px] font-medium text-slate-600 mb-1">
+                  Data de pagamento *
+                </label>
+                <input
+                  type="date"
+                  value={bulkLiquidateDate}
+                  onChange={(e) => {
+                    setBulkLiquidateDate(e.target.value);
+                    setBulkModalError(null);
+                  }}
+                  disabled={bulkActionRunning}
+                  className="w-full px-3 py-2 text-xs bg-white border border-slate-200 rounded-xl text-slate-800 focus:outline-none focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-500"
+                />
+              </div>
+
+              {bulkEligibility.singleCondoIdForLiquidate && (
+                <div>
+                  <label className="block text-[11px] font-medium text-slate-600 mb-1">
+                    Conta bancária
+                  </label>
+                  <select
+                    value={bulkLiquidateContaId}
+                    onChange={(e) => setBulkLiquidateContaId(e.target.value)}
+                    disabled={bulkActionRunning || loadingBulkContas}
+                    className="w-full px-3 py-2 text-xs bg-white border border-slate-200 rounded-xl text-slate-800 focus:outline-none focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-500"
+                  >
+                    <option value="">
+                      {loadingBulkContas
+                        ? 'Carregando contas...'
+                        : 'Manter conta padrão de cada despesa'}
+                    </option>
+                    {bulkContasBancarias.map((cb) => (
+                      <option key={cb.id} value={cb.id}>
+                        {cb.descricao}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
+
+              {bulkEligibility.alreadyLiquidatedCount > 0 && (
+                <div className="px-3 py-2 rounded-xl bg-slate-50 border border-slate-200 text-xs text-slate-600">
+                  {bulkEligibility.alreadyLiquidatedCount}{' '}
+                  {bulkEligibility.alreadyLiquidatedCount === 1
+                    ? 'item já liquidado será ignorado.'
+                    : 'itens já liquidados serão ignorados.'}
+                </div>
+              )}
+
+              {(bulkLiquidateClosedError || bulkModalError) && (
+                <div className="px-3 py-2 rounded-xl bg-rose-50 border border-rose-200 text-xs text-rose-700 flex items-start gap-2">
+                  <Lock className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+                  <span>{bulkLiquidateClosedError || bulkModalError}</span>
+                </div>
+              )}
+
+              {bulkProgress && (
+                <div className="text-xs text-slate-600 flex items-center gap-2 tabular-nums">
+                  <Loader2 className="w-3.5 h-3.5 animate-spin text-emerald-600" />
+                  <span>
+                    Liquidando {bulkProgress.done} de {bulkProgress.total}...
+                  </span>
+                </div>
+              )}
+            </div>
+
+            <div className="flex justify-end gap-2.5 mt-5">
+              <button
+                type="button"
+                disabled={bulkActionRunning}
+                onClick={() => setBulkLiquidateModalOpen(false)}
+                className="px-4 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-semibold rounded-xl transition-colors cursor-pointer disabled:opacity-50"
+              >
+                Cancelar
+              </button>
+              <button
+                type="button"
+                disabled={
+                  bulkActionRunning ||
+                  bulkEligibility.liquidatable.length === 0 ||
+                  Boolean(bulkLiquidateClosedError)
+                }
+                onClick={() => void handleConfirmBulkLiquidate()}
+                className="px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold rounded-xl transition-colors cursor-pointer inline-flex items-center gap-1.5 disabled:opacity-50"
+              >
+                {bulkActionRunning ? (
+                  <>
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    <span>Liquidando...</span>
+                  </>
+                ) : (
+                  <span>Confirmar liquidação</span>
                 )}
               </button>
             </div>

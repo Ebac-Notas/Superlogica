@@ -1052,8 +1052,17 @@ export const EditExpenseModal: React.FC<EditExpenseModalProps> = ({
       apropriacoes: updatedApropriacoes,
     };
 
+    const grupoSaldoChanged =
+      !isLiquidada &&
+      (resolvedGs.id !== initialGrupoSaldoRef.current || grupoSaldoTouchedRef.current);
+
     const res = await updateDespesa(accessToken, updatedItem, {
       syncRecorrencia: recorrenciaTouchedRef.current,
+      syncLinkedRetencoesGrupo:
+        !idOrigemRetencao &&
+        !isLiquidada &&
+        (grupoSaldoChanged ||
+          (shouldSyncRetencoes && retencoesAtuaisValidas.length > 0 && resolvedGs.id !== '1')),
     });
     setSaving(false);
 

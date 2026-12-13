@@ -60,18 +60,44 @@ function buildCorsHeaders(req: Request): Record<string, string> {
 // Configure em: Supabase Dashboard > Edge Functions > Secrets:
 // - SUPERLOGICA_APP_TOKEN (obrigatório)
 // - SUPERLOGICA_ACCESS_TOKEN (obrigatório)
-// - GEMINI_API_KEY (chave do Google AI Studio para extração de Notas Fiscais/Boletos em PDF)
-// - GEMINI_MODEL (opcional; padrão: gemini-3.1-flash-lite)
+// - GEMINI_API_KEY (chave do Google AI Studio para IA Instrutora de layouts / extração PDF)
+// - GEMINI_MODEL (opcional; padrão: gemini-3.1-flash-lite; fallback automático: gemini-4-hydrogen)
+// - CRON_SECRET (opcional; segredo para agendamento autônomo via pg_cron + pg_net na nuvem)
 // - ALLOWED_USER_EMAILS (opcional; lista separada por vírgula de e-mails individuais autorizados, ex: seuemail@gmail.com)
 // - ALLOWED_DOMAINS (opcional; lista separada por vírgula de domínios autorizados, ex: ebac.com.br ou @ebac.com.br)
 // - ALLOWED_ORIGINS (opcional; lista separada por vírgula de origens permitidas, ex: https://usuario.github.io)
+//
+// ============================================================================
+// AGENDAMENTO AUTÔNOMO NA NUVEM (OPCIONAL — pg_cron + pg_net NO SUPABASE):
+// ============================================================================
+// 1. Defina o Secret CRON_SECRET em Edge Functions > Secrets (ex: uma senha longa aleatória).
+// 2. Habilite as extensões pg_cron e pg_net no Supabase Dashboard > Database > Extensions.
+// 3. Execute no SQL Editor (substituindo <SEU_CRON_SECRET> pelo mesmo valor do Secret):
+//
+//    select cron.schedule(
+//      'processar-fila-layouts-pdf',
+//      '*/20 * * * *',
+//      $$
+//      select net.http_post(
+//        url := 'https://foqoiwfvnkevygrrikoh.supabase.co/functions/v1/superlogica-proxy',
+//        headers := jsonb_build_object(
+//          'Content-Type', 'application/json',
+//          'x-cron-secret', '<SEU_CRON_SECRET>'
+//        ),
+//        body := '{"acao":"ensinar_layout_pdf","maxItems":3}'::jsonb
+//      );
+//      $$
+//    );
+// ============================================================================
 const SUPERLOGICA_BASE_URL = (Deno.env.get("SUPERLOGICA_BASE_URL") || "https://api.superlogica.net/v2/condor").replace(/\/+$/, "");
 const APP_TOKEN = (Deno.env.get("SUPERLOGICA_APP_TOKEN") || "").trim();
 const ACCESS_TOKEN = (Deno.env.get("SUPERLOGICA_ACCESS_TOKEN") || "").trim();
 const GEMINI_API_KEY = (Deno.env.get("GEMINI_API_KEY") || "").trim();
 const GEMINI_DEFAULT_MODEL = (Deno.env.get("GEMINI_MODEL") || "gemini-3.1-flash-lite").trim();
+const CRON_SECRET = (Deno.env.get("CRON_SECRET") || "").trim();
 const SUPABASE_URL = (Deno.env.get("SUPABASE_URL") || "").trim().replace(/\/+$/, "");
 const SUPABASE_ANON_KEY = (Deno.env.get("SUPABASE_ANON_KEY") || "").trim();
+const SUPABASE_SERVICE_ROLE_KEY = (Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") || "").trim();
 const ALLOWED_USER_EMAILS = (Deno.env.get("ALLOWED_USER_EMAILS") || "")
   .split(",")
   .map((e) => e.trim().toLowerCase())
@@ -174,6 +200,230 @@ async function verifyAuthenticatedUser(
 }
 
 const MAX_PDF_BYTES = 15 * 1024 * 1024; // 15 MB por arquivo
+
+function timingSafeEqualStr(a: string, b: string): boolean {
+  if (!a || !b || a.length !== b.length) return false;
+  let diff = 0;
+  for (let i = 0; i < a.length; i++) {
+    diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  }
+  return diff === 0;
+}
+
+const LAYOUT_INSTRUCTOR_SYSTEM_INSTRUCTION = `Você é um engenheiro especialista em extração determinística de documentos fiscais e bancários brasileiros (NFS-e, DANFE, Faturas, Recibos e Boletos).
+Sua tarefa NÃO é extrair dados pontuais de um único lançamento, mas sim ENSINAR um parser determinístico local criando uma REGRA DECLARATIVA JSON reutilizável para QUALQUER fornecedor que emita este mesmo layout.
+
+REGRAS CRÍTICAS:
+1. Crie um "layoutName" curto e descritivo SEM incluir nome de fornecedor ou condomínio (ex: "NFS-e Brasília GDF", "Boleto Itaú Padrão A", "DANFE Modelo Padrão").
+2. Para cada campo aplicável em "fields", informe:
+   - "anchors": 1 a 3 rótulos textuais FIXOS impressos no layout que ficam imediatamente antes ou acima do valor (ex: ["Valor dos Serviços", "Valor Total da Nota"]). Nunca use valores variáveis (datas, números da nota, nomes de empresas) como âncora.
+   - "direction": "same_line" (valor na mesma linha à direita do rótulo), "below" (valor na linha logo abaixo), ou "any".
+   - "region": caixa normalizada aproximada (xMin, xMax, yMin, yMax entre 0 e 1) com base nas coordenadas x e y fornecidas na amostra.
+   - "regex": opcional, expressão regular simples e segura (máx 100 caracteres, sem quantificadores aninhados) somente quando necessário isolar o valor.
+3. Se houver "operatorGroundTruth", utilize os valores confirmados pelo operador para identificar com 100% de precisão qual rótulo e região do documento correspondem a cada campo.`;
+
+const FIELD_SELECTOR_SCHEMA = {
+  type: "OBJECT",
+  properties: {
+    anchors: { type: "ARRAY", items: { type: "STRING" } },
+    direction: { type: "STRING", enum: ["same_line", "right", "below", "any"] },
+    regex: { type: "STRING" },
+    region: {
+      type: "OBJECT",
+      properties: {
+        xMin: { type: "NUMBER" },
+        xMax: { type: "NUMBER" },
+        yMin: { type: "NUMBER" },
+        yMax: { type: "NUMBER" },
+      },
+    },
+  },
+  required: ["anchors", "direction"],
+};
+
+const LAYOUT_INSTRUCTOR_RESPONSE_SCHEMA = {
+  type: "OBJECT",
+  properties: {
+    layoutName: { type: "STRING" },
+    documentType: { type: "STRING", enum: ["nota_fiscal", "boleto", "nf_com_boleto", "outro"] },
+    fields: {
+      type: "OBJECT",
+      properties: {
+        numeroDocumento: FIELD_SELECTOR_SCHEMA,
+        dataEmissao: FIELD_SELECTOR_SCHEMA,
+        dataVencimentoNota: FIELD_SELECTOR_SCHEMA,
+        valorBruto: FIELD_SELECTOR_SCHEMA,
+        valorLiquido: FIELD_SELECTOR_SCHEMA,
+        tomadorCnpj: FIELD_SELECTOR_SCHEMA,
+        emissorCnpj: FIELD_SELECTOR_SCHEMA,
+        emissorNome: FIELD_SELECTOR_SCHEMA,
+        issValor: FIELD_SELECTOR_SCHEMA,
+        pccValor: FIELD_SELECTOR_SCHEMA,
+        inssValor: FIELD_SELECTOR_SCHEMA,
+        irValor: FIELD_SELECTOR_SCHEMA,
+      },
+    },
+  },
+  required: ["layoutName", "documentType", "fields"],
+};
+
+function sanitizeInstructorRuleSpec(raw: any, fallbackDocType: string): {
+  layoutName: string;
+  documentType: string;
+  ruleSpec: any;
+} {
+  const safeFields: Record<string, any> = {};
+  const allowedFieldKeys = [
+    "numeroDocumento",
+    "dataEmissao",
+    "dataVencimentoNota",
+    "valorBruto",
+    "valorLiquido",
+    "tomadorCnpj",
+    "emissorCnpj",
+    "emissorNome",
+    "issValor",
+    "pccValor",
+    "inssValor",
+    "irValor",
+  ];
+  const rawFields = raw?.fields && typeof raw.fields === "object" ? raw.fields : {};
+
+  for (const key of allowedFieldKeys) {
+    const sel = rawFields[key];
+    if (!sel || !Array.isArray(sel.anchors)) continue;
+    const cleanAnchors = sel.anchors
+      .map((a: any) => String(a || "").trim().slice(0, 60))
+      .filter((a: string) => a.length >= 2)
+      .slice(0, 4);
+    if (cleanAnchors.length === 0) continue;
+
+    const dir = ["same_line", "right", "below", "any"].includes(sel.direction)
+      ? sel.direction
+      : "any";
+
+    const cleanSel: Record<string, any> = {
+      anchors: cleanAnchors,
+      direction: dir,
+    };
+
+    if (typeof sel.regex === "string" && sel.regex.trim().length > 0 && sel.regex.trim().length <= 120) {
+      const pat = sel.regex.trim();
+      if (!/(\+|\*|\{)\s*\)(\+|\*|\{)/.test(pat)) {
+        try {
+          new RegExp(pat, "i");
+          cleanSel.regex = pat;
+        } catch {
+          // ignora regex inválido
+        }
+      }
+    }
+
+    if (sel.region && typeof sel.region === "object") {
+      const clamp01 = (v: any, fb: number) => {
+        const n = Number(v);
+        return Number.isFinite(n) ? Math.max(0, Math.min(1, Math.round(n * 100) / 100)) : fb;
+      };
+      cleanSel.region = {
+        xMin: clamp01(sel.region.xMin, 0),
+        xMax: clamp01(sel.region.xMax, 1),
+        yMin: clamp01(sel.region.yMin, 0),
+        yMax: clamp01(sel.region.yMax, 1),
+      };
+    }
+
+    safeFields[key] = cleanSel;
+  }
+
+  const validTypes = ["nota_fiscal", "boleto", "nf_com_boleto", "outro"];
+  const docType = validTypes.includes(raw?.documentType) ? raw.documentType : fallbackDocType;
+  const layoutName = String(raw?.layoutName || "Layout Aprendido").trim().slice(0, 90);
+
+  return {
+    layoutName,
+    documentType: docType,
+    ruleSpec: {
+      version: 1,
+      documentType: docType,
+      fields: safeFields,
+    },
+  };
+}
+
+async function callGeminiInstructorWithFallback(
+  apiKey: string,
+  promptText: string
+): Promise<{ ok: true; data: any; model: string } | { ok: false; status: number; error: string }> {
+  const primaryModel = ALLOWED_GEMINI_MODELS.has(GEMINI_DEFAULT_MODEL)
+    ? GEMINI_DEFAULT_MODEL
+    : "gemini-3.1-flash-lite";
+  const modelChain = primaryModel === "gemini-4-hydrogen"
+    ? ["gemini-4-hydrogen"]
+    : [primaryModel, "gemini-4-hydrogen"];
+
+  let lastStatus = 502;
+  let lastError = "Falha ao consultar Gemini API.";
+
+  for (const model of modelChain) {
+    try {
+      const thinkingLevel = model === "gemini-4-hydrogen" ? "MEDIUM" : "HIGH";
+      const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`;
+      const res = await fetch(endpoint, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "x-goog-api-key": apiKey,
+          "User-Agent": "aistudio-build",
+        },
+        body: JSON.stringify({
+          systemInstruction: {
+            parts: [{ text: LAYOUT_INSTRUCTOR_SYSTEM_INSTRUCTION }],
+          },
+          contents: [{ role: "user", parts: [{ text: promptText }] }],
+          generationConfig: {
+            responseMimeType: "application/json",
+            responseSchema: LAYOUT_INSTRUCTOR_RESPONSE_SCHEMA,
+            thinkingConfig: { thinkingLevel },
+          },
+        }),
+      });
+
+      const txt = await res.text();
+      let parsedRes: any = null;
+      try {
+        parsedRes = JSON.parse(txt);
+      } catch {
+        parsedRes = null;
+      }
+
+      if (!res.ok) {
+        lastStatus = res.status;
+        lastError = parsedRes?.error?.message || txt.slice(0, 260) || `HTTP ${res.status}`;
+        continue;
+      }
+
+      const rawJsonText =
+        parsedRes?.candidates?.[0]?.content?.parts
+          ?.map((p: any) => (typeof p?.text === "string" ? p.text : ""))
+          .join("")
+          .trim() || "";
+
+      if (!rawJsonText) {
+        lastStatus = 502;
+        lastError = `Resposta vazia do modelo ${model}.`;
+        continue;
+      }
+
+      const data = JSON.parse(rawJsonText);
+      return { ok: true, data, model };
+    } catch (err: any) {
+      lastStatus = 502;
+      lastError = err?.message || `Erro ao consultar ${model}.`;
+    }
+  }
+
+  return { ok: false, status: lastStatus, error: lastError };
+}
 
 const PDF_EXTRACTION_SYSTEM_INSTRUCTION = `Você é um especialista contábil e fiscal em administradoras de condomínios no Brasil.
 Analise cuidadosamente TODAS as páginas do PDF enviado (pode ser uma Nota Fiscal de Serviços NFS-e, NF-e/DANFE, Fatura, Recibo, Boleto bancário isolado, ou um único PDF contendo Nota Fiscal + 1 ou mais Boletos).
@@ -552,24 +802,40 @@ serve(async (req: Request) => {
     return new Response("ok", { headers: corsHeaders });
   }
 
-  // Exige usuário autenticado no Supabase Auth em TODAS as rotas
-  const authCheck = await verifyAuthenticatedUser(req);
-  if ("error" in authCheck) {
-    return new Response(
-      JSON.stringify({ error: authCheck.error, code: authCheck.status === 403 ? "FORBIDDEN" : "UNAUTHORIZED" }),
-      {
-        status: authCheck.status,
-        headers: {
-          ...corsHeaders,
-          "Content-Type": "application/json",
-        },
-      }
-    );
+  // Permite disparo autônomo via pg_cron + pg_net usando x-cron-secret (estritamente restrito à ação ensinar_layout_pdf)
+  const incomingCronSecret = (req.headers.get("x-cron-secret") || "").trim();
+  const isCronAuthorized = Boolean(CRON_SECRET && timingSafeEqualStr(incomingCronSecret, CRON_SECRET));
+
+  let authUser: { ok: true; userId: string; email: string } | null = null;
+  if (!isCronAuthorized) {
+    // Exige usuário autenticado no Supabase Auth em TODAS as rotas interativas
+    const authCheck = await verifyAuthenticatedUser(req);
+    if ("error" in authCheck) {
+      return new Response(
+        JSON.stringify({ error: authCheck.error, code: authCheck.status === 403 ? "FORBIDDEN" : "UNAUTHORIZED" }),
+        {
+          status: authCheck.status,
+          headers: {
+            ...corsHeaders,
+            "Content-Type": "application/json",
+          },
+        }
+      );
+    }
+    authUser = authCheck;
   }
 
   try {
     const url = new URL(req.url);
     const method = req.method;
+
+    // Chamadas via CRON_SECRET só podem executar POST com ação ensinar_layout_pdf
+    if (isCronAuthorized && method !== "POST") {
+      return new Response(
+        JSON.stringify({ error: "Ação não permitida via agendamento.", code: "FORBIDDEN" }),
+        { status: 403, headers: { ...corsHeaders, "Content-Type": "application/json" } }
+      );
+    }
 
     // Optional query parameter overrides or defaults
     const acao = url.searchParams.get("acao") || "condominios";
@@ -870,6 +1136,170 @@ serve(async (req: Request) => {
       }
 
       const bodyAcao = bodyData.acao || acao;
+
+      if (isCronAuthorized && bodyAcao !== "ensinar_layout_pdf") {
+        return new Response(
+          JSON.stringify({ error: "Agendamento autorizado apenas para ensinar_layout_pdf.", code: "FORBIDDEN" }),
+          { status: 403, headers: { ...corsHeaders, "Content-Type": "application/json" } }
+        );
+      }
+
+      // =========================================================================
+      // IA INSTRUTORA NA NUVEM — Processa fila pdf_layout_learning_queue e salva
+      // regras reutilizáveis em pdf_layout_rules (Flash padrão -> Hydrogen fallback)
+      // =========================================================================
+      if (bodyAcao === "ensinar_layout_pdf") {
+        const activeGeminiKey = (Deno.env.get("GEMINI_API_KEY") || GEMINI_API_KEY || "").trim();
+        if (!activeGeminiKey) {
+          return new Response(
+            JSON.stringify({
+              error: "GEMINI_API_KEY não configurada nos Secrets da Edge Function no Supabase.",
+              code: "GEMINI_KEY_NOT_CONFIGURED_IN_SUPABASE",
+            }),
+            { status: 503, headers: { ...corsHeaders, "Content-Type": "application/json" } }
+          );
+        }
+
+        const restAuthToken =
+          (isCronAuthorized && SUPABASE_SERVICE_ROLE_KEY) ||
+          SUPABASE_SERVICE_ROLE_KEY ||
+          (req.headers.get("authorization") || "").replace(/^Bearer\s+/i, "").trim();
+        const restApiKey =
+          (isCronAuthorized && SUPABASE_SERVICE_ROLE_KEY) ||
+          SUPABASE_SERVICE_ROLE_KEY ||
+          SUPABASE_ANON_KEY;
+
+        if (!SUPABASE_URL || !restAuthToken || !restApiKey) {
+          return new Response(
+            JSON.stringify({ error: "Configuração Supabase REST indisponível na Edge Function." }),
+            { status: 500, headers: { ...corsHeaders, "Content-Type": "application/json" } }
+          );
+        }
+
+        const sbHeaders: Record<string, string> = {
+          "Content-Type": "application/json",
+          apikey: restApiKey,
+          Authorization: `Bearer ${restAuthToken}`,
+        };
+
+        const maxItems = Math.max(1, Math.min(5, Number(bodyData.maxItems || 3)));
+        const specificQueueId = typeof bodyData.queueId === "string" ? bodyData.queueId.trim() : "";
+        const nowIso = new Date().toISOString();
+
+        const queueQuery = specificQueueId
+          ? `${SUPABASE_URL}/rest/v1/pdf_layout_learning_queue?id=eq.${encodeURIComponent(specificQueueId)}&limit=1`
+          : `${SUPABASE_URL}/rest/v1/pdf_layout_learning_queue?status=eq.pendente&next_retry_at=lte.${encodeURIComponent(nowIso)}&order=next_retry_at.asc&limit=${maxItems}`;
+
+        const queueRes = await fetch(queueQuery, { method: "GET", headers: sbHeaders });
+        if (!queueRes.ok) {
+          const errTxt = await queueRes.text().catch(() => "");
+          return new Response(
+            JSON.stringify({ error: `Erro ao consultar fila no Supabase: ${errTxt.slice(0, 200)}` }),
+            { status: 502, headers: { ...corsHeaders, "Content-Type": "application/json" } }
+          );
+        }
+
+        const dueItems: any[] = (await queueRes.json().catch(() => [])) || [];
+        let learned = 0;
+        let retrying = 0;
+        let modelUsed = "";
+
+        for (const item of dueItems) {
+          if (!item || (item.attempts >= (item.max_attempts || 8) && !specificQueueId)) {
+            continue;
+          }
+
+          const prompt = JSON.stringify({
+            layoutFingerprint: item.layout_fingerprint,
+            layoutHint: item.layout_hint,
+            documentType: item.document_type,
+            positionalSample: item.positional_sample,
+            operatorGroundTruth: item.operator_ground_truth || null,
+          });
+
+          const aiResult = await callGeminiInstructorWithFallback(activeGeminiKey, prompt);
+
+          if (aiResult.ok) {
+            modelUsed = aiResult.model;
+            const sanitized = sanitizeInstructorRuleSpec(aiResult.data, item.document_type || "nota_fiscal");
+
+            // Upsert em pdf_layout_rules por layout_fingerprint (nunca sobrescreve outro layout)
+            const upsertRes = await fetch(
+              `${SUPABASE_URL}/rest/v1/pdf_layout_rules?on_conflict=layout_fingerprint`,
+              {
+                method: "POST",
+                headers: {
+                  ...sbHeaders,
+                  Prefer: "resolution=merge-duplicates,return=representation",
+                },
+                body: JSON.stringify({
+                  layout_fingerprint: item.layout_fingerprint,
+                  layout_name: sanitized.layoutName,
+                  document_type: sanitized.documentType,
+                  scope_type: "global",
+                  emissor_cnpj_optional: null,
+                  header_keywords: Array.isArray(item.positional_sample?.headerKeywords)
+                    ? item.positional_sample.headerKeywords
+                    : [],
+                  rule_spec: sanitized.ruleSpec,
+                  origin: item.operator_ground_truth ? "hibrido" : "ia_instrutora",
+                  is_active: true,
+                  updated_by: authUser?.userId || null,
+                }),
+              }
+            );
+
+            const savedRows = upsertRes.ok ? await upsertRes.json().catch(() => []) : [];
+            const learnedRuleId = Array.isArray(savedRows) && savedRows[0]?.id ? savedRows[0].id : null;
+
+            await fetch(
+              `${SUPABASE_URL}/rest/v1/pdf_layout_learning_queue?id=eq.${encodeURIComponent(item.id)}`,
+              {
+                method: "PATCH",
+                headers: sbHeaders,
+                body: JSON.stringify({
+                  status: "aprendido",
+                  attempts: Number(item.attempts || 0) + 1,
+                  last_error: null,
+                  learned_rule_id: learnedRuleId,
+                }),
+              }
+            );
+            learned++;
+          } else {
+            const nextAttempt = Number(item.attempts || 0) + 1;
+            const maxAttempts = Number(item.max_attempts || 8);
+            const backoffMinutes = [5, 15, 45, 120, 360, 720][Math.min(nextAttempt - 1, 5)];
+            const nextRetryAt = new Date(Date.now() + backoffMinutes * 60_000).toISOString();
+
+            await fetch(
+              `${SUPABASE_URL}/rest/v1/pdf_layout_learning_queue?id=eq.${encodeURIComponent(item.id)}`,
+              {
+                method: "PATCH",
+                headers: sbHeaders,
+                body: JSON.stringify({
+                  status: nextAttempt >= maxAttempts ? "erro" : "pendente",
+                  attempts: nextAttempt,
+                  next_retry_at: nextRetryAt,
+                  last_error: String(aiResult.error || `HTTP ${aiResult.status}`).slice(0, 300),
+                }),
+              }
+            );
+            retrying++;
+          }
+        }
+
+        return new Response(
+          JSON.stringify({
+            success: true,
+            processed: dueItems.length,
+            learned,
+            retrying,
+            modelUsed: modelUsed || undefined,
+          }),
+          { status: 200, headers: { ...corsHeaders, "Content-Type": "application/json" } }
+        );
+      }
 
       // Extração estruturada de Nota Fiscal / Boleto em PDF via Google Gemini API (Secret no Supabase)
       if (bodyAcao === "extrair_nf_pdf") {

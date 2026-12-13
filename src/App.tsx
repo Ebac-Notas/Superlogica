@@ -18,6 +18,7 @@ import { RecurrenceControlView } from './components/RecurrenceControlView';
 import { DailyLiquidationView } from './components/DailyLiquidationView';
 import { WhatsAppRemindersView } from './components/WhatsAppRemindersView';
 import { RelatoriosView } from './components/RelatoriosView';
+import { DespesasMesAtualView } from './components/DespesasMesAtualView';
 import { CondominiosApiTestView } from './components/CondominiosApiTestView';
 import { DebugPanel } from './components/DebugPanel';
 import { FavorecidosModal } from './components/FavorecidosModal';
@@ -902,6 +903,13 @@ export default function App() {
           <RelatoriosView
             sessionToken={session.access_token}
             condominios={condominios}
+          />
+        ) : activeView === 'despesas_mes_atual' ? (
+          <DespesasMesAtualView
+            sessionToken={session.access_token}
+            condominios={condominios}
+            contas={contas}
+            selectedCondominioId={selectedCondominioId}
           />
         ) : activeView === 'form' ? (
           <ExpenseForm
