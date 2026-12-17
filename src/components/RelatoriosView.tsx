@@ -1,277 +1,400 @@
-import React, { useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   FileSpreadsheet,
+  FileText,
   Download,
   Calendar,
-  Layers,
   CheckCircle2,
   AlertCircle,
   RefreshCw,
   Building2,
-  FlaskConical,
   ChevronDown,
   ChevronUp,
-  Terminal,
-  Search
+  Search,
+  Play,
 } from 'lucide-react';
-import { CondominioItem, GrupoSaldoRelatorio, RelatorioFundoReservaItem } from '../types';
-import { fetchRelatorio004BArrecadacao } from '../lib/superlogica';
-import { exportRelatorio004BExcel } from '../lib/relatorio004bExport';
+import {
+  CondominioItem,
+  GrupoSaldoRelatorio,
+  RelatorioFundoReservaItem,
+} from '../types';
+import { fetchRelatorio015AReceitasDespesas } from '../lib/superlogica';
+import {
+  exportRelatorio015AExcel,
+  exportTaxaExtraExcel,
+  exportTaxaExtraPdf,
+  filterCondominiosComTaxaExtra,
+} from '../lib/relatorio004bExport';
+import { extractCondominioCode3 } from '../lib/stringUtils';
 
 interface RelatoriosViewProps {
   sessionToken: string;
   condominios: CondominioItem[];
+  mode?: 'completo' | 'taxa_extra';
+}
+
+const GRUPO_LABELS: Record<GrupoSaldoRelatorio, { nome: string; sub: string }> = {
+  extraordinario: { nome: 'Extraordinário (Taxa Extra)', sub: 'Grupo 2 • Taxa Extra / Obras' },
+  fundo_reserva: { nome: 'Fundo de Reserva', sub: 'Grupo 3 • Fundo de Reserva' },
+  ordinario: { nome: 'Ordinário', sub: 'Grupo 1 • Cota Ordinária' },
+};
+
+function formatCurrency(val: number): string {
+  return (Number.isFinite(val) ? val : 0).toLocaleString('pt-BR', {
+    style: 'currency',
+    currency: 'BRL',
+  });
+}
+
+function formatDateBr(iso: string): string {
+  const [y, m, d] = String(iso || '').split('-');
+  if (!y || !m || !d) return iso;
+  return `${d}/${m}/${y}`;
+}
+
+function toIsoDate(d: Date): string {
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+}
+
+/**
+ * Calcula o ciclo padrão 16 a 15 (offsetMonths = 0 para o ciclo mais recente, -1 para o anterior).
+ */
+function getCiclo16a15(baseDate: Date, offsetMonths = 0): { inicio: string; fim: string } {
+  const endMonthOffset = baseDate.getDate() >= 15 ? offsetMonths : offsetMonths - 1;
+  const endDate = new Date(baseDate.getFullYear(), baseDate.getMonth() + endMonthOffset, 15);
+  const startDate = new Date(endDate.getFullYear(), endDate.getMonth() - 1, 16);
+  return { inicio: toIsoDate(startDate), fim: toIsoDate(endDate) };
 }
 
 export const RelatoriosView: React.FC<RelatoriosViewProps> = ({
   sessionToken,
   condominios = [],
+  mode = 'completo',
 }) => {
-  // Obter mês atual e mês anterior no formato YYYY-MM
+  const isTaxaExtra = mode === 'taxa_extra';
   const now = new Date();
-  const currentYear = now.getFullYear();
-  const currentMonth = now.getMonth() + 1;
-  const defaultMesAno = `${currentYear}-${String(currentMonth).padStart(2, '0')}`;
+  const initialCycle = getCiclo16a15(now, 0);
 
-  const [selectedMesAno, setSelectedMesAno] = useState<string>(defaultMesAno);
-  const [selectedGrupoSaldo, setSelectedGrupoSaldo] = useState<GrupoSaldoRelatorio>('fundo_reserva');
+  const [dataInicio, setDataInicio] = useState<string>(initialCycle.inicio);
+  const [dataFim, setDataFim] = useState<string>(initialCycle.fim);
+  const [selectedGrupoSaldo, setSelectedGrupoSaldo] = useState<GrupoSaldoRelatorio>('extraordinario');
 
-  // Modo de Escopo: 'todos' | 'unico' (para testes rápidos)
-  const [scopeMode, setScopeMode] = useState<'todos' | 'unico'>('unico');
-  const [testCondominioId, setTestCondominioId] = useState<string>(() => {
-    return condominios[0]?.id || '';
-  });
+  const [scopeMode, setScopeMode] = useState<'todos' | 'unico'>(isTaxaExtra ? 'todos' : 'unico');
+  const [selectedCondominioId, setSelectedCondominioId] = useState<string>('');
 
-  // Estados do processo de geração
+  useEffect(() => {
+    if (condominios.length === 0) return;
+    if (selectedCondominioId && condominios.some((c) => String(c.id) === String(selectedCondominioId))) {
+      return;
+    }
+    setSelectedCondominioId(String(condominios[0].id));
+  }, [condominios, selectedCondominioId]);
+
   const [generating, setGenerating] = useState<boolean>(false);
   const [progress, setProgress] = useState<{ processed: number; total: number; currentNome: string }>({
     processed: 0,
     total: 0,
     currentNome: '',
   });
-  const [successInfo, setSuccessInfo] = useState<{
-    totalCondominios: number;
-    totalGeral: number;
-    filename: string;
+  const [resultInfo, setResultInfo] = useState<{
+    totalCondominiosConsultados: number;
+    totalReceitasGeral: number;
+    totalDespesasGeral: number;
+    totalSaldoGeral: number;
     items: RelatorioFundoReservaItem[];
+    lastDownloadedFile?: string;
   } | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
-  // Inspector de Debug e Detalhes
-  const [debugLogs, setDebugLogs] = useState<any[]>([]);
-  const [showDebugLogs, setShowDebugLogs] = useState<boolean>(false);
   const [showDetailsTable, setShowDetailsTable] = useState<boolean>(false);
+  const [expandedCondId, setExpandedCondId] = useState<string | null>(null);
 
-  // Formatar rótulo do mês selecionado (Ex: "Outubro de 2026")
-  const getMesLabel = (isoMes: string) => {
-    try {
-      const [ano, mes] = isoMes.split('-');
-      const d = new Date(parseInt(ano, 10), parseInt(mes, 10) - 1, 1);
-      return d.toLocaleDateString('pt-BR', { month: 'long', year: 'numeric' });
-    } catch {
-      return isoMes;
-    }
+  const periodoFormatado = `${formatDateBr(dataInicio)} a ${formatDateBr(dataFim)}`;
+  const grupoEfetivo: GrupoSaldoRelatorio = isTaxaExtra ? 'extraordinario' : selectedGrupoSaldo;
+  const grupoLabel = GRUPO_LABELS[grupoEfetivo]?.nome || grupoEfetivo;
+
+  const handleSetCicloAtual = () => {
+    const c = getCiclo16a15(new Date(), 0);
+    setDataInicio(c.inicio);
+    setDataFim(c.fim);
   };
 
-  // Preset rápido para "Mês Anterior"
+  const handleSetCicloAnterior = () => {
+    const c = getCiclo16a15(new Date(), -1);
+    setDataInicio(c.inicio);
+    setDataFim(c.fim);
+  };
+
   const handleSetMesAnterior = () => {
-    const prevDate = new Date(now.getFullYear(), now.getMonth() - 1, 1);
-    const y = prevDate.getFullYear();
-    const m = String(prevDate.getMonth() + 1).padStart(2, '0');
-    setSelectedMesAno(`${y}-${m}`);
+    const ref = new Date();
+    const first = new Date(ref.getFullYear(), ref.getMonth() - 1, 1);
+    const last = new Date(ref.getFullYear(), ref.getMonth(), 0);
+    setDataInicio(toIsoDate(first));
+    setDataFim(toIsoDate(last));
   };
 
-  // Preset rápido para "Mês Atual"
   const handleSetMesAtual = () => {
-    setSelectedMesAno(defaultMesAno);
+    const ref = new Date();
+    const first = new Date(ref.getFullYear(), ref.getMonth(), 1);
+    const last = new Date(ref.getFullYear(), ref.getMonth() + 1, 0);
+    setDataInicio(toIsoDate(first));
+    setDataFim(toIsoDate(last));
   };
 
-  // Determinar lista de condomínios alvos
   const targetCondominiosList = () => {
     if (scopeMode === 'unico') {
-      const found = condominios.find((c) => String(c.id) === String(testCondominioId));
+      const found = condominios.find((c) => String(c.id) === String(selectedCondominioId));
       return found ? [found] : condominios.slice(0, 1);
     }
     return condominios;
   };
 
-  // Executar a busca de dados e baixar a planilha diretamente
-  const handleGerarEBaixarPlanilha = async () => {
+  const executarConsulta = async (autoExport: 'none' | 'pdf' | 'excel') => {
     if (!sessionToken) {
       setErrorMsg('Sessão expirada. Por favor, recarregue a página.');
+      return;
+    }
+    if (!dataInicio || !dataFim || dataInicio > dataFim) {
+      setErrorMsg('Informe um período válido (Data Inicial menor ou igual à Data Final).');
       return;
     }
 
     const list = targetCondominiosList();
     if (!list || list.length === 0) {
-      setErrorMsg('Nenhum condomínio selecionado. Aguarde o carregamento dos condomínios da Superlógica.');
+      setErrorMsg('Nenhum condomínio selecionado. Aguarde o carregamento dos condomínios.');
       return;
     }
 
     setGenerating(true);
     setErrorMsg(null);
-    setSuccessInfo(null);
-    setDebugLogs([]);
-    setProgress({ processed: 0, total: list.length, currentNome: 'Iniciando consulta...' });
+    setResultInfo(null);
+    setShowDetailsTable(false);
+    setExpandedCondId(null);
+    setProgress({ processed: 0, total: list.length, currentNome: 'Consultando Superlógica...' });
 
     try {
-      const result = await fetchRelatorio004BArrecadacao(sessionToken, {
-        mesAno: selectedMesAno,
-        grupoSaldo: selectedGrupoSaldo,
+      const result = await fetchRelatorio015AReceitasDespesas(sessionToken, {
+        dataInicioIso: dataInicio,
+        dataFimIso: dataFim,
+        grupoSaldo: grupoEfetivo,
         condominiosList: list,
+        somenteReceitas: isTaxaExtra,
         onProgress: (processed, total, currentNome) => {
           setProgress({ processed, total, currentNome });
         },
       });
 
-      if (result.debugLogs) {
-        setDebugLogs(result.debugLogs);
-        if (result.totalGeral === 0 || scopeMode === 'unico') {
-          setShowDebugLogs(true);
-        }
+      let downloadedFile: string | undefined;
+      if (autoExport === 'pdf' && isTaxaExtra) {
+        downloadedFile = exportTaxaExtraPdf(result.items, { periodoFormatado });
+      } else if (autoExport === 'excel' && result.items.length > 0) {
+        downloadedFile = isTaxaExtra
+          ? exportTaxaExtraExcel(result.items, { periodoFormatado })
+          : exportRelatorio015AExcel(result.items, {
+              periodoFormatado,
+              grupoSaldo: grupoEfetivo,
+              grupoSaldoNome: grupoLabel,
+            });
       }
 
-      const [ano, mes] = selectedMesAno.split('-');
-      const mesAnoFormatado = `${mes}/${ano}`;
-      const grupoNome = selectedGrupoSaldo === 'fundo_reserva' ? 'Fundo de Reserva' : 'Extraordinário';
-
-      // Exportar e disparar download automático da planilha Excel
-      exportRelatorio004BExcel(result.items, {
-        mesAnoFormatado,
-        grupoSaldo: selectedGrupoSaldo,
-        grupoSaldoNome: grupoNome,
-      });
-
-      const safeGrupo = grupoNome.toLowerCase().replace(/\s+/g, '_');
-      const filename = `relatorio_004b_${safeGrupo}_${mes}-${ano}.xlsx`;
-
-      setSuccessInfo({
-        totalCondominios: result.totalCondominios,
-        totalGeral: result.totalGeral,
-        filename,
+      setResultInfo({
+        totalCondominiosConsultados: result.totalCondominios,
+        totalReceitasGeral: result.totalReceitasGeral,
+        totalDespesasGeral: result.totalDespesasGeral,
+        totalSaldoGeral: result.totalSaldoGeral,
         items: result.items,
+        lastDownloadedFile: downloadedFile,
       });
     } catch (err: any) {
-      setErrorMsg(err.message || 'Ocorreu um erro ao gerar o relatório.');
+      setErrorMsg(err?.message || 'Ocorreu um erro ao consultar o relatório.');
     } finally {
       setGenerating(false);
     }
   };
 
+  const handleBaixarPdfTaxaExtra = () => {
+    if (!resultInfo) {
+      void executarConsulta('pdf');
+      return;
+    }
+    const filename = exportTaxaExtraPdf(resultInfo.items, { periodoFormatado });
+    setResultInfo((prev) => (prev ? { ...prev, lastDownloadedFile: filename } : prev));
+  };
+
+  const handleBaixarExcelAtual = () => {
+    if (!resultInfo || resultInfo.items.length === 0) {
+      void executarConsulta('excel');
+      return;
+    }
+    const filename = isTaxaExtra
+      ? exportTaxaExtraExcel(resultInfo.items, { periodoFormatado })
+      : exportRelatorio015AExcel(resultInfo.items, {
+          periodoFormatado,
+          grupoSaldo: grupoEfetivo,
+          grupoSaldoNome: grupoLabel,
+        });
+    setResultInfo((prev) => (prev ? { ...prev, lastDownloadedFile: filename } : prev));
+  };
+
   const percentProgress = progress.total > 0 ? Math.round((progress.processed / progress.total) * 100) : 0;
-  const currentTestCond = condominios.find((c) => String(c.id) === String(testCondominioId)) || condominios[0];
+  const currentSelectedCond =
+    condominios.find((c) => String(c.id) === String(selectedCondominioId)) || condominios[0];
+
+  const singleCondItem = resultInfo && resultInfo.items.length === 1 ? resultInfo.items[0] : null;
+
+  // Para o relatório de Taxa Extra: apenas condomínios com arrecadação > 0 (excluindo condomínio teste 888), divididos em 2 colunas na tela quando há muitos
+  const taxaExtraAtivos = useMemo(() => {
+    if (!isTaxaExtra || !resultInfo) return [];
+    return filterCondominiosComTaxaExtra(resultInfo.items);
+  }, [isTaxaExtra, resultInfo]);
+
+  const taxaExtraTotalVisivel = useMemo(() => {
+    return Number(taxaExtraAtivos.reduce((acc, it) => acc + it.valor, 0).toFixed(2));
+  }, [taxaExtraAtivos]);
+
+  const taxaExtraColumns = useMemo(() => {
+    if (taxaExtraAtivos.length <= 12) return [taxaExtraAtivos];
+    const mid = Math.ceil(taxaExtraAtivos.length / 2);
+    return [taxaExtraAtivos.slice(0, mid), taxaExtraAtivos.slice(mid)];
+  }, [taxaExtraAtivos]);
 
   return (
-    <div className="max-w-4xl mx-auto space-y-6 animate-in fade-in duration-200">
-      {/* Header do Módulo */}
-      <div className="bg-white border border-slate-200/90 rounded-2xl p-6 sm:p-7 shadow-xs">
+    <div className="max-w-5xl mx-auto space-y-5 animate-in fade-in duration-200">
+      {/* Cabeçalho */}
+      <div className="bg-white border border-slate-200/90 rounded-2xl p-5 sm:p-6 shadow-xs">
         <div className="flex items-start gap-4">
-          <div className="w-12 h-12 rounded-2xl bg-emerald-600/10 text-emerald-700 flex items-center justify-center shrink-0 border border-emerald-200/60 shadow-2xs">
-            <FileSpreadsheet className="w-6 h-6" />
+          <div className="w-11 h-11 rounded-xl bg-emerald-600/10 text-emerald-700 flex items-center justify-center shrink-0 border border-emerald-200/60">
+            <FileSpreadsheet className="w-5 h-5" />
           </div>
-          <div className="flex-1">
-            <div className="flex flex-wrap items-center gap-2.5">
-              <h1 className="text-xl font-bold text-slate-900 tracking-tight">
-                Relatório 004B - Composição das Cobranças (Arrecadação)
-              </h1>
-              <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-bold bg-emerald-100 text-emerald-800 border border-emerald-200">
-                Excel Direto (.xlsx)
-              </span>
-            </div>
-            <p className="text-xs text-slate-500 mt-1 max-w-2xl leading-relaxed">
-              Extrai o <strong>valor total arrecadado no mês</strong> correspondente ao <strong>Relatório 004B da Superlógica</strong> (Fundo de Reserva / Extraordinário).
+          <div className="flex-1 min-w-0">
+            <h1 className="text-lg sm:text-xl font-bold text-slate-900 tracking-tight">
+              {isTaxaExtra ? 'Taxa Extra' : 'Arrecadações Completas'}
+            </h1>
+            <p className="text-xs text-slate-500 mt-1 leading-relaxed">
+              {isTaxaExtra
+                ? 'Arrecadação total de Taxa Extra no período informado (somente condomínios com arrecadação, pronto para 1 folha).'
+                : 'Relatório completo de receitas, despesas e saldo por período e grupo de saldo diretamente na Superlógica.'}
             </p>
           </div>
         </div>
       </div>
 
-      {/* Card de Configuração e Exportação */}
-      <div className="bg-white border border-slate-200/90 rounded-2xl p-6 sm:p-7 shadow-xs space-y-6">
-        {/* Switcher de Modo: Teste Rápido (1 Condomínio) vs Todos */}
-        <div className="p-4 bg-purple-50/70 border border-purple-200 rounded-xl space-y-3">
+      {/* Painel de Filtros */}
+      <div className="bg-white border border-slate-200/90 rounded-2xl p-5 sm:p-6 shadow-xs space-y-5">
+        {/* Escopo */}
+        <div className="p-4 bg-slate-50 border border-slate-200 rounded-xl space-y-3">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
             <div className="flex items-center gap-2">
-              <FlaskConical className="w-4 h-4 text-purple-700" />
-              <span className="text-xs font-bold text-purple-950 uppercase tracking-wider">
-                Modo de Execução
+              <Building2 className="w-4 h-4 text-slate-600" />
+              <span className="text-xs font-bold text-slate-700 uppercase tracking-wider">
+                Escopo da Consulta
               </span>
             </div>
-            
-            <div className="flex items-center bg-white p-1 rounded-lg border border-purple-200 shadow-2xs">
-              <button
-                type="button"
-                onClick={() => setScopeMode('unico')}
-                disabled={generating}
-                className={`px-3 py-1 rounded-md text-xs font-bold transition-all cursor-pointer ${
-                  scopeMode === 'unico'
-                    ? 'bg-purple-600 text-white shadow-2xs'
-                    : 'text-slate-600 hover:text-slate-900'
-                } disabled:opacity-50`}
-              >
-                ⚡ Teste em 1 Condomínio (Instantâneo)
-              </button>
-
+            <div className="flex items-center bg-white p-1 rounded-lg border border-slate-200">
               <button
                 type="button"
                 onClick={() => setScopeMode('todos')}
                 disabled={generating}
-                className={`px-3 py-1 rounded-md text-xs font-bold transition-all cursor-pointer ${
+                className={`px-3 py-1 rounded-md text-xs font-semibold transition-all cursor-pointer ${
                   scopeMode === 'todos'
-                    ? 'bg-purple-600 text-white shadow-2xs'
+                    ? 'bg-slate-900 text-white'
                     : 'text-slate-600 hover:text-slate-900'
                 } disabled:opacity-50`}
               >
-                🏢 Todos os Condomínios ({condominios.length})
+                Todos ({condominios.length})
+              </button>
+              <button
+                type="button"
+                onClick={() => setScopeMode('unico')}
+                disabled={generating}
+                className={`px-3 py-1 rounded-md text-xs font-semibold transition-all cursor-pointer ${
+                  scopeMode === 'unico'
+                    ? 'bg-slate-900 text-white'
+                    : 'text-slate-600 hover:text-slate-900'
+                } disabled:opacity-50`}
+              >
+                1 Condomínio
               </button>
             </div>
           </div>
 
-          {/* Seletor do Condomínio de Teste */}
           {scopeMode === 'unico' && (
             <div className="pt-1">
-              <label className="block text-[11px] font-bold text-purple-900 uppercase tracking-wider mb-1">
-                Selecione o condomínio para o teste:
+              <label className="block text-[11px] font-semibold text-slate-600 mb-1">
+                Condomínio
               </label>
               <select
-                value={testCondominioId}
-                onChange={(e) => setTestCondominioId(e.target.value)}
+                value={selectedCondominioId}
+                onChange={(e) => setSelectedCondominioId(e.target.value)}
                 disabled={generating}
-                className="w-full px-3 py-2 bg-white border border-purple-300 rounded-lg text-xs font-bold text-slate-800 focus:ring-2 focus:ring-purple-500 focus:outline-none cursor-pointer disabled:opacity-50"
+                className="w-full px-3 py-2 bg-white border border-slate-300 rounded-lg text-xs font-semibold text-slate-800 focus:ring-2 focus:ring-emerald-500 focus:outline-none cursor-pointer disabled:opacity-50"
               >
-                {condominios.map((c) => (
-                  <option key={c.id} value={c.id}>
-                    {c.nome} (ID #{c.id}) {c.cnpj ? `• CNPJ: ${c.cnpj}` : ''}
-                  </option>
-                ))}
+                {condominios.map((c) => {
+                  const code3 = extractCondominioCode3(c);
+                  return (
+                    <option key={c.id} value={c.id}>
+                      {code3 ? `[${code3}] ` : ''}
+                      {c.nome}
+                    </option>
+                  );
+                })}
               </select>
             </div>
           )}
         </div>
 
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-5">
-          {/* 1. Seleção do Mês Desejado */}
+        {/* Período (e Grupo de Saldo apenas no modo Completo) */}
+        <div className={`grid grid-cols-1 ${isTaxaExtra ? '' : 'lg:grid-cols-2'} gap-5`}>
+          {/* Período */}
           <div className="space-y-2">
             <label className="block text-xs font-bold text-slate-700">
-              1. Mês de Liquidação (Referência)
+              {isTaxaExtra ? 'Período de Arrecadação' : '1. Período do Relatório'}
             </label>
-            <div className="relative">
-              <input
-                type="month"
-                value={selectedMesAno}
-                onChange={(e) => setSelectedMesAno(e.target.value)}
-                disabled={generating}
-                className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-300 rounded-xl text-sm font-semibold text-slate-800 focus:outline-none focus:ring-2 focus:ring-emerald-500 focus:bg-white transition-all cursor-pointer disabled:opacity-50"
-              />
-              <Calendar className="w-4 h-4 text-slate-400 absolute right-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+            <div className="grid grid-cols-2 gap-2.5 max-w-md">
+              <div>
+                <span className="block text-[11px] text-slate-500 mb-1">Data inicial</span>
+                <input
+                  type="date"
+                  value={dataInicio}
+                  onChange={(e) => setDataInicio(e.target.value)}
+                  disabled={generating}
+                  className="w-full px-3 py-2 bg-slate-50 border border-slate-300 rounded-xl text-xs font-semibold text-slate-800 focus:outline-none focus:ring-2 focus:ring-emerald-500 focus:bg-white disabled:opacity-50"
+                />
+              </div>
+              <div>
+                <span className="block text-[11px] text-slate-500 mb-1">Data final</span>
+                <input
+                  type="date"
+                  value={dataFim}
+                  onChange={(e) => setDataFim(e.target.value)}
+                  disabled={generating}
+                  className="w-full px-3 py-2 bg-slate-50 border border-slate-300 rounded-xl text-xs font-semibold text-slate-800 focus:outline-none focus:ring-2 focus:ring-emerald-500 focus:bg-white disabled:opacity-50"
+                />
+              </div>
             </div>
-
-            {/* Botões de atalho */}
-            <div className="flex items-center gap-2 pt-1">
+            <div className="flex flex-wrap items-center gap-1.5 pt-1">
+              <button
+                type="button"
+                onClick={handleSetCicloAtual}
+                disabled={generating}
+                className="px-2.5 py-1 text-[11px] font-semibold text-emerald-700 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 rounded-lg transition-colors cursor-pointer disabled:opacity-50"
+              >
+                16 a 15 (Atual)
+              </button>
+              <button
+                type="button"
+                onClick={handleSetCicloAnterior}
+                disabled={generating}
+                className="px-2.5 py-1 text-[11px] font-semibold text-slate-600 bg-slate-100 hover:bg-slate-200 rounded-lg transition-colors cursor-pointer disabled:opacity-50"
+              >
+                16 a 15 (Anterior)
+              </button>
               <button
                 type="button"
                 onClick={handleSetMesAnterior}
                 disabled={generating}
-                className="px-2.5 py-1 text-[11px] font-bold text-slate-600 bg-slate-100 hover:bg-slate-200 rounded-lg transition-colors cursor-pointer disabled:opacity-50"
+                className="px-2.5 py-1 text-[11px] font-semibold text-slate-600 bg-slate-100 hover:bg-slate-200 rounded-lg transition-colors cursor-pointer disabled:opacity-50"
               >
                 Mês anterior
               </button>
@@ -279,248 +402,467 @@ export const RelatoriosView: React.FC<RelatoriosViewProps> = ({
                 type="button"
                 onClick={handleSetMesAtual}
                 disabled={generating}
-                className="px-2.5 py-1 text-[11px] font-bold text-slate-600 bg-slate-100 hover:bg-slate-200 rounded-lg transition-colors cursor-pointer disabled:opacity-50"
+                className="px-2.5 py-1 text-[11px] font-semibold text-slate-600 bg-slate-100 hover:bg-slate-200 rounded-lg transition-colors cursor-pointer disabled:opacity-50"
               >
                 Mês atual
               </button>
             </div>
           </div>
 
-          {/* 2. Seleção do Grupo de Saldo */}
-          <div className="space-y-2">
-            <label className="block text-xs font-bold text-slate-700">
-              2. Grupo de Saldo
-            </label>
-            <div className="grid grid-cols-2 gap-2">
-              <button
-                type="button"
-                onClick={() => setSelectedGrupoSaldo('fundo_reserva')}
-                disabled={generating}
-                className={`p-3 rounded-xl border text-left transition-all cursor-pointer ${
-                  selectedGrupoSaldo === 'fundo_reserva'
-                    ? 'border-emerald-600 bg-emerald-50/80 text-emerald-900 ring-2 ring-emerald-500/30'
-                    : 'border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100'
-                } disabled:opacity-50`}
-              >
-                <div className="font-bold text-xs">Fundo de Reserva</div>
-                <div className="text-[10px] text-slate-500 mt-0.5">Arrecadação F. Reserva</div>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => setSelectedGrupoSaldo('extraordinario')}
-                disabled={generating}
-                className={`p-3 rounded-xl border text-left transition-all cursor-pointer ${
-                  selectedGrupoSaldo === 'extraordinario'
-                    ? 'border-emerald-600 bg-emerald-50/80 text-emerald-900 ring-2 ring-emerald-500/30'
-                    : 'border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100'
-                } disabled:opacity-50`}
-              >
-                <div className="font-bold text-xs">Extraordinário</div>
-                <div className="text-[10px] text-slate-500 mt-0.5">Fundo de Obras / Extras</div>
-              </button>
+          {/* Grupo de Saldo — apenas em Arrecadações Completas */}
+          {!isTaxaExtra && (
+            <div className="space-y-2">
+              <label className="block text-xs font-bold text-slate-700">
+                2. Grupo de Saldo
+              </label>
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                {(['extraordinario', 'fundo_reserva', 'ordinario'] as GrupoSaldoRelatorio[]).map((key) => {
+                  const info = GRUPO_LABELS[key];
+                  const active = selectedGrupoSaldo === key;
+                  return (
+                    <button
+                      key={key}
+                      type="button"
+                      onClick={() => setSelectedGrupoSaldo(key)}
+                      disabled={generating}
+                      className={`p-2.5 rounded-xl border text-left transition-all cursor-pointer ${
+                        active
+                          ? 'border-emerald-600 bg-emerald-50/80 text-emerald-950 ring-1 ring-emerald-500/40'
+                          : 'border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100'
+                      } disabled:opacity-50`}
+                    >
+                      <div className="font-bold text-xs leading-tight">{info.nome}</div>
+                      <div className="text-[10px] text-slate-500 mt-0.5">{info.sub}</div>
+                    </button>
+                  );
+                })}
+              </div>
             </div>
-          </div>
+          )}
         </div>
 
-        {/* Resumo do Pedido */}
-        <div className="p-4 bg-slate-50 rounded-xl border border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs text-slate-600">
-          <div className="flex items-center gap-2">
+        {/* Resumo e Ações */}
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-2 border-t border-slate-100">
+          <div className="flex items-center gap-2 text-xs text-slate-600">
             <Building2 className="w-4 h-4 text-slate-400 shrink-0" />
             <span>
-              Escopo:{' '}
               <strong>
                 {scopeMode === 'unico'
-                  ? `1 Condomínio (${currentTestCond?.nome || 'Selecionado'})`
-                  : `Todos os ${condominios.length} condomínios`}
+                  ? currentSelectedCond?.nome || 'Condomínio selecionado'
+                  : `${condominios.length} condomínios`}
               </strong>{' '}
-              • Competência: <strong className="capitalize text-slate-800">{getMesLabel(selectedMesAno)}</strong> • Grupo:{' '}
-              <strong className="text-slate-800">
-                {selectedGrupoSaldo === 'fundo_reserva' ? 'Fundo de Reserva' : 'Extraordinário'}
-              </strong>
+              • <Calendar className="w-3.5 h-3.5 inline -mt-0.5 text-slate-400" />{' '}
+              <strong>{periodoFormatado}</strong>
+              {!isTaxaExtra && (
+                <>
+                  {' '}
+                  • <strong>{grupoLabel}</strong>
+                </>
+              )}
             </span>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => executarConsulta('none')}
+              disabled={generating}
+              className="px-5 py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold rounded-xl shadow-xs transition-all flex items-center gap-2 cursor-pointer disabled:opacity-50"
+            >
+              {generating ? (
+                <>
+                  <RefreshCw className="w-4 h-4 animate-spin" />
+                  <span>Consultando ({percentProgress}%)...</span>
+                </>
+              ) : (
+                <>
+                  <Play className="w-4 h-4" />
+                  <span>{isTaxaExtra ? 'Consultar Taxa Extra' : 'Consultar Relatório'}</span>
+                </>
+              )}
+            </button>
+
+            {isTaxaExtra && (
+              <button
+                type="button"
+                onClick={handleBaixarPdfTaxaExtra}
+                disabled={generating}
+                className="px-4 py-2.5 bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold rounded-xl transition-all flex items-center gap-2 cursor-pointer disabled:opacity-50"
+              >
+                <FileText className="w-4 h-4" />
+                <span>Baixar PDF (1 Folha)</span>
+              </button>
+            )}
+
+            <button
+              type="button"
+              onClick={handleBaixarExcelAtual}
+              disabled={generating}
+              className="px-4 py-2.5 bg-white hover:bg-slate-50 text-slate-700 border border-slate-300 text-xs font-bold rounded-xl transition-all flex items-center gap-2 cursor-pointer disabled:opacity-50"
+            >
+              <Download className="w-4 h-4" />
+              <span>Baixar Excel (.xlsx)</span>
+            </button>
           </div>
         </div>
 
-        {/* Barra de Progresso durante a geração */}
+        {/* Barra de Progresso */}
         {generating && (
-          <div className="p-5 bg-slate-900 text-white rounded-xl shadow-lg space-y-3 animate-in fade-in duration-200">
-            <div className="flex items-center justify-between text-xs font-bold">
+          <div className="p-4 bg-slate-900 text-white rounded-xl space-y-2.5">
+            <div className="flex items-center justify-between text-xs font-semibold">
               <span className="flex items-center gap-2 text-emerald-400">
-                <RefreshCw className="w-4 h-4 animate-spin" />
-                <span>Consultando dados na Superlógica...</span>
+                <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                <span>Consultando Superlógica...</span>
               </span>
               <span>
-                {progress.processed} de {progress.total} ({percentProgress}%)
+                {progress.processed} / {progress.total} ({percentProgress}%)
               </span>
             </div>
-
-            <div className="w-full bg-slate-800 rounded-full h-2 overflow-hidden border border-slate-700">
+            <div className="w-full bg-slate-800 rounded-full h-1.5 overflow-hidden">
               <div
-                className="bg-emerald-500 h-full transition-all duration-300 rounded-full"
+                className="bg-emerald-500 h-full transition-all duration-300"
                 style={{ width: `${percentProgress}%` }}
               />
             </div>
-
-            <p className="text-[11px] text-slate-400 truncate">
-              Processando: <span className="text-slate-200 font-medium">{progress.currentNome}</span>
-            </p>
+            <p className="text-[11px] text-slate-400 truncate">{progress.currentNome}</p>
           </div>
         )}
 
-        {/* Alerta de Sucesso com Dados Imediatos */}
-        {successInfo && !generating && (
-          <div className="p-4 bg-emerald-50 border border-emerald-200 rounded-xl space-y-2 animate-in fade-in duration-150">
-            <div className="flex items-start gap-3">
-              <CheckCircle2 className="w-5 h-5 text-emerald-600 shrink-0 mt-0.5" />
-              <div className="text-xs text-emerald-900 space-y-1 flex-1">
-                <p className="font-bold text-sm">Planilha Excel gerada e baixada com sucesso!</p>
-                <p>
-                  Processado: <strong>{successInfo.totalCondominios} {successInfo.totalCondominios === 1 ? 'condomínio' : 'condomínios'}</strong> • Total Arrecadado apurado:{' '}
-                  <strong className="text-emerald-900 text-sm">
-                    {successInfo.totalGeral.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' })}
-                  </strong>
-                </p>
-                <p className="text-[11px] text-emerald-700 font-medium">Arquivo salvo: {successInfo.filename}</p>
-              </div>
-            </div>
-
-            {/* Tabela de resultado do teste se for 1 condomínio */}
-            {successInfo.items && successInfo.items.length <= 3 && (
-              <div className="mt-2 bg-white p-3 rounded-lg border border-emerald-200 text-xs space-y-2">
-                {successInfo.items.map((it) => (
-                  <div key={it.idCondominio} className="space-y-2">
-                    <div className="flex items-center justify-between py-1">
-                      <span className="font-semibold text-slate-800">{it.condominioNome}:</span>
-                      <span className="font-bold text-emerald-700 text-sm">
-                        {it.valorTotalArrecadado.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' })}
-                      </span>
-                    </div>
-
-                    {it.itensDetalhados && it.itensDetalhados.length > 0 && (
-                      <div className="pt-1 border-t border-slate-100">
-                        <button
-                          type="button"
-                          onClick={() => setShowDetailsTable(!showDetailsTable)}
-                          className="flex items-center gap-1.5 text-[11px] font-bold text-purple-700 hover:text-purple-900 cursor-pointer"
-                        >
-                          <Search className="w-3.5 h-3.5" />
-                          <span>
-                            {showDetailsTable
-                              ? `Ocultar detalhamento (${it.itensDetalhados.length} lançamentos)`
-                              : `Conferir detalhamento dos ${it.itensDetalhados.length} lançamentos apurados (para comparar com o PDF 004B)`}
-                          </span>
-                          {showDetailsTable ? <ChevronUp className="w-3 h-3" /> : <ChevronDown className="w-3 h-3" />}
-                        </button>
-
-                        {showDetailsTable && (
-                          <div className="mt-2 max-h-60 overflow-y-auto border border-slate-200 rounded-lg overflow-x-auto text-[11px]">
-                            <table className="w-full text-left divide-y divide-slate-200">
-                              <thead className="bg-slate-50 font-bold text-slate-700 sticky top-0">
-                                <tr>
-                                  <th className="px-2.5 py-1.5">Unidade</th>
-                                  <th className="px-2.5 py-1.5">Documento</th>
-                                  <th className="px-2.5 py-1.5">Liquidação</th>
-                                  <th className="px-2.5 py-1.5">Descrição</th>
-                                  <th className="px-2.5 py-1.5 text-right">Valor</th>
-                                </tr>
-                              </thead>
-                              <tbody className="divide-y divide-slate-100 bg-white">
-                                {it.itensDetalhados.map((item, idx) => (
-                                  <tr key={idx} className="hover:bg-slate-50">
-                                    <td className="px-2.5 py-1 font-semibold text-slate-800">{item.unidade}</td>
-                                    <td className="px-2.5 py-1 font-mono text-slate-600">{item.documento}</td>
-                                    <td className="px-2.5 py-1 text-slate-600">{item.dataLiquidacao}</td>
-                                    <td className="px-2.5 py-1 text-slate-700 truncate max-w-xs">{item.descricao}</td>
-                                    <td className="px-2.5 py-1 text-right font-bold text-emerald-700">
-                                      {item.valor.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' })}
-                                    </td>
-                                  </tr>
-                                ))}
-                              </tbody>
-                            </table>
-                          </div>
-                        )}
-                      </div>
-                    )}
-                  </div>
-                ))}
-              </div>
-            )}
-          </div>
-        )}
-
-        {/* Alerta de Erro */}
+        {/* Erro */}
         {errorMsg && !generating && (
-          <div className="p-4 bg-rose-50 border border-rose-200 rounded-xl flex items-start gap-3 text-xs text-rose-800">
-            <AlertCircle className="w-5 h-5 text-rose-600 shrink-0 mt-0.5" />
+          <div className="p-3.5 bg-rose-50 border border-rose-200 rounded-xl flex items-start gap-2.5 text-xs text-rose-800">
+            <AlertCircle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
             <div>
-              <p className="font-bold">Não foi possível gerar o relatório</p>
+              <p className="font-bold">Falha ao consultar o relatório</p>
               <p className="mt-0.5">{errorMsg}</p>
             </div>
           </div>
         )}
+      </div>
 
-        {/* Botão Principal de Ação */}
-        <div className="pt-2">
-          <button
-            type="button"
-            onClick={handleGerarEBaixarPlanilha}
-            disabled={generating}
-            className="w-full sm:w-auto px-6 py-3.5 bg-emerald-600 hover:bg-emerald-700 text-white text-sm font-bold rounded-xl shadow-xs hover:shadow-sm transition-all flex items-center justify-center gap-2.5 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
-          >
-            {generating ? (
-              <>
-                <RefreshCw className="w-4 h-4 animate-spin" />
-                <span>Gerando Planilha ({percentProgress}%)...</span>
-              </>
-            ) : (
-              <>
-                <Download className="w-4 h-4" />
-                <span>
-                  {scopeMode === 'unico'
-                    ? '⚡ Testar e Baixar Planilha deste Condomínio'
-                    : 'Gerar e Baixar Planilha de Todos os Condomínios'}
-                </span>
-              </>
-            )}
-          </button>
-        </div>
-
-        {/* Painel de Diagnóstico Superlógica (Debug) */}
-        {debugLogs.length > 0 && (
-          <div className="border-t border-slate-200 pt-4 space-y-2">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <button
-                type="button"
-                onClick={() => setShowDebugLogs(!showDebugLogs)}
-                className="flex items-center gap-2 text-xs font-bold text-slate-800 hover:text-slate-900 cursor-pointer"
-              >
-                <Terminal className="w-4 h-4 text-purple-600" />
-                <span>Diagnóstico em Tempo Real da API ({debugLogs.length} endpoints consultados)</span>
-                {showDebugLogs ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
-              </button>
-
-              <button
-                type="button"
-                onClick={() => {
-                  navigator.clipboard.writeText(JSON.stringify(debugLogs, null, 2));
-                  alert('Diagnóstico copiado para a área de transferência!');
-                }}
-                className="px-2.5 py-1 bg-purple-100 hover:bg-purple-200 text-purple-800 font-bold text-[11px] rounded-lg transition-colors cursor-pointer"
-              >
-                📋 Copiar Diagnóstico Completo
-              </button>
+      {/* =====================================================================
+          RESULTADO: TAXA EXTRA (SOMENTE ARRECADAÇÃO, SOMENTE COM MOVIMENTAÇÃO)
+         ===================================================================== */}
+      {isTaxaExtra && resultInfo && !generating && (
+        <div className="bg-white border border-slate-200 rounded-2xl p-5 shadow-xs space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-slate-100">
+            <div>
+              <h2 className="text-sm sm:text-base font-bold text-slate-900">
+                Arrecadações de Taxa Extra de {periodoFormatado}
+              </h2>
+              <p className="text-[11px] text-slate-500 mt-0.5">
+                {taxaExtraAtivos.length}{' '}
+                {taxaExtraAtivos.length === 1
+                  ? 'condomínio com arrecadação'
+                  : 'condomínios com arrecadação'}
+                {resultInfo.totalCondominiosConsultados > taxaExtraAtivos.length
+                  ? ` (de ${resultInfo.totalCondominiosConsultados} consultados)`
+                  : ''}
+              </p>
             </div>
-
-            {showDebugLogs && (
-              <div className="p-3 bg-slate-900 text-slate-100 rounded-xl text-[11px] font-mono overflow-x-auto max-h-72 overflow-y-auto border border-slate-800">
-                <pre>{JSON.stringify(debugLogs, null, 2)}</pre>
+            <div className="flex flex-wrap items-center gap-3">
+              <div className="px-4 py-2 rounded-xl bg-emerald-50 border border-emerald-200 text-right">
+                <div className="text-[10px] font-semibold uppercase tracking-wider text-emerald-700">
+                  Total Arrecadado
+                </div>
+                <div className="text-base font-bold font-mono text-emerald-950">
+                  {formatCurrency(taxaExtraTotalVisivel)}
+                </div>
               </div>
+              {resultInfo.lastDownloadedFile && (
+                <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-100 text-slate-700 border border-slate-200 text-[11px] font-semibold">
+                  <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" />
+                  Salvo: {resultInfo.lastDownloadedFile}
+                </span>
+              )}
+            </div>
+          </div>
+
+          {taxaExtraAtivos.length === 0 ? (
+            <p className="text-xs text-slate-500 py-4 px-4 bg-slate-50 rounded-xl border border-slate-200">
+              Nenhum condomínio teve arrecadação de Taxa Extra no período informado.
+            </p>
+          ) : (
+            <div
+              className={`grid grid-cols-1 ${
+                taxaExtraColumns.length > 1 ? 'lg:grid-cols-2' : ''
+              } gap-4`}
+            >
+              {taxaExtraColumns.map((colItems, colIdx) => (
+                <div
+                  key={colIdx}
+                  className="border border-slate-200 rounded-xl overflow-hidden self-start"
+                >
+                  <table className="w-full text-left text-xs divide-y divide-slate-200">
+                    <thead className="bg-slate-50 text-[11px] font-bold text-slate-600">
+                      <tr>
+                        <th className="px-3 py-2">Condomínio</th>
+                        <th className="px-3 py-2 text-right whitespace-nowrap">Valor Arrecadado</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100 bg-white">
+                      {colItems.map((it) => (
+                        <tr key={it.idCondominio} className="hover:bg-slate-50">
+                          <td className="px-3 py-1.5 font-medium text-slate-800">{it.nome}</td>
+                          <td className="px-3 py-1.5 text-right font-mono font-semibold text-emerald-700 whitespace-nowrap">
+                            {formatCurrency(it.valor)}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* =====================================================================
+          RESULTADO: ARRECADAÇÕES COMPLETAS (RECEITAS, DESPESAS E SALDO)
+         ===================================================================== */}
+      {!isTaxaExtra && resultInfo && !generating && (
+        <div className="bg-white border border-slate-200 rounded-2xl p-5 shadow-xs space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h2 className="text-sm font-bold text-slate-900">
+                {resultInfo.totalCondominiosConsultados === 1
+                  ? singleCondItem?.condominioNome
+                  : `Consolidado — ${resultInfo.totalCondominiosConsultados} condomínios`}
+              </h2>
+              <p className="text-[11px] text-slate-500 mt-0.5">
+                Período: {periodoFormatado} • Grupo: {grupoLabel}
+              </p>
+            </div>
+            {resultInfo.lastDownloadedFile && (
+              <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-50 text-emerald-800 border border-emerald-200 text-[11px] font-semibold">
+                <CheckCircle2 className="w-3.5 h-3.5" />
+                Excel salvo: {resultInfo.lastDownloadedFile}
+              </span>
             )}
           </div>
-        )}
-      </div>
+
+          {/* KPIs */}
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+            <div className="p-3.5 rounded-xl bg-emerald-50/70 border border-emerald-200/80">
+              <div className="text-[11px] font-semibold text-emerald-800">Receitas no Período</div>
+              <div className="text-lg font-bold text-emerald-950 font-mono mt-0.5">
+                {formatCurrency(resultInfo.totalReceitasGeral)}
+              </div>
+            </div>
+            <div className="p-3.5 rounded-xl bg-rose-50/70 border border-rose-200/80">
+              <div className="text-[11px] font-semibold text-rose-800">Despesas no Período</div>
+              <div className="text-lg font-bold text-rose-950 font-mono mt-0.5">
+                {formatCurrency(resultInfo.totalDespesasGeral)}
+              </div>
+            </div>
+            <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200">
+              <div className="text-[11px] font-semibold text-slate-600">Saldo do Período (Rec. − Desp.)</div>
+              <div
+                className={`text-lg font-bold font-mono mt-0.5 ${
+                  resultInfo.totalSaldoGeral < 0 ? 'text-rose-700' : 'text-slate-900'
+                }`}
+              >
+                {formatCurrency(resultInfo.totalSaldoGeral)}
+              </div>
+            </div>
+          </div>
+
+          {/* Demonstrativo por Conta (1 Condomínio) */}
+          {singleCondItem && (
+            <div className="space-y-2 pt-1">
+              <h3 className="text-xs font-bold text-slate-700 uppercase tracking-wider">
+                Demonstrativo por Conta ({grupoLabel})
+              </h3>
+              {singleCondItem.contasEncontradas && singleCondItem.contasEncontradas.length > 0 ? (
+                <div className="border border-slate-200 rounded-xl overflow-x-auto">
+                  <table className="w-full text-left text-xs divide-y divide-slate-200">
+                    <thead className="bg-slate-50 text-[11px] font-bold text-slate-600">
+                      <tr>
+                        <th className="px-3 py-2">Conta</th>
+                        <th className="px-3 py-2">Descrição</th>
+                        <th className="px-2.5 py-2 text-center">Lanç.</th>
+                        <th className="px-3 py-2 text-right">Receitas</th>
+                        <th className="px-3 py-2 text-right">Despesas</th>
+                        <th className="px-3 py-2 text-right">Saldo</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100 bg-white">
+                      {singleCondItem.contasEncontradas.map((c, idx) => (
+                        <tr key={idx} className="hover:bg-slate-50">
+                          <td className="px-3 py-2 font-mono text-slate-600">{c.conta}</td>
+                          <td className="px-3 py-2 font-medium text-slate-800">{c.descricao}</td>
+                          <td className="px-2.5 py-2 text-center font-mono text-slate-500">{c.quantidade}</td>
+                          <td className="px-3 py-2 text-right font-mono text-emerald-700">
+                            {c.receitas !== 0 ? formatCurrency(c.receitas) : '-'}
+                          </td>
+                          <td className="px-3 py-2 text-right font-mono text-rose-700">
+                            {c.despesas !== 0 ? formatCurrency(c.despesas) : '-'}
+                          </td>
+                          <td
+                            className={`px-3 py-2 text-right font-mono font-semibold ${
+                              c.saldo < 0 ? 'text-rose-700' : 'text-slate-900'
+                            }`}
+                          >
+                            {formatCurrency(c.saldo)}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              ) : (
+                <p className="text-xs text-slate-500 py-3 px-4 bg-slate-50 rounded-xl border border-slate-200">
+                  Nenhuma movimentação liquidada encontrada para {grupoLabel} neste período.
+                </p>
+              )}
+            </div>
+          )}
+
+          {/* Lançamentos Detalhados (1 Condomínio) */}
+          {singleCondItem && singleCondItem.itensDetalhados && singleCondItem.itensDetalhados.length > 0 && (
+            <div className="pt-2 border-t border-slate-100 space-y-2">
+              <button
+                type="button"
+                onClick={() => setShowDetailsTable(!showDetailsTable)}
+                className="flex items-center gap-1.5 text-xs font-bold text-slate-700 hover:text-slate-900 cursor-pointer"
+              >
+                <Search className="w-3.5 h-3.5 text-emerald-600" />
+                <span>
+                  {showDetailsTable ? 'Ocultar' : 'Ver'} lançamentos detalhados ({singleCondItem.itensDetalhados.length})
+                </span>
+                {showDetailsTable ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
+              </button>
+
+              {showDetailsTable && (
+                <div className="max-h-80 overflow-y-auto border border-slate-200 rounded-xl overflow-x-auto text-[11px]">
+                  <table className="w-full text-left divide-y divide-slate-200">
+                    <thead className="bg-slate-50 font-bold text-slate-600 sticky top-0">
+                      <tr>
+                        <th className="px-2.5 py-1.5">Unidade / Favorecido</th>
+                        <th className="px-2.5 py-1.5">Doc</th>
+                        <th className="px-2.5 py-1.5">Liquidação</th>
+                        <th className="px-2.5 py-1.5">Conta / Descrição</th>
+                        <th className="px-2.5 py-1.5">Tipo</th>
+                        <th className="px-2.5 py-1.5 text-right">Valor</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100 bg-white">
+                      {singleCondItem.itensDetalhados.map((item, idx) => (
+                        <tr key={idx} className="hover:bg-slate-50">
+                          <td className="px-2.5 py-1.5 font-medium text-slate-800">{item.unidade}</td>
+                          <td className="px-2.5 py-1.5 font-mono text-slate-600">{item.documento}</td>
+                          <td className="px-2.5 py-1.5 text-slate-600">{item.dataLiquidacao}</td>
+                          <td className="px-2.5 py-1.5 text-slate-700 max-w-xs truncate" title={item.descricao}>
+                            {item.descricao}
+                          </td>
+                          <td className="px-2.5 py-1.5 text-slate-500">{item.tipoOrigem}</td>
+                          <td
+                            className={`px-2.5 py-1.5 text-right font-mono font-semibold ${
+                              item.valor < 0 ? 'text-rose-700' : 'text-emerald-700'
+                            }`}
+                          >
+                            {formatCurrency(item.valor)}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* Tabela Consolidada (Todos os Condomínios) */}
+          {resultInfo.items.length > 1 && (
+            <div className="border border-slate-200 rounded-xl overflow-x-auto max-h-[32rem] overflow-y-auto">
+              <table className="w-full text-left text-xs divide-y divide-slate-200">
+                <thead className="bg-slate-50 text-[11px] font-bold text-slate-600 sticky top-0 z-10">
+                  <tr>
+                    <th className="px-3 py-2">Condomínio</th>
+                    <th className="px-3 py-2 text-right">Receitas</th>
+                    <th className="px-3 py-2 text-right">Despesas</th>
+                    <th className="px-3 py-2 text-right">Saldo Período</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100 bg-white">
+                  {resultInfo.items.map((it) => {
+                    const isExpanded = expandedCondId === it.idCondominio;
+                    const hasContas = Boolean(it.contasEncontradas && it.contasEncontradas.length > 0);
+                    const rec = it.totalReceitas ?? it.valorTotalArrecadado ?? 0;
+                    const desp = it.totalDespesas ?? 0;
+                    const saldo = it.saldoPeriodo ?? rec - desp;
+                    return (
+                      <React.Fragment key={it.idCondominio}>
+                        <tr
+                          onClick={() => hasContas && setExpandedCondId(isExpanded ? null : it.idCondominio)}
+                          className={`${hasContas ? 'cursor-pointer hover:bg-slate-50' : ''}`}
+                        >
+                          <td className="px-3 py-2 font-medium text-slate-800 flex items-center gap-1.5">
+                            {hasContas ? (
+                              isExpanded ? (
+                                <ChevronUp className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                              ) : (
+                                <ChevronDown className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                              )
+                            ) : (
+                              <span className="w-3.5 inline-block shrink-0" />
+                            )}
+                            <span>{it.condominioNome}</span>
+                          </td>
+                          <td className="px-3 py-2 text-right font-mono text-emerald-700">
+                            {formatCurrency(rec)}
+                          </td>
+                          <td className="px-3 py-2 text-right font-mono text-rose-700">
+                            {formatCurrency(desp)}
+                          </td>
+                          <td
+                            className={`px-3 py-2 text-right font-mono font-semibold ${
+                              saldo < 0 ? 'text-rose-700' : 'text-slate-900'
+                            }`}
+                          >
+                            {formatCurrency(saldo)}
+                          </td>
+                        </tr>
+                        {isExpanded && it.contasEncontradas && (
+                          <tr className="bg-slate-50/80">
+                            <td colSpan={4} className="px-6 py-2.5">
+                              <table className="w-full text-[11px] divide-y divide-slate-200/70">
+                                <thead>
+                                  <tr className="text-slate-500">
+                                    <th className="py-1 text-left font-semibold">Conta</th>
+                                    <th className="py-1 text-left font-semibold">Descrição</th>
+                                    <th className="py-1 text-right font-semibold">Receitas</th>
+                                    <th className="py-1 text-right font-semibold">Despesas</th>
+                                  </tr>
+                                </thead>
+                                <tbody className="divide-y divide-slate-200/50">
+                                  {it.contasEncontradas.map((c, idx) => (
+                                    <tr key={idx}>
+                                      <td className="py-1 font-mono text-slate-600">{c.conta}</td>
+                                      <td className="py-1 text-slate-700">{c.descricao}</td>
+                                      <td className="py-1 text-right font-mono text-emerald-700">
+                                        {c.receitas !== 0 ? formatCurrency(c.receitas) : '-'}
+                                      </td>
+                                      <td className="py-1 text-right font-mono text-rose-700">
+                                        {c.despesas !== 0 ? formatCurrency(c.despesas) : '-'}
+                                      </td>
+                                    </tr>
+                                  ))}
+                                </tbody>
+                              </table>
+                            </td>
+                          </tr>
+                        )}
+                      </React.Fragment>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </div>
+      )}
     </div>
   );
 };

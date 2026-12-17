@@ -32,13 +32,29 @@ import {
   RecorrenciaLinkedDespesa,
   LiquidacaoDiariaItem,
   RelatorioFundoReservaItem,
+  Relatorio015AContaResumo,
   GrupoSaldoRelatorio,
+  TaxaExtraMatchMotivo,
+  OutraReceitaCategoria,
+  TaxaExtraTipoResumo,
+  OutraReceitaEspecialResumo,
+  ContaAuditoriaItem,
+  RelatorioTaxaExtraTesteCondominio,
+  RelatorioTaxaExtraTesteResumo,
+  FundoReservaMatchMotivo,
+  FundoReservaTipoResumo,
+  FundoReservaDespesaResumo,
+  FundoReservaCaixaItem,
+  FundoReservaBancoInfo,
+  FundoReservaCondominioResultado,
+  RelatorioFundoReservaInvestigacaoResumo,
 } from '../types';
 import { detectCategoria } from './defaultAccounts';
 import { useDebugStore } from './debugStore';
 import {
   normalizeSearchText,
   isHiddenCondominio,
+  isTestCondominio888,
   sortCondominiosByClientCode,
 } from './stringUtils';
 import {
@@ -5710,124 +5726,256 @@ export async function fetchDespesasPendentesLiquidacaoDiaria(
   let processed = 0;
   let lastError: string | undefined;
 
-  const CONCURRENCY = 5;
-  for (let i = 0; i < sortedCondos.length; i += CONCURRENCY) {
-    const batch = sortedCondos.slice(i, i + CONCURRENCY);
-    await Promise.all(
-      batch.map(async (condo) => {
-        const condoId = String(condo.id).trim();
-        const condoNome = (condo.nome || `Condomínio #${condoId}`).trim();
-        try {
-          const rangeResponses = await Promise.all(
-            queryRanges.map((rg) =>
-              fetchDespesas(accessToken, condoId, {
-                comStatus: 'pendentes',
-                filtrarpor: 'vencimento',
-                dtInicio: rg.dtInicio,
-                dtFim: rg.dtFim,
-                forceRefresh: true,
-              })
-            )
-          );
+  const baseUrl = getEdgeFunctionUrl();
+  const apiRanges = queryRanges.map((rg) => ({
+    dtInicio: formatToSuperlogicaApiDate(rg.dtInicio) || rg.dtInicio,
+    dtFim: formatToSuperlogicaApiDate(rg.dtFim) || rg.dtFim,
+  }));
 
-          const mergedDespesas: DespesaItem[] = [];
-          for (const res of rangeResponses) {
-            if (res.error && (!res.despesas || res.despesas.length === 0)) {
-              lastError = res.error;
-            }
-            if (Array.isArray(res.despesas)) {
-              mergedDespesas.push(...res.despesas);
-            }
-          }
+  const appendParsedDespesasForCondo = (condo: CondominioItem, mergedDespesas: DespesaItem[]) => {
+    const condoId = String(condo.id).trim();
+    const condoNome = (condo.nome || `Condomínio #${condoId}`).trim();
 
-          for (const d of mergedDespesas) {
-            // Apenas pendentes reais (descarta qualquer item já liquidado ou cancelado/estornado)
-            if (d.liquidada) continue;
-            if (d.dataLiquidacao && String(d.dataLiquidacao).trim() !== '') continue;
-            const rawFlagStatus = String(d.raw?.fl_status_pdes ?? d.raw?.FL_STATUS_PDES ?? '').trim();
-            const rawFlagCancel = String(d.raw?.fl_cancelada_pdes ?? d.raw?.FL_CANCELADA_PDES ?? '').trim();
-            if (rawFlagStatus === '1' || rawFlagStatus === '2' || rawFlagCancel === '1') continue;
+    for (const d of mergedDespesas) {
+      // Apenas pendentes reais (descarta qualquer item já liquidado ou cancelado/estornado)
+      if (d.liquidada) continue;
+      if (d.dataLiquidacao && String(d.dataLiquidacao).trim() !== '') continue;
+      const rawFlagStatus = String(d.raw?.fl_status_pdes ?? d.raw?.FL_STATUS_PDES ?? '').trim();
+      const rawFlagCancel = String(d.raw?.fl_cancelada_pdes ?? d.raw?.FL_CANCELADA_PDES ?? '').trim();
+      if (rawFlagStatus === '1' || rawFlagStatus === '2' || rawFlagCancel === '1') continue;
 
-            // Trava estrita de pertencimento ao condomínio consultado
-            const itemCondoId = String(d.idCondominio || condoId).trim();
-            if (itemCondoId !== condoId) continue;
+      // Trava estrita de pertencimento ao condomínio consultado
+      const itemCondoId = String(d.idCondominio || condoId).trim();
+      if (itemCondoId !== condoId) continue;
 
-            const venc = String(d.vencimento || '').trim();
-            if (!/^\d{4}-\d{2}-\d{2}$/.test(venc)) continue;
+      const venc = String(d.vencimento || '').trim();
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(venc)) continue;
 
-            // Filtro rigoroso de data conforme janela do dia útil + período escolhido de atrasadas
-            const inDayWindow = venc >= dayStart && venc <= dayEnd;
-            const inOverdueWindow = hasValidOverdueRange && venc >= ovStart && venc <= ovEnd;
-            if (!inDayWindow && !inOverdueWindow) continue;
+      // Filtro rigoroso de data conforme janela do dia útil + período escolhido de atrasadas
+      const inDayWindow = venc >= dayStart && venc <= dayEnd;
+      const inOverdueWindow = hasValidOverdueRange && venc >= ovStart && venc <= ovEnd;
+      if (!inDayWindow && !inOverdueWindow) continue;
 
-            const cleanDesp = String(d.idDespesa || '').replace(/^[pd]_/, '').split('_')[0].trim();
-            const cleanParc = String(d.idParcela || '').replace(/^[pd]_/, '').split('_')[0].trim();
-            const dedupeKey = `${condoId}:::${cleanParc || cleanDesp || d.id}`;
-            if (seenKeys.has(dedupeKey)) continue;
-            seenKeys.add(dedupeKey);
+      const cleanDesp = String(d.idDespesa || '').replace(/^[pd]_/, '').split('_')[0].trim();
+      const cleanParc = String(d.idParcela || '').replace(/^[pd]_/, '').split('_')[0].trim();
+      const dedupeKey = `${condoId}:::${cleanParc || cleanDesp || d.id}`;
+      if (seenKeys.has(dedupeKey)) continue;
+      seenKeys.add(dedupeKey);
 
-            const isRolloverNaoUtil = venc >= dayStart && venc < targetDate;
-            const rolloverLabel = isRolloverNaoUtil ? getNonBusinessDayShortLabel(venc) : undefined;
-            const isAtrasada = venc < dayStart;
-            const diasAtraso = isAtrasada ? diffIsoDateDays(venc, targetDate) : 0;
-            const hasValidId = isPositiveNumericId(cleanParc) || isPositiveNumericId(cleanDesp);
-            const valorNum = Number(d.valor) || 0;
+      const isRolloverNaoUtil = venc >= dayStart && venc < targetDate;
+      const rolloverLabel = isRolloverNaoUtil ? getNonBusinessDayShortLabel(venc) : undefined;
+      const isAtrasada = venc < dayStart;
+      const diasAtraso = isAtrasada ? diffIsoDateDays(venc, targetDate) : 0;
+      const hasValidId = isPositiveNumericId(cleanParc) || isPositiveNumericId(cleanDesp);
+      const valorNum = Number(d.valor) || 0;
 
-            let canLiquidate = true;
-            let blockedReason: string | undefined;
-            if (!hasValidId) {
-              canLiquidate = false;
-              blockedReason = 'Despesa sem ID numérico de despesa/parcela retornado pela Superlógica.';
-            } else if (valorNum <= 0) {
-              canLiquidate = false;
-              blockedReason = 'Despesa com valor zerado ou inválido para liquidação.';
-            }
+      let canLiquidate = true;
+      let blockedReason: string | undefined;
+      if (!hasValidId) {
+        canLiquidate = false;
+        blockedReason = 'Despesa sem ID numérico de despesa/parcela retornado pela Superlógica.';
+      } else if (valorNum <= 0) {
+        canLiquidate = false;
+        blockedReason = 'Despesa com valor zerado ou inválido para liquidação.';
+      }
 
-            const numeroCheque = String(d.raw?.nm_numero_ch ?? d.raw?.st_cheque_pdes ?? '').trim();
+      const numeroCheque = String(d.raw?.nm_numero_ch ?? d.raw?.st_cheque_pdes ?? '').trim();
 
-            allItems.push({
-              uid: `${condoId}::${cleanDesp || '0'}::${cleanParc || d.id}`,
-              idCondominio: condoId,
-              condominioNome: condoNome,
-              idDespesa: isPositiveNumericId(cleanDesp) ? cleanDesp : '',
-              idParcela: isPositiveNumericId(cleanParc) ? cleanParc : undefined,
-              fornecedor: (d.fornecedor || 'Fornecedor não informado').trim(),
-              descricao: (d.complemento || '').trim(),
-              contaContabil: (d.contaContabil || '').trim(),
-              descricaoConta: (d.descricaoConta || '').trim() || undefined,
-              numeroDocumento: (d.numeroDocumento || '').trim() || undefined,
-              vencimento: venc,
-              valor: valorNum,
-              valorOriginal: d.valorOriginal ?? valorNum,
-              valorDesconto: d.valorDesconto ?? 0,
-              valorJuros: d.valorJuros ?? 0,
-              valorMulta: d.valorMulta ?? 0,
-              formaPagamento: d.formaPagamento ? String(d.formaPagamento).trim() : '0',
-              idContaBancaria: d.idContaBancaria ? String(d.idContaBancaria).trim() : undefined,
-              descricaoContaBancaria: d.descricaoContaBancaria?.trim() || undefined,
-              numeroCheque: numeroCheque || undefined,
-              isAtrasada,
-              diasAtraso,
-              isRolloverNaoUtil,
-              rolloverLabel,
-              canLiquidate,
-              blockedReason,
-              despesa: {
-                ...d,
-                idCondominio: condoId,
-                idDespesa: isPositiveNumericId(cleanDesp) ? cleanDesp : d.idDespesa,
-                idParcela: isPositiveNumericId(cleanParc) ? cleanParc : d.idParcela,
-              },
-            });
-          }
-        } catch (err: any) {
-          lastError = err?.message || 'Erro ao consultar despesas pendentes.';
-        } finally {
-          processed += 1;
-          onProgress?.(processed, sortedCondos.length, condoNome);
+      allItems.push({
+        uid: `${condoId}::${cleanDesp || '0'}::${cleanParc || d.id}`,
+        idCondominio: condoId,
+        condominioNome: condoNome,
+        idDespesa: isPositiveNumericId(cleanDesp) ? cleanDesp : '',
+        idParcela: isPositiveNumericId(cleanParc) ? cleanParc : undefined,
+        fornecedor: (d.fornecedor || 'Fornecedor não informado').trim(),
+        descricao: (d.complemento || '').trim(),
+        contaContabil: (d.contaContabil || '').trim(),
+        descricaoConta: (d.descricaoConta || '').trim() || undefined,
+        numeroDocumento: (d.numeroDocumento || '').trim() || undefined,
+        vencimento: venc,
+        valor: valorNum,
+        valorOriginal: d.valorOriginal ?? valorNum,
+        valorDesconto: d.valorDesconto ?? 0,
+        valorJuros: d.valorJuros ?? 0,
+        valorMulta: d.valorMulta ?? 0,
+        formaPagamento: d.formaPagamento ? String(d.formaPagamento).trim() : '0',
+        idContaBancaria: d.idContaBancaria ? String(d.idContaBancaria).trim() : undefined,
+        descricaoContaBancaria: d.descricaoContaBancaria?.trim() || undefined,
+        numeroCheque: numeroCheque || undefined,
+        isAtrasada,
+        diasAtraso,
+        isRolloverNaoUtil,
+        rolloverLabel,
+        canLiquidate,
+        blockedReason,
+        despesa: {
+          ...d,
+          idCondominio: condoId,
+          idDespesa: isPositiveNumericId(cleanDesp) ? cleanDesp : d.idDespesa,
+          idParcela: isPositiveNumericId(cleanParc) ? cleanParc : d.idParcela,
+        },
+      });
+    }
+  };
+
+  const processCondoClient = async (condo: CondominioItem) => {
+    const condoId = String(condo.id).trim();
+    const condoNome = (condo.nome || `Condomínio #${condoId}`).trim();
+    try {
+      const rangeResponses = await Promise.all(
+        queryRanges.map((rg) =>
+          fetchDespesas(accessToken, condoId, {
+            comStatus: 'pendentes',
+            filtrarpor: 'vencimento',
+            dtInicio: rg.dtInicio,
+            dtFim: rg.dtFim,
+            forceRefresh: true,
+          })
+        )
+      );
+
+      const mergedDespesas: DespesaItem[] = [];
+      for (const res of rangeResponses) {
+        if (res.error && (!res.despesas || res.despesas.length === 0)) {
+          lastError = res.error;
         }
-      })
-    );
+        if (Array.isArray(res.despesas)) {
+          mergedDespesas.push(...res.despesas);
+        }
+      }
+      appendParsedDespesasForCondo(condo, mergedDespesas);
+    } catch (err: any) {
+      lastError = err?.message || 'Erro ao consultar despesas pendentes.';
+    } finally {
+      processed += 1;
+      onProgress?.(processed, sortedCondos.length, condoNome);
+    }
+  };
+
+  const callDespesasEdgeBatch = async (
+    batch: CondominioItem[]
+  ): Promise<{ supported: boolean; items?: Array<{ idCondominio: string; condominioNome: string; rawItems: any[]; erro?: string }> }> => {
+    const res = await fetch(`${baseUrl}?acao=despesas_lote`, {
+      method: 'POST',
+      headers: getSuperlogicaHeaders(accessToken),
+      body: JSON.stringify({
+        acao: 'despesas_lote',
+        condominios: batch.map((c) => ({ id: String(c.id).trim(), nome: (c.nome || `Condomínio #${c.id}`).trim() })),
+        ranges: apiRanges,
+        comStatus: 'pendentes',
+        filtrarpor: 'vencimento',
+        comParcelas: '1',
+      }),
+    });
+
+    const txt = await res.text();
+    let parsed: any = null;
+    try {
+      parsed = JSON.parse(txt);
+    } catch {
+      parsed = null;
+    }
+
+    if (
+      res.status === 404 ||
+      (res.status === 400 && (parsed?.code === 'INVALID_ACTION' || /não permitida/i.test(String(parsed?.error || ''))))
+    ) {
+      return { supported: false };
+    }
+    if (!res.ok || !parsed?.success || !Array.isArray(parsed?.items)) {
+      return { supported: true };
+    }
+    return { supported: true, items: parsed.items };
+  };
+
+  const ingestEdgeBatchResults = (
+    batch: CondominioItem[],
+    edgeItems: Array<{ idCondominio: string; condominioNome: string; rawItems: any[]; erro?: string }>
+  ) => {
+    const condoById = new Map(batch.map((c) => [String(c.id).trim(), c]));
+    for (const entry of edgeItems) {
+      const condoId = String(entry.idCondominio || '').trim();
+      const condo = condoById.get(condoId) || { id: condoId, nome: entry.condominioNome || `Condomínio #${condoId}` };
+      if (entry.erro && (!entry.rawItems || entry.rawItems.length === 0)) {
+        lastError = entry.erro;
+      }
+      const rawArr = Array.isArray(entry.rawItems) ? entry.rawItems : [];
+      if (rawArr.length > 0) {
+        const parsedList: DespesaItem[] = [];
+        rawArr.forEach((raw: any, idx: number) => {
+          parsedList.push(...parseApiDespesaRaw(raw, condoId, idx));
+        });
+        const localSeen = new Set<string>();
+        const deduped: DespesaItem[] = [];
+        for (const item of parsedList) {
+          const k = `${String(item.idCondominio || condoId).trim()}::${item.idParcela || item.idDespesa || item.id}`;
+          if (!localSeen.has(k)) {
+            localSeen.add(k);
+            deduped.push(item);
+          }
+        }
+        enrichSiblingParcelas(deduped);
+        appendParsedDespesasForCondo(condo, deduped);
+      }
+      processed += 1;
+      onProgress?.(processed, sortedCondos.length, condo.nome || `Condomínio #${condoId}`);
+    }
+  };
+
+  let remainingCondos = [...sortedCondos];
+
+  // 1. Tenta lote server-side na Edge Function (POST ?acao=despesas_lote) quando há múltiplos condomínios
+  if (remainingCondos.length > 1) {
+    const EDGE_BATCH_SIZE = 8;
+    const firstBatch = remainingCondos.slice(0, EDGE_BATCH_SIZE);
+    try {
+      const probe = await callDespesasEdgeBatch(firstBatch);
+      if (probe.supported && probe.items) {
+        ingestEdgeBatchResults(firstBatch, probe.items);
+        remainingCondos = remainingCondos.slice(EDGE_BATCH_SIZE);
+
+        const chunks: CondominioItem[][] = [];
+        for (let i = 0; i < remainingCondos.length; i += EDGE_BATCH_SIZE) {
+          chunks.push(remainingCondos.slice(i, i + EDGE_BATCH_SIZE));
+        }
+
+        let chunkCursor = 0;
+        const batchWorkers = Math.min(3, chunks.length);
+        const batchWorker = async () => {
+          while (true) {
+            const idx = chunkCursor++;
+            if (idx >= chunks.length) break;
+            const batch = chunks[idx];
+            const res = await callDespesasEdgeBatch(batch);
+            if (res.items) {
+              ingestEdgeBatchResults(batch, res.items);
+            } else {
+              for (const c of batch) {
+                await processCondoClient(c);
+              }
+            }
+          }
+        };
+        await Promise.all(Array.from({ length: batchWorkers }, () => batchWorker()));
+        remainingCondos = [];
+      }
+    } catch {
+      // Fallback transparente para Worker Pool contínuo no cliente
+    }
+  }
+
+  // 2. Fallback automático: Worker Pool contínuo (10 workers sem barreira de lotes fixos)
+  if (remainingCondos.length > 0) {
+    const workerCount = Math.max(1, Math.min(10, remainingCondos.length));
+    let cursor = 0;
+    const worker = async () => {
+      while (true) {
+        const idx = cursor++;
+        if (idx >= remainingCondos.length) break;
+        await processCondoClient(remainingCondos[idx]);
+      }
+    };
+    await Promise.all(Array.from({ length: workerCount }, () => worker()));
   }
 
   // Ordenação estrita: 1º Condomínio (ordem natural), 2º Vencimento (mais antigas primeiro), 3º Fornecedor
@@ -7369,95 +7517,101 @@ export async function syncRecorrenciaCompletaNaSuperlogica(
 }
 
 // ============================================================================
-// RELATÓRIO 004B: COMPOSIÇÃO DAS COBRANÇAS POR LIQUIDAÇÃO (FUNDO DE RESERVA / EXTRAORDINÁRIO)
+// RELATÓRIO 015A: RECEITAS E DESPESAS (POR PERÍODO E GRUPO DE SALDO)
 // ============================================================================
 
-export interface FetchRelatorio004BOptions {
-  mesAno: string; // Ex: "2026-10" ou "2026-09" (YYYY-MM)
-  grupoSaldo: GrupoSaldoRelatorio; // 'fundo_reserva' | 'extraordinario'
+export interface FetchRelatorio015AOptions {
+  dataInicioIso: string; // YYYY-MM-DD (ex: "2026-11-16")
+  dataFimIso: string; // YYYY-MM-DD (ex: "2026-12-15")
+  grupoSaldo: GrupoSaldoRelatorio; // 'fundo_reserva' | 'extraordinario' | 'ordinario'
   condominiosList: CondominioItem[];
+  somenteReceitas?: boolean;
   onProgress?: (processed: number, total: number, currentCondominioNome: string) => void;
-  onDebugSample?: (sample: { endpoint: string; status: number; raw: any; foundValue: number }) => void;
 }
 
+export interface FetchRelatorio004BOptions {
+  mesAno: string;
+  grupoSaldo: GrupoSaldoRelatorio;
+  condominiosList: CondominioItem[];
+  onProgress?: (processed: number, total: number, currentCondominioNome: string) => void;
+}
+
+const GRUPO_SALDO_META: Record<
+  GrupoSaldoRelatorio,
+  { id: string; nome: string; shortLabel: string }
+> = {
+  ordinario: { id: '1', nome: 'Ordinário', shortLabel: 'Ordinário' },
+  extraordinario: { id: '2', nome: 'Extraordinário (Taxa Extra)', shortLabel: 'Taxa Extra' },
+  fundo_reserva: { id: '3', nome: 'Fundo de Reserva', shortLabel: 'Fundo de Reserva' },
+};
+
 /**
- * Busca a arrecadação total por condomínio no mês selecionado
- * correspondente ao Relatório 004B (Composição das cobranças por liquidação)
- * para Fundo de Reserva ou Extraordinário.
+ * Consulta real do Relatório 015A - Receitas e Despesas na API Superlógica.
+ * Executa apenas as duas requisições verificadas por condomínio em paralelo:
+ *  1) cobranca/index (status=liquidadas&filtrarpor=liquidacao)
+ *  2) despesas (comStatus=liquidadas&filtrarpor=liquidacao)
  */
-export async function fetchRelatorio004BArrecadacao(
+export async function fetchRelatorio015AReceitasDespesas(
   accessToken: string,
-  options: FetchRelatorio004BOptions
+  options: FetchRelatorio015AOptions
 ): Promise<{
   items: RelatorioFundoReservaItem[];
   totalGeral: number;
+  totalReceitasGeral: number;
+  totalDespesasGeral: number;
+  totalSaldoGeral: number;
   totalCondominios: number;
-  debugLogs?: any[];
   error?: string;
 }> {
-  const { mesAno, grupoSaldo, condominiosList, onProgress, onDebugSample } = options;
+  const {
+    dataInicioIso,
+    dataFimIso,
+    grupoSaldo,
+    condominiosList,
+    somenteReceitas = false,
+    onProgress,
+  } = options;
   const baseUrl = getEdgeFunctionUrl();
+  const grupoMeta = GRUPO_SALDO_META[grupoSaldo] || GRUPO_SALDO_META.extraordinario;
 
-  // Determinar início e fim do mês
-  const [anoStr, mesStr] = mesAno.split('-');
-  const ano = parseInt(anoStr, 10) || new Date().getFullYear();
-  const mes = parseInt(mesStr, 10) || new Date().getMonth() + 1;
-  const targetMesAnoFormatted = `${String(mes).padStart(2, '0')}/${ano}`;
-  const dtInicioIso = `${ano}-${String(mes).padStart(2, '0')}-01`;
-  const ultimoDia = new Date(ano, mes, 0).getDate();
-  const dtFimIso = `${ano}-${String(mes).padStart(2, '0')}-${String(ultimoDia).padStart(2, '0')}`;
+  const parseIsoParts = (iso: string): { y: number; m: number; d: number } => {
+    const [yStr, mStr, dStr] = String(iso || '').split('-');
+    return {
+      y: parseInt(yStr, 10) || new Date().getFullYear(),
+      m: parseInt(mStr, 10) || 1,
+      d: parseInt(dStr, 10) || 1,
+    };
+  };
 
-  const dtInicioBr = `01/${String(mes).padStart(2, '0')}/${ano}`;
-  const dtFimBr = `${String(ultimoDia).padStart(2, '0')}/${String(mes).padStart(2, '0')}/${ano}`;
+  const ini = parseIsoParts(dataInicioIso);
+  const fim = parseIsoParts(dataFimIso);
 
-  // Formato MM/DD/AAAA (formato padrão Superlógica conforme Documentação Oficial)
-  const dtInicioUs = `${String(mes).padStart(2, '0')}/01/${ano}`;
-  const dtFimUs = `${String(mes).padStart(2, '0')}/${String(ultimoDia).padStart(2, '0')}/${ano}`;
+  const pad2 = (n: number) => String(n).padStart(2, '0');
+  const dtInicioIsoNorm = `${ini.y}-${pad2(ini.m)}-${pad2(ini.d)}`;
+  const dtFimIsoNorm = `${fim.y}-${pad2(fim.m)}-${pad2(fim.d)}`;
+  const dtInicioBr = `${pad2(ini.d)}/${pad2(ini.m)}/${ini.y}`;
+  const dtFimBr = `${pad2(fim.d)}/${pad2(fim.m)}/${fim.y}`;
+  // Formato padrão oficial da API Superlógica v2: MM/DD/AAAA
+  const dtInicioUs = `${pad2(ini.m)}/${pad2(ini.d)}/${ini.y}`;
+  const dtFimUs = `${pad2(fim.m)}/${pad2(fim.d)}/${fim.y}`;
+  const periodoLabel = `${dtInicioBr} a ${dtFimBr}`;
 
-  const grupoSaldoNome = grupoSaldo === 'fundo_reserva' ? 'Fundo de Reserva' : 'Extraordinário';
+  const round2 = (n: number) => Math.round((n + Number.EPSILON) * 100) / 100;
 
-  const isMatchingGrupoSaldo = (txt: any): boolean => {
-    if (!txt) return false;
-    const s = String(txt)
+  const normalizeText = (txt: any): string =>
+    String(txt || '')
       .normalize('NFD')
       .replace(/[\u0300-\u036f]/g, '')
       .toLowerCase()
       .trim();
-    if (!s) return false;
 
-    if (grupoSaldo === 'fundo_reserva') {
-      return (
-        s.includes('fundo de reserva') ||
-        s.includes('f. reserva') ||
-        s.includes('f.reserva') ||
-        s.includes('fundo reserva') ||
-        s.includes('taxa de reserva') ||
-        s.includes('fundo_reserva') ||
-        s.includes('f. de reserva') ||
-        s.includes('fdr') ||
-        s.includes('reserva')
-      );
-    } else {
-      return (
-        s.includes('extraordinari') ||
-        s.includes('fundo de obra') ||
-        s.includes('fundo obras') ||
-        s.includes('f.obra') ||
-        s.includes('f. obras') ||
-        s.includes('chamada de capital') ||
-        s.includes('taxa extra') ||
-        s.includes('cota extra') ||
-        s.includes('rateio extra') ||
-        s.includes('fundo de melhoria')
-      );
-    }
-  };
-
-  const parseNumberVal = (v: any): number => {
+  const parseSignedNumber = (v: any): number => {
     if (v === null || v === undefined || v === '') return 0;
-    if (typeof v === 'number') return isNaN(v) ? 0 : Math.abs(v);
-    const str = String(v).trim().replace('R$', '').trim();
+    if (typeof v === 'number') return Number.isFinite(v) ? v : 0;
+    let str = String(v).trim().replace(/R\$/gi, '').trim();
     if (!str) return 0;
+    const isParenNeg = /^\(.*\)$/.test(str);
+    if (isParenNeg) str = str.slice(1, -1);
     let cleaned = str.replace(/\s+/g, '');
     if (cleaned.includes(',') && cleaned.includes('.')) {
       if (cleaned.lastIndexOf(',') > cleaned.lastIndexOf('.')) {
@@ -7468,670 +7622,495 @@ export async function fetchRelatorio004BArrecadacao(
     } else if (cleaned.includes(',')) {
       cleaned = cleaned.replace(',', '.');
     }
+    cleaned = cleaned.replace(/[^0-9.-]/g, '');
     const num = parseFloat(cleaned);
-    return isNaN(num) ? 0 : Math.abs(num);
+    if (!Number.isFinite(num)) return 0;
+    return isParenNeg ? -Math.abs(num) : num;
   };
 
-  // Função para verificar se uma data pertence ao mês/ano selecionado
-  const isDateInTargetMonth = (dateStr: any): boolean => {
-    if (!dateStr || typeof dateStr !== 'string') return false;
-    const s = dateStr.trim();
+  const parseAbsNumber = (v: any): number => Math.abs(parseSignedNumber(v));
+
+  const parseSuperlogicaDateToIso = (dateStr: any): string | null => {
+    if (!dateStr || typeof dateStr !== 'string') return null;
+    const raw = dateStr.trim().split(/[T ]/)[0];
+    if (!raw) return null;
+    if (/^\d{4}-\d{2}-\d{2}$/.test(raw)) return raw;
+
+    const parts = raw.split('/');
+    if (parts.length !== 3) return null;
+    const p0 = parseInt(parts[0], 10);
+    const p1 = parseInt(parts[1], 10);
+    const p2 = parseInt(parts[2], 10);
+    if (!Number.isFinite(p0) || !Number.isFinite(p1) || !Number.isFinite(p2) || p2 < 1990) {
+      return null;
+    }
+
+    if (p0 > 12 && p1 >= 1 && p1 <= 12) return `${p2}-${pad2(p1)}-${pad2(p0)}`;
+    if (p1 > 12 && p0 >= 1 && p0 <= 12) return `${p2}-${pad2(p0)}-${pad2(p1)}`;
+    // Padrão Superlógica: MM/DD/YYYY
+    if (p0 >= 1 && p0 <= 12 && p1 >= 1 && p1 <= 31) return `${p2}-${pad2(p0)}-${pad2(p1)}`;
+    return null;
+  };
+
+  const isDateInRange = (dateStr: any): boolean => {
+    const iso = parseSuperlogicaDateToIso(dateStr);
+    if (!iso) return false;
+    return iso >= dtInicioIsoNorm && iso <= dtFimIsoNorm;
+  };
+
+  const matchesGrupoByText = (txt: any): boolean => {
+    const s = normalizeText(txt);
     if (!s) return false;
-
-    if (/^\d{4}-\d{2}/.test(s)) {
-      const [y, m] = s.split('-');
-      return parseInt(y, 10) === ano && parseInt(m, 10) === mes;
+    if (grupoSaldo === 'fundo_reserva') {
+      return (
+        s.includes('fundo de reserva') ||
+        s.includes('fundo reserva') ||
+        s.includes('f. reserva') ||
+        s.includes('f.reserva') ||
+        s.includes('f. de reserva') ||
+        s.includes('taxa de reserva') ||
+        s.includes('fundo_reserva') ||
+        /\bfdr\b/.test(s)
+      );
     }
-
-    const datePart = s.split(' ')[0] || s;
-    const parts = datePart.split('/');
-    if (parts.length === 3) {
-      const p0 = parseInt(parts[0], 10);
-      const p1 = parseInt(parts[1], 10);
-      const p2 = parseInt(parts[2], 10);
-
-      if (p2 === ano) {
-        if (p0 === mes || p1 === mes) return true;
-      }
-    } else if (parts.length === 2) {
-      const p0 = parseInt(parts[0], 10);
-      const p1 = parseInt(parts[1], 10);
-      if (p1 === ano && p0 === mes) return true;
+    if (grupoSaldo === 'extraordinario') {
+      return (
+        s.includes('extraordinari') ||
+        s.includes('taxa extra') ||
+        s.includes('cota extra') ||
+        s.includes('rateio extra') ||
+        s.includes('fundo de obra') ||
+        s.includes('fundo obras') ||
+        s.includes('f.obra') ||
+        s.includes('f. obras') ||
+        s.includes('chamada de capital') ||
+        s.includes('fundo de melhoria')
+      );
     }
+    return s === 'ordinario' || s.includes('ordinari') || s.includes('cota condominial');
+  };
+
+  const matchesGrupoSaldo = (params: {
+    idGrupoSaldo?: any;
+    nomeGrupoSaldo?: any;
+    descricao?: any;
+  }): boolean => {
+    const idGs = String(params.idGrupoSaldo ?? '').trim();
+    if (idGs) {
+      return idGs === grupoMeta.id;
+    }
+    const nomeGs = String(params.nomeGrupoSaldo ?? '').trim();
+    if (nomeGs && matchesGrupoByText(nomeGs)) return true;
+    const desc = String(params.descricao ?? '').trim();
+    if (desc && matchesGrupoByText(desc)) return true;
     return false;
   };
 
-  const parseReportResponseData = (data: any): { sum: number; details: any[]; format: string } => {
-    let sum = 0;
-    const details: any[] = [];
-    if (!data) return { sum: 0, details, format: 'vazio' };
-
-    // Caso 1: Tabela estruturada da Superlógica com colunas e linhas
-    if (data && typeof data === 'object' && Array.isArray(data.colunas)) {
-      const colunas: string[] = data.colunas.map((c: any) =>
-        typeof c === 'string' ? c : c?.nome || c?.label || c?.title || c?.descricao || String(c || '')
+  const extractArrayFromResponse = (data: any): any[] => {
+    if (!data) return [];
+    if (Array.isArray(data)) return data;
+    if (Array.isArray(data.data)) return data.data;
+    if (Array.isArray(data.itens)) return data.itens;
+    if (Array.isArray(data.cobrancas)) return data.cobrancas;
+    if (Array.isArray(data.despesas)) return data.despesas;
+    if (typeof data === 'object') {
+      const vals = Object.values(data).filter(
+        (v) => v && typeof v === 'object' && !Array.isArray(v)
       );
+      if (vals.length > 0 && !data.status && !data.error) return vals;
+    }
+    return [];
+  };
 
-      const matchingColIndices: number[] = [];
-      colunas.forEach((colName, idx) => {
-        if (isMatchingGrupoSaldo(colName)) {
-          matchingColIndices.push(idx);
+  const fetchJson = async (url: string): Promise<any> => {
+    const res = await fetch(url, {
+      method: 'GET',
+      headers: getSuperlogicaHeaders(accessToken),
+    });
+    const rawText = await res.text();
+    try {
+      return JSON.parse(rawText);
+    } catch {
+      return null;
+    }
+  };
+
+  const addContaResumo = (
+    map: Map<string, Relatorio015AContaResumo>,
+    contaCodigo: string,
+    descricao: string,
+    receita: number,
+    despesa: number
+  ) => {
+    const codeClean = String(contaCodigo || '').trim() || '-';
+    const descClean = String(descricao || '').trim() || codeClean;
+    const key = `${codeClean}::${normalizeText(descClean)}`;
+    const existing = map.get(key) || {
+      conta: codeClean,
+      descricao: descClean,
+      idGrupoSaldo: grupoMeta.id,
+      grupoSaldoNome: grupoMeta.nome,
+      receitas: 0,
+      despesas: 0,
+      saldo: 0,
+      quantidade: 0,
+    };
+    existing.receitas = round2(existing.receitas + receita);
+    existing.despesas = round2(existing.despesas + despesa);
+    existing.saldo = round2(existing.receitas - existing.despesas);
+    existing.quantidade += 1;
+    map.set(key, existing);
+  };
+
+  const MAX_PAGES = 20;
+
+  const processarCondominio = async (
+    cond: CondominioItem
+  ): Promise<RelatorioFundoReservaItem> => {
+    const idCond = String(cond.id).trim();
+    const contasMap = new Map<string, Relatorio015AContaResumo>();
+
+    const consultarReceitas = async () => {
+      const cobrancaById = new Map<string, any>();
+      const queryBase =
+        `acao=cobranca/index&idCondominio=${encodeURIComponent(idCond)}` +
+        `&status=liquidadas&filtrarpor=liquidacao` +
+        `&comDadosDasContasEReceitas=1&comComposicoes=1&apenasColunasPrincipais=0` +
+        `&dtInicio=${encodeURIComponent(dtInicioUs)}&dtFim=${encodeURIComponent(dtFimUs)}`;
+
+      for (let page = 1; page <= MAX_PAGES; page++) {
+        const data = await fetchJson(`${baseUrl}?${queryBase}&itensPorPagina=50&pagina=${page}`);
+        const list = extractArrayFromResponse(data);
+        if (list.length === 0) break;
+
+        let addedInPage = 0;
+        for (const item of list) {
+          const recbId = String(
+            item.id_recebimento_recb ??
+              item.ID_RECEBIMENTO_RECB ??
+              item.st_documento_recb ??
+              `${item.id_unidade_uni || ''}_${item.dt_vencimento_recb || ''}_${item.vl_liquidado_recb || ''}_${page}_${addedInPage}`
+          );
+          if (!cobrancaById.has(recbId)) {
+            cobrancaById.set(recbId, item);
+            addedInPage += 1;
+          }
         }
-      });
+        if (list.length < 50 || addedInPage === 0) break;
+      }
 
-      const unidadeIdx = colunas.findIndex((c) => /unidade|bloco|apto|imovel/i.test(c));
-      const docIdx = colunas.findIndex((c) => /documento|numero|num|recb|id/i.test(c));
-      const dataIdx = colunas.findIndex((c) => /liquidac|receb|pagto|data|venc/i.test(c));
+      let totalReceitas = 0;
+      const itens: Array<{
+        unidade: string;
+        documento: string;
+        dataLiquidacao: string;
+        descricao: string;
+        tipoOrigem: string;
+        valor: number;
+      }> = [];
 
-      // Verificar totais
-      if (data.totais) {
-        if (Array.isArray(data.totais)) {
-          for (const totalRow of data.totais) {
-            if (Array.isArray(totalRow)) {
-              for (const colIdx of matchingColIndices) {
-                const val = parseNumberVal(totalRow[colIdx]);
-                if (val > 0) sum += val;
-              }
-            } else if (totalRow && typeof totalRow === 'object') {
-              for (const [k, v] of Object.entries(totalRow)) {
-                if (isMatchingGrupoSaldo(k) || isMatchingGrupoSaldo((v as any)?.descricao)) {
-                  const val = parseNumberVal(typeof v === 'object' ? (v as any)?.valor ?? (v as any)?.total : v);
-                  if (val > 0) sum += val;
-                }
-              }
-            }
+      for (const item of cobrancaById.values()) {
+        if (item.dt_cancelamento_recb && String(item.dt_cancelamento_recb).trim() !== '') {
+          continue;
+        }
+
+        const dtRef = item.dt_liquidacao_recb || item.dt_recebimento_recb || item.dt_baixa_recb || '';
+        if (!dtRef || !isDateInRange(dtRef)) continue;
+
+        const vlLiquidadoTotal = parseAbsNumber(
+          item.vl_liquidado_recb ?? item.vl_total_recb ?? item.vl_emitido_recb ?? 0
+        );
+
+        const receitaApropriacao = item.receita_apropriacao || item.RECEITA_APROPRIACAO || [];
+        const composicoes =
+          item.COMPOSICAO ||
+          item.composicao ||
+          item.COMPOSICOES ||
+          item.composicoes ||
+          item.ITENS_COMPOSICAO ||
+          item.itens_composicao ||
+          item.ar_composicao ||
+          [];
+
+        const linhas: Array<{
+          conta: string;
+          desc: string;
+          idGs: string;
+          nomeGs: string;
+          valor: number;
+        }> = [];
+
+        if (Array.isArray(receitaApropriacao) && receitaApropriacao.length > 0) {
+          for (const ap of receitaApropriacao) {
+            const val = parseSignedNumber(
+              ap.total_receita ?? ap.TOTAL_RECEITA ?? ap.vl_total ?? ap.vl_valor ?? ap.vl_valor_rec ?? 0
+            );
+            if (Math.abs(val) < 0.001) continue;
+            linhas.push({
+              conta: String(ap.st_conta_cont || ap.ST_CONTA_CONT || '').trim(),
+              desc: String(
+                ap.st_descricao_cont || ap.ST_DESCRICAO_CONT || ap.st_descricao_rec || ap.descricao || ''
+              ).trim(),
+              idGs: String(ap.id_gruposaldo_gs ?? ap.ID_GRUPOSALDO_GS ?? '').trim(),
+              nomeGs: String(
+                ap.st_nomegruposaldo_gs ?? ap.ST_NOMEGRUPOSALDO_GS ?? ap.st_grupo_saldo ?? ''
+              ).trim(),
+              valor: val,
+            });
           }
-        } else if (typeof data.totais === 'object') {
-          for (const [k, v] of Object.entries(data.totais)) {
-            if (isMatchingGrupoSaldo(k)) {
-              const val = parseNumberVal(v);
-              if (val > 0) sum += val;
-            }
+        } else if (Array.isArray(composicoes) && composicoes.length > 0) {
+          for (const comp of composicoes) {
+            const val = parseSignedNumber(
+              comp.VL_LIQUIDADO_COMP ??
+                comp.vl_liquidado_comp ??
+                comp.VL_VALOR_COMP ??
+                comp.vl_valor_comp ??
+                comp.VL_TOTAL_COMP ??
+                comp.vl_total_comp ??
+                comp.VL_VALOR ??
+                comp.vl_valor ??
+                comp.total_receita ??
+                0
+            );
+            if (Math.abs(val) < 0.001) continue;
+            linhas.push({
+              conta: String(comp.st_conta_cont || comp.ST_CONTA_CONT || '').trim(),
+              desc: String(
+                comp.st_descricao_cont ||
+                  comp.ST_DESCRICAO_CONT ||
+                  comp.st_descricao_comp ||
+                  comp.ST_DESCRICAO_COMP ||
+                  comp.st_nome_plc ||
+                  comp.descricao ||
+                  ''
+              ).trim(),
+              idGs: String(comp.id_gruposaldo_gs ?? comp.ID_GRUPOSALDO_GS ?? '').trim(),
+              nomeGs: String(
+                comp.st_nomegruposaldo_gs ??
+                  comp.ST_NOMEGRUPOSALDO_GS ??
+                  comp.st_grupo_saldo ??
+                  comp.nm_grupo_saldo ??
+                  ''
+              ).trim(),
+              valor: val,
+            });
           }
+        } else if (vlLiquidadoTotal > 0) {
+          const mainDesc = `${item.st_label_recb || ''} ${item.st_observacao_recb || ''} ${item.nm_taxa_recb || ''} ${item.st_descricao_recb || ''}`.trim();
+          linhas.push({
+            conta: String(item.st_conta_cont || '').trim(),
+            desc: mainDesc || 'Cobrança',
+            idGs: String(item.id_gruposaldo_gs ?? '').trim(),
+            nomeGs: String(item.st_nomegruposaldo_gs ?? '').trim(),
+            valor: vlLiquidadoTotal,
+          });
+        }
+
+        for (const linha of linhas) {
+          if (
+            !matchesGrupoSaldo({
+              idGrupoSaldo: linha.idGs,
+              nomeGrupoSaldo: linha.nomeGs,
+              descricao: linha.desc,
+            })
+          ) {
+            continue;
+          }
+
+          const val = round2(linha.valor);
+          totalReceitas = round2(totalReceitas + val);
+          addContaResumo(contasMap, linha.conta, linha.desc, val, 0);
+          itens.push({
+            unidade: String(item.unidade || item.st_unidade_uni || item.id_unidade_uni || '-'),
+            documento: String(item.st_documento_recb || item.id_recebimento_recb || '-'),
+            dataLiquidacao: dtRef,
+            descricao: `${linha.conta ? `${linha.conta} - ` : ''}${linha.desc}`,
+            tipoOrigem: 'Receita',
+            valor: val,
+          });
         }
       }
 
-      // Processar linhas
-      const linhas = Array.isArray(data.linhas) ? data.linhas : Array.isArray(data.rows) ? data.rows : [];
-      let sumLinhas = 0;
-      for (const row of linhas) {
-        if (Array.isArray(row)) {
-          for (const colIdx of matchingColIndices) {
-            const val = parseNumberVal(row[colIdx]);
-            if (val > 0) {
-              sumLinhas += val;
-              details.push({
-                unidade: unidadeIdx >= 0 ? row[unidadeIdx] : '-',
-                documento: docIdx >= 0 ? row[docIdx] : '-',
-                dataLiquidacao: dataIdx >= 0 ? row[dataIdx] : '-',
-                descricao: colunas[colIdx],
-                tipoOrigem: 'relatorio_coluna_tabela',
-                valor: val,
+      return { totalReceitas, itens };
+    };
+
+    const consultarDespesas = async () => {
+      const seenDesp = new Set<string>();
+      const allDesp: any[] = [];
+      const queryBase =
+        `acao=despesas&idCondominio=${encodeURIComponent(idCond)}` +
+        `&comStatus=liquidadas&filtrarpor=liquidacao` +
+        `&dtInicio=${encodeURIComponent(dtInicioUs)}&dtFim=${encodeURIComponent(dtFimUs)}`;
+
+      for (let page = 1; page <= MAX_PAGES; page++) {
+        const data = await fetchJson(`${baseUrl}?${queryBase}&itensPorPagina=50&pagina=${page}`);
+        const list = extractArrayFromResponse(data);
+        if (list.length === 0) break;
+
+        let addedInPage = 0;
+        for (const d of list) {
+          const key = String(d.id_pagamentodespesa_pdes ?? d.id_despesa_des ?? d.id ?? `${page}_${addedInPage}`);
+          if (!seenDesp.has(key)) {
+            seenDesp.add(key);
+            allDesp.push(d);
+            addedInPage += 1;
+          }
+        }
+        if (list.length < 50 || addedInPage === 0) break;
+      }
+
+      let totalDespesas = 0;
+      const itens: Array<{
+        unidade: string;
+        documento: string;
+        dataLiquidacao: string;
+        descricao: string;
+        tipoOrigem: string;
+        valor: number;
+      }> = [];
+
+      for (const d of allDesp) {
+        const parcelas =
+          Array.isArray(d.despesa_parcela) && d.despesa_parcela.length > 0
+            ? d.despesa_parcela
+            : [d];
+
+        for (const p of parcelas) {
+          const dtRef =
+            p.dt_liquidacao_pdes ||
+            d.dt_liquidacao_pdes ||
+            p.dt_pagamento_pdes ||
+            d.dt_liquidacao_des ||
+            '';
+          if (dtRef && !isDateInRange(dtRef)) continue;
+
+          const valorFinal = Math.abs(
+            parseSignedNumber(
+              p.vl_valor_pdes ??
+                d.vl_valor_pdes ??
+                p.vl_liquidado_pdes ??
+                d.vl_liquidado_pdes ??
+                p.vl_total_des ??
+                d.vl_total_des ??
+                d.vl_valor_des ??
+                0
+            )
+          );
+
+          const rawAproSource = p.apropriacao ?? d.apropriacao ?? p.APROPRIACAO ?? d.APROPRIACAO;
+          const aprops: any[] = Array.isArray(rawAproSource)
+            ? rawAproSource
+            : rawAproSource && typeof rawAproSource === 'object'
+              ? Object.values(rawAproSource).filter((a) => a && typeof a === 'object')
+              : [];
+
+          if (aprops.length > 0) {
+            for (const ap of aprops) {
+              const conta = String(ap.st_conta_cont || ap.ST_CONTA_CONT || '').trim();
+              const desc = String(
+                ap.st_descricao_cont || ap.ST_DESCRICAO_CONT || ap.st_complemento_apro || ''
+              ).trim();
+              const idGs = String(ap.id_gruposaldo_gs ?? ap.ID_GRUPOSALDO_GS ?? '').trim();
+              const nomeGs = String(ap.st_nomegruposaldo_gs ?? ap.ST_NOMEGRUPOSALDO_GS ?? '').trim();
+              const especial = String(ap.fl_especial_apro ?? ap.FL_ESPECIAL_APRO ?? '0') === '1';
+              const rawVal = parseSignedNumber(ap.vl_valor_apro ?? ap.VL_VALOR_APRO ?? ap.vl_valor ?? 0);
+
+              let valPago = 0;
+              if (!especial && Math.abs(rawVal) <= 1.0001 && valorFinal > 0) {
+                // Na API Superlógica, vl_valor_apro <= 1 é proporção (ex: 1 = 100%, 0.64 = 64%)
+                const prop = Math.abs(rawVal) > 0 ? Math.abs(rawVal) : 1 / aprops.length;
+                valPago = round2(prop * valorFinal);
+              } else if (especial) {
+                valPago = 0;
+              } else if (Math.abs(rawVal) > 0) {
+                valPago = round2(Math.abs(rawVal));
+              } else if (valorFinal > 0) {
+                const prop = parseAbsNumber(ap.nm_proporcao_apro ?? ap.NM_PROPORCAO_APRO ?? 0);
+                const fator = prop > 0 ? (prop > 1 ? prop / 100 : prop) : 1 / aprops.length;
+                valPago = round2(valorFinal * fator);
+              }
+
+              if (valPago === 0) continue;
+
+              if (!matchesGrupoSaldo({ idGrupoSaldo: idGs, nomeGrupoSaldo: nomeGs, descricao: desc })) {
+                continue;
+              }
+
+              totalDespesas = round2(totalDespesas + valPago);
+              addContaResumo(contasMap, conta, desc, 0, valPago);
+              itens.push({
+                unidade: String(d.st_nome_con || d.st_fantasia_con || p.st_nome_con || '-'),
+                documento: String(d.st_documento_des || p.id_pagamentodespesa_pdes || d.id_despesa_des || '-'),
+                dataLiquidacao: dtRef,
+                descricao: `${conta ? `${conta} - ` : ''}${desc}${ap.st_complemento_apro ? ` (${ap.st_complemento_apro})` : ''}`,
+                tipoOrigem: 'Despesa',
+                valor: -valPago,
               });
             }
-          }
-        } else if (row && typeof row === 'object') {
-          for (const [k, v] of Object.entries(row)) {
-            if (isMatchingGrupoSaldo(k)) {
-              const val = parseNumberVal(v);
-              if (val > 0) {
-                sumLinhas += val;
-                details.push({
-                  unidade: row.unidade || row.st_unidade_uni || '-',
-                  documento: row.documento || row.st_documento_recb || '-',
-                  dataLiquidacao: row.data || row.dt_liquidacao_recb || '-',
-                  descricao: k,
-                  tipoOrigem: 'relatorio_linha_chave',
-                  valor: val,
-                });
-              }
+          } else if (valorFinal > 0) {
+            const conta = String(d.st_conta_cont || '').trim();
+            const desc = String(d.st_descricao_cont || d.st_complemento_des || '').trim();
+            if (
+              !matchesGrupoSaldo({
+                idGrupoSaldo: d.id_gruposaldo_gs,
+                nomeGrupoSaldo: d.st_nomegruposaldo_gs,
+                descricao: desc,
+              })
+            ) {
+              continue;
             }
-          }
-        }
-      }
-
-      if (sum === 0 && sumLinhas > 0) {
-        sum = sumLinhas;
-      }
-
-      if (sum > 0 || matchingColIndices.length > 0) {
-        return { sum, details, format: 'tabela_colunas_linhas' };
-      }
-    }
-
-    // Caso 2: Lista genérica de registros
-    let list: any[] = [];
-    if (Array.isArray(data)) list = data;
-    else if (Array.isArray(data?.data)) list = data.data;
-    else if (Array.isArray(data?.itens)) list = data.itens;
-    else if (Array.isArray(data?.linhas)) list = data.linhas;
-    else if (Array.isArray(data?.rows)) list = data.rows;
-    else if (Array.isArray(data?.cobrancas)) list = data.cobrancas;
-    else if (Array.isArray(data?.dados)) list = data.dados;
-    else if (Array.isArray(data?.grupos_saldo)) list = data.grupos_saldo;
-    else if (Array.isArray(data?.movimentacoes)) list = data.movimentacoes;
-    else if (data && typeof data === 'object') {
-      for (const [key, val] of Object.entries(data)) {
-        if (isMatchingGrupoSaldo(key)) {
-          const num = parseNumberVal(val);
-          if (num > 0) {
-            sum += num;
-            details.push({
-              unidade: '-',
-              documento: '-',
-              dataLiquidacao: '-',
-              descricao: key,
-              tipoOrigem: 'objeto_raiz_chave',
-              valor: num,
+            totalDespesas = round2(totalDespesas + valorFinal);
+            addContaResumo(contasMap, conta, desc, 0, valorFinal);
+            itens.push({
+              unidade: String(d.st_nome_con || '-'),
+              documento: String(d.st_documento_des || d.id_despesa_des || '-'),
+              dataLiquidacao: dtRef,
+              descricao: `${conta ? `${conta} - ` : ''}${desc}`,
+              tipoOrigem: 'Despesa',
+              valor: -valorFinal,
             });
           }
         }
       }
-      if (sum > 0) return { sum, details, format: 'objeto_raiz' };
-      const values = Object.values(data).filter((v) => v && typeof v === 'object' && !Array.isArray(v));
-      if (values.length > 0) list = values;
-    }
 
-    for (const item of list) {
-      if (!item) continue;
-      const desc =
-        item.ST_DESCRICAO_CONT ||
-        item.st_descricao_cont ||
-        item.NM_GRUPO_SALDO ||
-        item.nm_grupo_saldo ||
-        item.ST_GRUPO_SALDO ||
-        item.st_grupo_saldo ||
-        item.NM_CONTA_PLC ||
-        item.nm_conta_plc ||
-        item.ST_CONTA_CONT ||
-        item.st_conta_cont ||
-        item.ST_DESCRICAO_COMP ||
-        item.st_descricao_comp ||
-        item.ST_DESCRICAO_MOV ||
-        item.st_descricao_mov ||
-        item.DESCRICAO ||
-        item.descricao ||
-        item.GRUPO ||
-        item.grupo ||
-        item.NOME ||
-        item.nome ||
-        '';
+      return { totalDespesas, itens };
+    };
 
-      if (isMatchingGrupoSaldo(desc)) {
-        const val = parseNumberVal(
-          item.VL_VALOR ??
-          item.vl_valor ??
-          item.VL_LIQUIDADO ??
-          item.vl_liquidado ??
-          item.VL_TOTAL ??
-          item.vl_total ??
-          item.TOTAL_RECEITA ??
-          item.total_receita ??
-          item.TOTAL ??
-          item.total ??
-          item.VALOR ??
-          item.valor ??
-          item.VL_CREDITO_MOV ??
-          item.vl_credito_mov ??
-          0
-        );
+    const [recRes, despRes] = await Promise.all([
+      consultarReceitas().catch(() => ({ totalReceitas: 0, itens: [] as any[] })),
+      somenteReceitas
+        ? Promise.resolve({ totalDespesas: 0, itens: [] as any[] })
+        : consultarDespesas().catch(() => ({ totalDespesas: 0, itens: [] as any[] })),
+    ]);
 
-        if (val > 0) {
-          sum += val;
-          details.push({
-            unidade: item.ST_UNIDADE_UNI || item.st_unidade || item.id_unidade_uni || '-',
-            documento: item.ST_DOCUMENTO_RECB || item.id_recebimento_recb || item.id_movimentacao_mov || '-',
-            dataLiquidacao: item.DT_LIQUIDACAO_RECB || item.dt_liquidacao || item.dt_data_mov || '-',
-            descricao: desc,
-            tipoOrigem: 'item_desc',
-            valor: val,
-          });
-        }
-      } else if (typeof item === 'object') {
-        for (const [k, v] of Object.entries(item)) {
-          if (isMatchingGrupoSaldo(k)) {
-            const val = parseNumberVal(v);
-            if (val > 0) {
-              sum += val;
-              details.push({
-                unidade: item.unidade || item.ST_UNIDADE_UNI || item.st_unidade || '-',
-                documento: item.documento || item.ST_DOCUMENTO_RECB || '-',
-                dataLiquidacao: item.data || item.DT_LIQUIDACAO_RECB || '-',
-                descricao: k,
-                tipoOrigem: 'item_chave_casada',
-                valor: val,
-              });
-            }
-          }
-        }
-      }
-    }
+    const totalReceitas = round2(recRes.totalReceitas);
+    const totalDespesas = round2(despRes.totalDespesas);
+    const saldoPeriodo = round2(totalReceitas - totalDespesas);
 
-    return { sum, details, format: list.length > 0 ? 'lista_registros' : 'desconhecido' };
-  };
-
-  const debugSamples: any[] = [];
-
-  // Função para consultar a arrecadação de 1 condomínio específico com precisão de liquidação
-  const fetchArrecadacaoCondominio = async (
-    cond: CondominioItem
-  ): Promise<{ valor: number; itensDetalhados?: any[]; debug?: any }> => {
-    const idCond = String(cond.id).trim();
-    let totalArrecadado = 0;
-    let successfulDebug: any = null;
-    const matchedRecordsLog: any[] = [];
-
-    // =========================================================================
-    // NÍVEL 1: Relatórios Nativos da Superlógica (004B, 004, 025A, 002)
-    // =========================================================================
-    const relatorioUrls = [
-      `${baseUrl}?acao=relatorios/id/004B&ID_CONDOMINIO_COND=${encodeURIComponent(idCond)}&MES_INICIAL=selecionar&MES_INICIAL_INICIO=${encodeURIComponent(dtInicioUs)}&MES_INICIAL_FIM=${encodeURIComponent(dtFimUs)}&render=json&getId=1`,
-      `${baseUrl}?acao=relatorios/id/004B&ID_CONDOMINIO_COND=${encodeURIComponent(idCond)}&MES_INICIAL=selecionar&MES_INICIAL_INICIO=${encodeURIComponent(targetMesAnoFormatted)}&render=json&getId=1`,
-      `${baseUrl}?acao=relatorios/id/004&ID_CONDOMINIO_COND=${encodeURIComponent(idCond)}&MES_INICIAL=selecionar&MES_INICIAL_INICIO=${encodeURIComponent(dtInicioUs)}&MES_INICIAL_FIM=${encodeURIComponent(dtFimUs)}&render=json&getId=1`,
-      `${baseUrl}?acao=relatorios/id/025A&ID_CONDOMINIO_COND=${encodeURIComponent(idCond)}&MES_INICIAL=selecionar&MES_INICIAL_INICIO=${encodeURIComponent(dtInicioUs)}&render=json&getId=1`,
-    ];
-
-    for (const url of relatorioUrls) {
-      try {
-        const res = await fetch(url, {
-          method: 'GET',
-          headers: getSuperlogicaHeaders(accessToken),
-        });
-
-        const text = await res.text();
-        let data: any;
-        try {
-          data = JSON.parse(text);
-        } catch {
-          data = text;
-        }
-
-        const parsed = parseReportResponseData(data);
-
-        const debugInfo = {
-          nivel: '1_relatorios_nativos',
-          endpoint: url.split('?')[1] || url,
-          httpStatus: res.status,
-          formatoIdentificado: parsed.format,
-          valorEncontrado: parsed.sum,
-          totalCasados: parsed.details.length,
-          primeiroItemAmostra: parsed.details[0] || (typeof data === 'object' ? data : { raw: String(text).slice(0, 300) }),
-        };
-        debugSamples.push(debugInfo);
-
-        if (parsed.sum > 0) {
-          totalArrecadado = parsed.sum;
-          matchedRecordsLog.push(...parsed.details);
-          successfulDebug = debugInfo;
-          break;
-        }
-      } catch (err: any) {
-        debugSamples.push({ nivel: '1_relatorios_nativos', urlTenta: url.split('?')[1] || url, erro: err?.message || String(err) });
-      }
-    }
-
-    // =========================================================================
-    // NÍVEL 2: Cobranças Liquidadas com Apropriação e Composição
-    // =========================================================================
-    if (totalArrecadado === 0) {
-      const cobrancaUrls = [
-        `${baseUrl}?acao=cobranca/index&idCondominio=${encodeURIComponent(idCond)}&status=1&comDadosDasContasEReceitas=1&comComposicoes=1&comComposicao=1&comValoresAtualizados=1&apenasColunasPrincipais=0&itensPorPagina=500&pagina=1&dtLiquidacaoInicio=${encodeURIComponent(dtInicioUs)}&dtLiquidacaoFim=${encodeURIComponent(dtFimUs)}`,
-        `${baseUrl}?acao=cobranca/index&idCondominio=${encodeURIComponent(idCond)}&status=liquidada&comDadosDasContasEReceitas=1&comComposicoes=1&comComposicao=1&comValoresAtualizados=1&apenasColunasPrincipais=0&itensPorPagina=500&pagina=1&dtLiquidacaoInicio=${encodeURIComponent(dtInicioUs)}&dtLiquidacaoFim=${encodeURIComponent(dtFimUs)}`,
-        `${baseUrl}?acao=cobranca/index&idCondominio=${encodeURIComponent(idCond)}&status=1&comDadosDasContasEReceitas=1&comComposicoes=1&comComposicao=1&comValoresAtualizados=1&apenasColunasPrincipais=0&itensPorPagina=500&pagina=1&dtInicio=${encodeURIComponent(dtInicioUs)}&dtFim=${encodeURIComponent(dtFimUs)}`,
-        `${baseUrl}?acao=cobranca/index&idCondominio=${encodeURIComponent(idCond)}&status=liquidada&comDadosDasContasEReceitas=1&comComposicoes=1&comComposicao=1&comValoresAtualizados=1&apenasColunasPrincipais=0&itensPorPagina=500&pagina=1&dtLiquidacaoInicio=${encodeURIComponent(dtInicioBr)}&dtLiquidacaoFim=${encodeURIComponent(dtFimBr)}`,
-        `${baseUrl}?acao=cobranca/index&idCondominio=${encodeURIComponent(idCond)}&status=liquidada&comDadosDasContasEReceitas=1&comComposicoes=1&itensPorPagina=500&pagina=1`,
-        `${baseUrl}?acao=cobranca/index&idCondominio=${encodeURIComponent(idCond)}&status=liquidada&comComposicao=1&itensPorPagina=500&pagina=1`,
-      ];
-
-      for (const url of cobrancaUrls) {
-        try {
-          const res = await fetch(url, {
-            method: 'GET',
-            headers: getSuperlogicaHeaders(accessToken),
-          });
-
-          const text = await res.text();
-          let data: any;
-          try {
-            data = JSON.parse(text);
-          } catch {
-            data = text;
-          }
-
-          let rawList: any[] = [];
-          if (Array.isArray(data)) {
-            rawList = data;
-          } else if (Array.isArray(data?.data)) {
-            rawList = data.data;
-          } else if (Array.isArray(data?.cobrancas)) {
-            rawList = data.cobrancas;
-          } else if (Array.isArray(data?.itens)) {
-            rawList = data.itens;
-          } else if (data && typeof data === 'object') {
-            const values = Object.values(data).filter((v) => v && typeof v === 'object' && !Array.isArray(v));
-            if (values.length > 0) rawList = values;
-          }
-
-          let sumEndpoint = 0;
-          const matchedDetails: any[] = [];
-
-          for (const item of rawList) {
-            const dtLiquidacao =
-              item.dt_liquidacao_recb ||
-              item.dt_recebimento_recb ||
-              item.dt_credito_recb ||
-              item.dt_baixa_recb ||
-              '';
-
-            const dtVenc = item.dt_vencimento_recb || item.dt_competencia_recb || '';
-
-            // Se tem data de liquidação explícita, checar mês alvo
-            if (dtLiquidacao) {
-              if (!isDateInTargetMonth(dtLiquidacao)) {
-                continue;
-              }
-            } else if (dtVenc) {
-              // Se foi consultado com dtLiquidacaoInicio na URL e o status é liquidada/1
-              if (!isDateInTargetMonth(dtVenc)) {
-                continue;
-              }
-            }
-
-            // Ignorar boletos cancelados
-            if (item.dt_cancelamento_recb && String(item.dt_cancelamento_recb).trim() !== '') {
-              continue;
-            }
-
-            let itemMatchVal = 0;
-            let matchedDesc = '';
-            let matchedType = '';
-
-            // 1. Verificar receita_apropriacao (Apropriação contábil oficial)
-            const receitaApropriacao = item.receita_apropriacao || item.RECEITA_APROPRIACAO || [];
-            if (Array.isArray(receitaApropriacao) && receitaApropriacao.length > 0) {
-              for (const ap of receitaApropriacao) {
-                const desc =
-                  ap.st_descricao_cont ||
-                  ap.ST_DESCRICAO_CONT ||
-                  ap.st_conta_cont ||
-                  ap.ST_CONTA_CONT ||
-                  ap.st_descricao_rec ||
-                  ap.descricao ||
-                  '';
-
-                if (isMatchingGrupoSaldo(desc)) {
-                  const val = parseNumberVal(
-                    ap.total_receita ??
-                    ap.TOTAL_RECEITA ??
-                    ap.vl_total ??
-                    ap.vl_valor ??
-                    ap.vl_valor_rec ??
-                    0
-                  );
-                  if (val > 0) {
-                    itemMatchVal += val;
-                    matchedDesc = desc;
-                    matchedType = 'receita_apropriacao';
-                  }
-                }
-              }
-            }
-
-            // 2. Verificar composicao / composicoes
-            if (itemMatchVal === 0) {
-              const composicoes =
-                item.COMPOSICAO ||
-                item.composicao ||
-                item.COMPOSICOES ||
-                item.composicoes ||
-                item.ITENS_COMPOSICAO ||
-                item.itens_composicao ||
-                item.ITENS ||
-                item.itens ||
-                item.ar_composicao ||
-                [];
-
-              if (Array.isArray(composicoes) && composicoes.length > 0) {
-                for (const comp of composicoes) {
-                  const desc =
-                    comp.ST_DESCRICAO_COMP ||
-                    comp.st_descricao_comp ||
-                    comp.ST_DESCRICAO_CONT ||
-                    comp.st_descricao_cont ||
-                    comp.ST_GRUPO_SALDO ||
-                    comp.st_grupo_saldo ||
-                    comp.NM_GRUPO_SALDO ||
-                    comp.nm_grupo_saldo ||
-                    comp.DESCRICAO ||
-                    comp.descricao ||
-                    comp.st_nome_plc ||
-                    comp.ST_CONTA_CONT ||
-                    comp.st_conta_cont ||
-                    '';
-
-                  if (isMatchingGrupoSaldo(desc)) {
-                    const val = parseNumberVal(
-                      comp.VL_LIQUIDADO_COMP ??
-                      comp.vl_liquidado_comp ??
-                      comp.VL_VALOR_COMP ??
-                      comp.vl_valor_comp ??
-                      comp.VL_TOTAL_COMP ??
-                      comp.vl_total_comp ??
-                      comp.VL_VALOR ??
-                      comp.vl_valor ??
-                      comp.total_receita ??
-                      0
-                    );
-                    if (val > 0) {
-                      itemMatchVal += val;
-                      matchedDesc = desc;
-                      matchedType = 'composicao';
-                    }
-                  }
-                }
-              }
-            }
-
-            // 3. Verificar desconto_conta
-            if (itemMatchVal === 0) {
-              const descontoConta = item.desconto_conta || item.DESCONTO_CONTA || [];
-              if (Array.isArray(descontoConta) && descontoConta.length > 0) {
-                for (const dc of descontoConta) {
-                  const desc =
-                    dc.st_descricao_cont ||
-                    dc.ST_DESCRICAO_CONT ||
-                    dc.st_conta_cont ||
-                    dc.ST_CONTA_CONT ||
-                    dc.descricao ||
-                    '';
-
-                  if (isMatchingGrupoSaldo(desc)) {
-                    const val = parseNumberVal(
-                      dc.vl_valor ??
-                      dc.vl_total ??
-                      dc.total_receita ??
-                      dc.vl_liquidado ??
-                      0
-                    );
-                    if (val > 0) {
-                      itemMatchVal += val;
-                      matchedDesc = desc;
-                      matchedType = 'desconto_conta';
-                    }
-                  }
-                }
-              }
-            }
-
-            // 4. Se a própria cobrança tiver descrição correspondente
-            if (itemMatchVal === 0) {
-              const mainDesc = `${item.st_label_recb || ''} ${item.st_observacao_recb || ''} ${item.nm_taxa_recb || ''} ${item.st_descricao_recb || ''}`.trim();
-              if (isMatchingGrupoSaldo(mainDesc)) {
-                const val = parseNumberVal(
-                  item.vl_liquidado_recb ??
-                  item.vl_total_recb ??
-                  item.vl_emitido_recb ??
-                  0
-                );
-                if (val > 0) {
-                  itemMatchVal = val;
-                  matchedDesc = mainDesc;
-                  matchedType = 'cobranca_direta';
-                }
-              }
-            }
-
-            if (itemMatchVal > 0) {
-              sumEndpoint += itemMatchVal;
-              matchedDetails.push({
-                unidade: item.unidade || item.st_unidade_uni || item.id_unidade_uni || '-',
-                documento: item.st_documento_recb || item.id_recebimento_recb || '-',
-                dataLiquidacao: dtLiquidacao || item.dt_vencimento_recb || '-',
-                descricao: matchedDesc,
-                tipoOrigem: matchedType,
-                valor: itemMatchVal,
-              });
-            }
-          }
-
-          const endpointSummary = {
-            nivel: '2_cobrancas',
-            endpoint: url.split('?')[1] || url,
-            httpStatus: res.status,
-            totalItensRetornados: rawList.length,
-            totalItensCasados: matchedDetails.length,
-            valorEncontrado: sumEndpoint,
-            primeiroItemAmostra: rawList[0] ? { ...rawList[0] } : null,
-            amostraCasados: matchedDetails.slice(0, 5),
-          };
-          debugSamples.push(endpointSummary);
-
-          if (sumEndpoint > 0) {
-            totalArrecadado = sumEndpoint;
-            successfulDebug = endpointSummary;
-            matchedRecordsLog.push(...matchedDetails);
-            break;
-          }
-        } catch (err: any) {
-          debugSamples.push({ nivel: '2_cobrancas', urlTenta: url.split('?')[1] || url, erro: err?.message || String(err) });
-        }
-      }
-    }
-
-    // =========================================================================
-    // NÍVEL 3: Movimentações Bancárias / Caixa / Extrato
-    // =========================================================================
-    if (totalArrecadado === 0) {
-      const caixaUrls = [
-        `${baseUrl}?acao=caixa&idCondominio=${encodeURIComponent(idCond)}&dtInicio=${encodeURIComponent(dtInicioUs)}&dtFim=${encodeURIComponent(dtFimUs)}&tipoFiltroData=periodo&semSaldoInicial=0`,
-        `${baseUrl}?acao=caixa&idCondominio=${encodeURIComponent(idCond)}&dtInicio=${encodeURIComponent(dtInicioIso)}&dtFim=${encodeURIComponent(dtFimIso)}&tipoFiltroData=periodo&semSaldoInicial=0`,
-        `${baseUrl}?acao=caixa&idCondominio=${encodeURIComponent(idCond)}&dtInicio=${encodeURIComponent(dtInicioBr)}&dtFim=${encodeURIComponent(dtFimBr)}&tipoFiltroData=periodo&semSaldoInicial=0`,
-      ];
-
-      for (const url of caixaUrls) {
-        try {
-          const res = await fetch(url, {
-            method: 'GET',
-            headers: getSuperlogicaHeaders(accessToken),
-          });
-
-          const text = await res.text();
-          let data: any;
-          try {
-            data = JSON.parse(text);
-          } catch {
-            data = text;
-          }
-
-          let rawList: any[] = [];
-          if (Array.isArray(data)) rawList = data;
-          else if (Array.isArray(data?.data)) rawList = data.data;
-          else if (Array.isArray(data?.itens)) rawList = data.itens;
-          else if (Array.isArray(data?.movimentacoes)) rawList = data.movimentacoes;
-          else if (data && typeof data === 'object') {
-            const values = Object.values(data).filter((v) => v && typeof v === 'object' && !Array.isArray(v));
-            if (values.length > 0) rawList = values;
-          }
-
-          let sumCaixa = 0;
-          const matchedDetails: any[] = [];
-
-          for (const item of rawList) {
-            const dtMov = item.dt_data_mov || item.dt_movimentacao_mov || item.dt_liquidacao_recb || '';
-            if (dtMov && !isDateInTargetMonth(dtMov)) {
-              continue;
-            }
-
-            const desc =
-              item.ST_DESCRICAO_MOV ||
-              item.st_descricao_mov ||
-              item.ST_HISTORICO_MOV ||
-              item.st_historico_mov ||
-              item.ST_COMPLEMENTO_MOV ||
-              item.st_complemento_mov ||
-              item.NM_CATEGORIA_MOV ||
-              item.nm_categoria_mov ||
-              item.ST_DESCRICAO_CONT ||
-              item.st_descricao_cont ||
-              item.ST_GRUPO_SALDO ||
-              item.st_grupo_saldo ||
-              item.descricao ||
-              '';
-
-            if (isMatchingGrupoSaldo(desc)) {
-              const val = parseNumberVal(
-                item.VL_CREDITO_MOV ??
-                item.vl_credito_mov ??
-                item.VL_VALOR_MOV ??
-                item.vl_valor_mov ??
-                item.VL_CREDITO ??
-                item.vl_credito ??
-                item.VL_LIQUIDADO ??
-                item.vl_liquidado ??
-                0
-              );
-              if (val > 0) {
-                sumCaixa += val;
-                matchedDetails.push({
-                  unidade: item.st_unidade || item.id_unidade_uni || '-',
-                  documento: item.id_movimentacao_mov || item.st_documento_mov || '-',
-                  dataLiquidacao: dtMov,
-                  descricao: desc,
-                  tipoOrigem: 'caixa',
-                  valor: val,
-                });
-              }
-            }
-          }
-
-          const caixaSummary = {
-            nivel: '3_caixa',
-            endpoint: url.split('?')[1] || url,
-            httpStatus: res.status,
-            totalItensRetornados: rawList.length,
-            totalItensCasados: matchedDetails.length,
-            valorEncontrado: sumCaixa,
-            primeiroItemAmostra: rawList[0] ? { ...rawList[0] } : null,
-            amostraCasados: matchedDetails.slice(0, 5),
-          };
-          debugSamples.push(caixaSummary);
-
-          if (sumCaixa > 0) {
-            totalArrecadado = sumCaixa;
-            matchedRecordsLog.push(...matchedDetails);
-            successfulDebug = caixaSummary;
-            break;
-          }
-        } catch (err: any) {
-          debugSamples.push({ nivel: '3_caixa', urlTenta: url.split('?')[1] || url, erro: err?.message || String(err) });
-        }
-      }
-    }
+    const contasEncontradas = Array.from(contasMap.values()).sort((a, b) => {
+      const aIsRec = a.receitas !== 0 && a.despesas === 0;
+      const bIsRec = b.receitas !== 0 && b.despesas === 0;
+      if (aIsRec !== bIsRec) return aIsRec ? -1 : 1;
+      return (
+        a.conta.localeCompare(b.conta, 'pt-BR', { numeric: true }) ||
+        a.descricao.localeCompare(b.descricao, 'pt-BR')
+      );
+    });
 
     return {
-      valor: totalArrecadado,
-      itensDetalhados: matchedRecordsLog,
-      debug: successfulDebug,
+      idCondominio: idCond,
+      condominioNome: cond.nome || `Condomínio #${idCond}`,
+      cnpj: cond.cnpj || '',
+      mesSelecionado: periodoLabel,
+      periodoLabel,
+      grupoSaldo,
+      grupoSaldoNome: grupoMeta.nome,
+      valorTotalArrecadado: totalReceitas,
+      totalReceitas,
+      totalDespesas,
+      saldoPeriodo,
+      contasEncontradas,
+      itensDetalhados: [...recRes.itens, ...despRes.itens],
     };
   };
 
@@ -8139,46 +8118,1687 @@ export async function fetchRelatorio004BArrecadacao(
   const totalConds = condominiosList.length;
   let processed = 0;
 
-  // Lotes paralelos de 6 condomínios por vez para rapidez e estabilidade
-  const batchSize = 6;
+  const batchSize = 5;
   for (let i = 0; i < totalConds; i += batchSize) {
     const chunk = condominiosList.slice(i, i + batchSize);
-
-    const chunkResults = await Promise.all(
-      chunk.map(async (cond) => {
-        const { valor, itensDetalhados } = await fetchArrecadacaoCondominio(cond);
-        return {
-          idCondominio: String(cond.id),
-          condominioNome: cond.nome || `Condomínio #${cond.id}`,
-          cnpj: cond.cnpj || '',
-          mesSelecionado: targetMesAnoFormatted,
-          grupoSaldo,
-          grupoSaldoNome,
-          valorTotalArrecadado: valor,
-          itensDetalhados,
-        };
-      })
-    );
-
+    const chunkResults = await Promise.all(chunk.map((cond) => processarCondominio(cond)));
     results.push(...chunkResults);
     processed += chunk.length;
-
     if (onProgress) {
       const lastCond = chunk[chunk.length - 1];
       onProgress(Math.min(processed, totalConds), totalConds, lastCond?.nome || '');
     }
   }
 
-  // Ordenar alfabeticamente por condomínio
-  results.sort((a, b) => a.condominioNome.localeCompare(b.condominioNome, 'pt-BR'));
+  results.sort((a, b) => a.condominioNome.localeCompare(b.condominioNome, 'pt-BR', { numeric: true }));
 
-  const totalGeral = results.reduce((acc, curr) => acc + curr.valorTotalArrecadado, 0);
+  const totalReceitasGeral = round2(results.reduce((acc, c) => acc + (c.totalReceitas ?? c.valorTotalArrecadado ?? 0), 0));
+  const totalDespesasGeral = round2(results.reduce((acc, c) => acc + (c.totalDespesas ?? 0), 0));
+  const totalSaldoGeral = round2(totalReceitasGeral - totalDespesasGeral);
 
   return {
     items: results,
-    totalGeral,
+    totalGeral: totalReceitasGeral,
+    totalReceitasGeral,
+    totalDespesasGeral,
+    totalSaldoGeral,
     totalCondominios: results.length,
-    debugLogs: debugSamples,
+  };
+}
+
+/**
+ * Alias de compatibilidade legado (redireciona para o motor real 015A usando o mês completo).
+ */
+export async function fetchRelatorio004BArrecadacao(
+  accessToken: string,
+  options: FetchRelatorio004BOptions
+) {
+  const [anoStr, mesStr] = String(options.mesAno || '').split('-');
+  const ano = parseInt(anoStr, 10) || new Date().getFullYear();
+  const mes = parseInt(mesStr, 10) || new Date().getMonth() + 1;
+  const ultimoDia = new Date(ano, mes, 0).getDate();
+  const dataInicioIso = `${ano}-${String(mes).padStart(2, '0')}-01`;
+  const dataFimIso = `${ano}-${String(mes).padStart(2, '0')}-${String(ultimoDia).padStart(2, '0')}`;
+
+  return fetchRelatorio015AReceitasDespesas(accessToken, {
+    dataInicioIso,
+    dataFimIso,
+    grupoSaldo: options.grupoSaldo,
+    condominiosList: options.condominiosList,
+    onProgress: options.onProgress,
+  });
+}
+
+export interface FetchTaxaExtraOtimizadoOptions {
+  dataInicioIso: string; // YYYY-MM-DD
+  dataFimIso: string; // YYYY-MM-DD
+  condominiosList: CondominioItem[];
+  concurrency?: number; // padrão 10 no worker pool direto
+  preferEdgeBatch?: boolean; // padrão true (tenta lote na Edge Function e faz fallback automático)
+  signal?: AbortSignal;
+  onProgress?: (processed: number, total: number, currentNome: string, engine: 'edge_lote' | 'worker_pool_direto') => void;
+  onCondominioReady?: (item: RelatorioTaxaExtraTesteCondominio) => void;
+}
+
+/**
+ * Motor otimizado de consulta de Taxa Extra (Testes) — SEM cache.
+ * - Tenta primeiro processamento em lote na Edge Function (POST ?acao=relatorio_taxa_extra_lote).
+ * - Se a Edge Function ainda não estiver atualizada, faz fallback transparente para Worker Pool contínuo (10 workers).
+ * - Usa itensPorPagina=200 (com detecção segura de teto 50/100), apenasColunasPrincipais=1 (com fallback automático),
+ *   retry/backoff em HTTP 429/5xx, streaming progressivo por condomínio, separação de múltiplos tipos de Taxa Extra
+ *   e identificação automática de Salão, Aluguéis, Garagem e Áreas Comuns (1.3.*).
+ */
+export async function fetchRelatorioTaxaExtraOtimizado(
+  accessToken: string,
+  options: FetchTaxaExtraOtimizadoOptions
+): Promise<RelatorioTaxaExtraTesteResumo> {
+  const startedAt = performance.now();
+  const baseUrl = getEdgeFunctionUrl();
+  const {
+    dataInicioIso,
+    dataFimIso,
+    condominiosList,
+    concurrency = 10,
+    preferEdgeBatch = true,
+    signal,
+    onProgress,
+    onCondominioReady,
+  } = options;
+
+  const isoToUs = (iso: string): string => {
+    const [y, m, d] = String(iso || '').split('-');
+    if (!y || !m || !d) return iso;
+    return `${m.padStart(2, '0')}/${d.padStart(2, '0')}/${y}`;
+  };
+
+  const dtInicioUs = isoToUs(dataInicioIso);
+  const dtFimUs = isoToUs(dataFimIso);
+
+  const round2 = (n: number): number => Math.round((Number(n || 0) + Number.EPSILON) * 100) / 100;
+
+  const normTxt = (v: any): string =>
+    String(v ?? '')
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .toLowerCase()
+      .replace(/\s+/g, ' ')
+      .trim();
+
+  const parseSigned = (v: any): number => {
+    if (typeof v === 'number') return Number.isFinite(v) ? v : 0;
+    if (v === null || v === undefined) return 0;
+    const s = String(v).trim();
+    if (!s) return 0;
+    const clean = s.replace(/R\$/gi, '').replace(/\s+/g, '');
+    if (clean.includes(',') && clean.includes('.')) {
+      const lastComma = clean.lastIndexOf(',');
+      const lastDot = clean.lastIndexOf('.');
+      const num =
+        lastComma > lastDot
+          ? parseFloat(clean.replace(/\./g, '').replace(',', '.'))
+          : parseFloat(clean.replace(/,/g, ''));
+      return Number.isFinite(num) ? num : 0;
+    }
+    if (clean.includes(',')) {
+      const num = parseFloat(clean.replace(',', '.'));
+      return Number.isFinite(num) ? num : 0;
+    }
+    const num = parseFloat(clean);
+    return Number.isFinite(num) ? num : 0;
+  };
+
+  const parseDateIso = (raw: any): string | null => {
+    const s = String(raw || '').trim();
+    if (!s) return null;
+    const iso = s.match(/^(\d{4})-(\d{2})-(\d{2})/);
+    if (iso) return `${iso[1]}-${iso[2]}-${iso[3]}`;
+    const sl = s.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})/);
+    if (sl) {
+      const a = parseInt(sl[1], 10);
+      const b = parseInt(sl[2], 10);
+      const y = sl[3];
+      if (a > 12) return `${y}-${String(b).padStart(2, '0')}-${String(a).padStart(2, '0')}`;
+      if (b > 12) return `${y}-${String(a).padStart(2, '0')}-${String(b).padStart(2, '0')}`;
+      return `${y}-${String(a).padStart(2, '0')}-${String(b).padStart(2, '0')}`;
+    }
+    return null;
+  };
+
+  const isDateInRange = (raw: any): boolean => {
+    const iso = parseDateIso(raw);
+    return Boolean(iso && iso >= dataInicioIso && iso <= dataFimIso);
+  };
+
+  const extractArr = (data: any): any[] => {
+    if (!data) return [];
+    if (Array.isArray(data)) return data;
+    if (Array.isArray(data.data)) return data.data;
+    if (Array.isArray(data.itens)) return data.itens;
+    if (Array.isArray(data.cobrancas)) return data.cobrancas;
+    if (typeof data === 'object') {
+      const vals = Object.values(data).filter((v) => v && typeof v === 'object' && !Array.isArray(v));
+      if (vals.length > 0 && !data.status && !data.error) return vals;
+    }
+    return [];
+  };
+
+  const canonicalTipoKey = (label: string): string =>
+    normTxt(label)
+      .replace(/[-–—:/.,]+/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+
+  const extractMesVencimento = (item: any, desc?: string): string => {
+    const rawVenc =
+      item?.dt_vencimento_recb ||
+      item?.DT_VENCIMENTO_RECB ||
+      item?.dt_venc_recb ||
+      item?.dt_competencia_recb ||
+      '';
+    const iso = parseDateIso(rawVenc);
+    if (iso) {
+      const [yyyy, mm] = iso.split('-');
+      if (yyyy && mm) return `${mm}/${yyyy}`;
+    }
+    const rawDesc = String(desc || '');
+    const m = rawDesc.match(/(?<![\d/])(0?[1-9]|1[0-2])\s*\/\s*(20\d{2})/);
+    if (m) {
+      return `${String(m[1]).padStart(2, '0')}/${m[2]}`;
+    }
+    return '';
+  };
+
+  const mesVencToSortKey = (mesVenc?: string): string => {
+    const m = String(mesVenc || '').match(/^(\d{2})\/(\d{4})$/);
+    return m ? `${m[2]}-${m[1]}` : '0000-00';
+  };
+
+  const sortTiposTaxaExtra = (list: TaxaExtraTipoResumo[]): TaxaExtraTipoResumo[] => {
+    const groupTotals = new Map<string, number>();
+    for (const t of list) {
+      const k = canonicalTipoKey(t.tipo);
+      groupTotals.set(k, (groupTotals.get(k) || 0) + Math.abs(t.valor));
+    }
+    return [...list].sort((a, b) => {
+      const ka = canonicalTipoKey(a.tipo);
+      const kb = canonicalTipoKey(b.tipo);
+      if (ka !== kb) {
+        const diffGroup = (groupTotals.get(kb) || 0) - (groupTotals.get(ka) || 0);
+        if (Math.abs(diffGroup) > 0.001) return diffGroup;
+        return a.tipo.localeCompare(b.tipo, 'pt-BR');
+      }
+      const sortMonth = mesVencToSortKey(b.mesVencimento).localeCompare(mesVencToSortKey(a.mesVencimento));
+      if (sortMonth !== 0) return sortMonth;
+      return Math.abs(b.valor) - Math.abs(a.valor);
+    });
+  };
+
+  const normalizeTipoLabel = (desc: string, complemento?: string): string => {
+    let base = String(desc || '').replace(/\s+/g, ' ').trim();
+    const comp = String(complemento || '').replace(/\s+/g, ' ').trim();
+    base = base
+      .replace(/\(\s*venc\.?\s*\d{1,2}\s*\/\s*\d{2,4}\s*\)/gi, '')
+      .replace(/(?:[-–—]\s*)?(?:ref\.?|comp\.?)?\s*(?<![\d/])(?:0?[1-9]|1[0-2])\s*\/\s*20\d{2}\s*$/i, '')
+      .replace(/\s+/g, ' ')
+      .replace(/[-–—:]\s*$/, '')
+      .trim();
+    if (!base) base = String(desc || '').trim() || 'Sem descrição';
+    if (
+      comp &&
+      normTxt(base) === 'taxa extra' &&
+      !/^(?:0?[1-9]|1[0-2])\s*\/\s*20\d{2}$/.test(comp) &&
+      !normTxt(base).includes(normTxt(comp))
+    ) {
+      const cleanComp = comp
+        .replace(/\(\s*venc\.?\s*\d{1,2}\s*\/\s*\d{2,4}\s*\)/gi, '')
+        .replace(/(?:[-–—]\s*)?(?:ref\.?|comp\.?)?\s*(?<![\d/])(?:0?[1-9]|1[0-2])\s*\/\s*20\d{2}\s*$/i, '')
+        .trim();
+      if (cleanComp.length >= 3 && cleanComp.length <= 60) {
+        return `${base} — ${cleanComp}`;
+      }
+    }
+    return base;
+  };
+
+  const matchesTaxaExtraText = (txt: string): boolean => {
+    const s = normTxt(txt);
+    if (!s) return false;
+    return (
+      s.includes('extraordinari') ||
+      s.includes('taxa extra') ||
+      s.includes('cota extra') ||
+      s.includes('rateio extra') ||
+      s.includes('fundo de obra') ||
+      s.includes('fundo obras') ||
+      s.includes('f.obra') ||
+      s.includes('f. obras') ||
+      s.includes('chamada de capital') ||
+      s.includes('fundo de melhoria')
+    );
+  };
+
+  const classifySpecialReceipt = (
+    conta: string,
+    desc: string
+  ): { categoria: OutraReceitaCategoria; categoriaLabel: string } | null => {
+    const s = normTxt(desc);
+    const isConta13 = /^1\.3(?:\.|$)/.test(conta.trim());
+    if (
+      s.includes('salao') ||
+      s.includes('festa') ||
+      s.includes('churrasq') ||
+      s.includes('gourmet') ||
+      s.includes('quadra') ||
+      s.includes('auditorio') ||
+      s.includes('piscina') ||
+      s.includes('academia') ||
+      s.includes('area comum') ||
+      s.includes('espaco')
+    ) {
+      return { categoria: 'salao_espacos', categoriaLabel: 'Salão / Espaços' };
+    }
+    if (s.includes('garagem') || s.includes('vaga') || s.includes('estacionamento')) {
+      return { categoria: 'garagem_vagas', categoriaLabel: 'Garagem / Vagas' };
+    }
+    if (
+      s.includes('alug') ||
+      s.includes('locac') ||
+      s.includes('deposito') ||
+      s.includes('banner') ||
+      s.includes('publicitari') ||
+      s.includes('antena') ||
+      s.includes('minimercado') ||
+      s.includes('mini mercado') ||
+      s.includes('lavanderia') ||
+      s.includes('mudanca')
+    ) {
+      return { categoria: 'alugueis_locacoes', categoriaLabel: 'Aluguéis / Locações' };
+    }
+    if (isConta13) {
+      return { categoria: 'outras_1_3', categoriaLabel: 'Outras Receitas (1.3.*)' };
+    }
+    return null;
+  };
+
+  const sleep = (ms: number) =>
+    new Promise<void>((resolve, reject) => {
+      if (signal?.aborted) {
+        reject(new DOMException('Consulta cancelada.', 'AbortError'));
+        return;
+      }
+      const timer = setTimeout(() => resolve(), ms);
+      signal?.addEventListener(
+        'abort',
+        () => {
+          clearTimeout(timer);
+          reject(new DOMException('Consulta cancelada.', 'AbortError'));
+        },
+        { once: true }
+      );
+    });
+
+  const fetchJsonWithRetry = async (
+    url: string
+  ): Promise<{ ok: boolean; status: number; data: any; retries: number; error?: string; errorDetail?: string }> => {
+    const maxRetries = 3;
+    let retries = 0;
+    for (let attempt = 0; attempt <= maxRetries; attempt++) {
+      if (signal?.aborted) {
+        throw new DOMException('Consulta cancelada.', 'AbortError');
+      }
+      try {
+        const res = await fetch(url, {
+          method: 'GET',
+          headers: getSuperlogicaHeaders(accessToken),
+          signal,
+        });
+        if ((res.status === 429 || res.status >= 500) && attempt < maxRetries) {
+          retries++;
+          const waitMs = Math.min(2500, 400 * Math.pow(2, attempt) + Math.floor(Math.random() * 200));
+          await sleep(waitMs);
+          continue;
+        }
+        const txt = await res.text();
+        if (!res.ok) {
+          return {
+            ok: false,
+            status: res.status,
+            data: null,
+            retries,
+            error: `HTTP ${res.status}`,
+            errorDetail: txt.slice(0, 400),
+          };
+        }
+        try {
+          return { ok: true, status: res.status, data: JSON.parse(txt), retries };
+        } catch {
+          return { ok: true, status: res.status, data: null, retries };
+        }
+      } catch (e: any) {
+        if (e?.name === 'AbortError' || signal?.aborted) {
+          throw e;
+        }
+        if (attempt < maxRetries) {
+          retries++;
+          const waitMs = Math.min(2500, 400 * Math.pow(2, attempt) + Math.floor(Math.random() * 200));
+          await sleep(waitMs);
+          continue;
+        }
+        return {
+          ok: false,
+          status: 0,
+          data: null,
+          retries,
+          error: e?.message || 'Erro de rede',
+          errorDetail: e?.message || 'Erro de rede',
+        };
+      }
+    }
+    return { ok: false, status: 0, data: null, retries, error: 'Falha após retentativas' };
+  };
+
+  const processCondoClient = async (cond: CondominioItem): Promise<RelatorioTaxaExtraTesteCondominio> => {
+    const idCond = String(cond.id).trim();
+    const MAX_PAGES = 25;
+    // Superlógica cobranca/index aceita no máximo 50 itens por página
+    const REQ_PAGE_SIZE = 50;
+    let pagesFetched = 0;
+    let retries = 0;
+
+    const fetchCondoPages = async () => {
+      const cobrancaById = new Map<string, any>();
+      const queryBase =
+        `acao=cobranca/index&idCondominio=${encodeURIComponent(idCond)}` +
+        `&status=liquidadas&filtrarpor=liquidacao` +
+        `&comDadosDasContasEReceitas=1&comComposicoes=1&apenasColunasPrincipais=0` +
+        `&dtInicio=${encodeURIComponent(dtInicioUs)}&dtFim=${encodeURIComponent(dtFimUs)}`;
+
+      let lastStatus = 200;
+      for (let page = 1; page <= MAX_PAGES; page++) {
+        const r = await fetchJsonWithRetry(`${baseUrl}?${queryBase}&itensPorPagina=${REQ_PAGE_SIZE}&pagina=${page}`);
+        pagesFetched++;
+        retries += r.retries;
+        lastStatus = r.status;
+        if (!r.ok) {
+          return {
+            cobrancaById,
+            httpStatus: r.status,
+            error: r.error || `HTTP ${r.status}`,
+            errorDetail: r.errorDetail,
+          };
+        }
+        const list = extractArr(r.data);
+        if (list.length === 0) break;
+
+        let added = 0;
+        for (const item of list) {
+          const recbId = String(
+            item.id_recebimento_recb ??
+              item.ID_RECEBIMENTO_RECB ??
+              item.st_documento_recb ??
+              `${item.id_unidade_uni || ''}_${item.dt_vencimento_recb || ''}_${item.vl_liquidado_recb || ''}_${page}_${added}`
+          );
+          if (!cobrancaById.has(recbId)) {
+            cobrancaById.set(recbId, item);
+            added++;
+          }
+        }
+        if (list.length < REQ_PAGE_SIZE || added === 0) break;
+      }
+      return {
+        cobrancaById,
+        httpStatus: lastStatus,
+        error: undefined as string | undefined,
+        errorDetail: undefined as string | undefined,
+      };
+    };
+
+    const fetched = await fetchCondoPages();
+
+    const tiposMap = new Map<string, TaxaExtraTipoResumo>();
+    const especiaisMap = new Map<string, OutraReceitaEspecialResumo>();
+    const todasMap = new Map<string, ContaAuditoriaItem>();
+    let totalTaxaExtra = 0;
+    let totalOutrasEspeciais = 0;
+    let cobrancasNoPeriodo = 0;
+
+    if (!fetched.error) {
+      for (const item of fetched.cobrancaById.values()) {
+        if (item.dt_cancelamento_recb && String(item.dt_cancelamento_recb).trim() !== '') continue;
+        const dtRef = item.dt_liquidacao_recb || item.dt_recebimento_recb || item.dt_baixa_recb || '';
+        if (!dtRef || !isDateInRange(dtRef)) continue;
+        cobrancasNoPeriodo++;
+
+        const vlLiq = Math.abs(parseSigned(item.vl_liquidado_recb ?? item.vl_total_recb ?? item.vl_emitido_recb ?? 0));
+        const receitaApropriacao = item.receita_apropriacao || item.RECEITA_APROPRIACAO || [];
+        const composicoes =
+          item.COMPOSICAO ||
+          item.composicao ||
+          item.COMPOSICOES ||
+          item.composicoes ||
+          item.ITENS_COMPOSICAO ||
+          item.itens_composicao ||
+          item.ar_composicao ||
+          [];
+
+        const linhas: Array<{
+          conta: string;
+          desc: string;
+          complemento: string;
+          idGs: string;
+          nomeGs: string;
+          valor: number;
+          origemEstrutura: 'receita_apropriacao' | 'composicoes' | 'cobranca_raiz';
+        }> = [];
+
+        if (Array.isArray(receitaApropriacao) && receitaApropriacao.length > 0) {
+          for (const ap of receitaApropriacao) {
+            const val = parseSigned(ap.total_receita ?? ap.TOTAL_RECEITA ?? ap.vl_total ?? ap.vl_valor ?? ap.vl_valor_rec ?? 0);
+            if (Math.abs(val) < 0.001) continue;
+            linhas.push({
+              conta: String(ap.st_conta_cont || ap.ST_CONTA_CONT || '').trim(),
+              desc: String(ap.st_descricao_cont || ap.ST_DESCRICAO_CONT || ap.st_descricao_rec || ap.descricao || '').trim(),
+              complemento: String(ap.st_complemento_rec || ap.ST_COMPLEMENTO_REC || ap.st_complemento_comp || '').trim(),
+              idGs: String(ap.id_gruposaldo_gs ?? ap.ID_GRUPOSALDO_GS ?? '').trim(),
+              nomeGs: String(ap.st_nomegruposaldo_gs ?? ap.ST_NOMEGRUPOSALDO_GS ?? ap.st_grupo_saldo ?? '').trim(),
+              valor: val,
+              origemEstrutura: 'receita_apropriacao',
+            });
+          }
+        } else if (Array.isArray(composicoes) && composicoes.length > 0) {
+          for (const comp of composicoes) {
+            const val = parseSigned(
+              comp.VL_LIQUIDADO_COMP ??
+                comp.vl_liquidado_comp ??
+                comp.VL_VALOR_COMP ??
+                comp.vl_valor_comp ??
+                comp.VL_TOTAL_COMP ??
+                comp.vl_total_comp ??
+                comp.VL_VALOR ??
+                comp.vl_valor ??
+                comp.total_receita ??
+                0
+            );
+            if (Math.abs(val) < 0.001) continue;
+            linhas.push({
+              conta: String(comp.st_conta_cont || comp.ST_CONTA_CONT || '').trim(),
+              desc: String(
+                comp.st_descricao_cont ||
+                  comp.ST_DESCRICAO_CONT ||
+                  comp.st_descricao_comp ||
+                  comp.ST_DESCRICAO_COMP ||
+                  comp.st_nome_plc ||
+                  comp.descricao ||
+                  ''
+              ).trim(),
+              complemento: String(comp.st_complemento_comp || comp.ST_COMPLEMENTO_COMP || comp.st_complemento_rec || '').trim(),
+              idGs: String(comp.id_gruposaldo_gs ?? comp.ID_GRUPOSALDO_GS ?? '').trim(),
+              nomeGs: String(
+                comp.st_nomegruposaldo_gs ?? comp.ST_NOMEGRUPOSALDO_GS ?? comp.st_grupo_saldo ?? comp.nm_grupo_saldo ?? ''
+              ).trim(),
+              valor: val,
+              origemEstrutura: 'composicoes',
+            });
+          }
+        } else if (vlLiq > 0) {
+          const mainDesc = `${item.st_label_recb || ''} ${item.st_observacao_recb || ''} ${item.nm_taxa_recb || ''} ${item.st_descricao_recb || ''}`.trim();
+          linhas.push({
+            conta: String(item.st_conta_cont || '').trim(),
+            desc: mainDesc || 'Cobrança',
+            complemento: '',
+            idGs: String(item.id_gruposaldo_gs ?? '').trim(),
+            nomeGs: String(item.st_nomegruposaldo_gs ?? '').trim(),
+            valor: vlLiq,
+            origemEstrutura: 'cobranca_raiz',
+          });
+        }
+
+        for (const linha of linhas) {
+          const val = round2(linha.valor);
+          let matchMotivo: TaxaExtraMatchMotivo | undefined;
+          if (linha.idGs === '2') {
+            matchMotivo = 'id_gruposaldo_2';
+          } else if (!linha.idGs && linha.nomeGs && matchesTaxaExtraText(linha.nomeGs)) {
+            matchMotivo = 'nome_grupo_extraordinario';
+          } else if (!linha.idGs && matchesTaxaExtraText(linha.desc)) {
+            matchMotivo = 'texto_fallback';
+          }
+
+          const especial = !matchMotivo ? classifySpecialReceipt(linha.conta, `${linha.desc} ${linha.complemento}`) : null;
+          const classificacao: ContaAuditoriaItem['classificacao'] = matchMotivo
+            ? 'taxa_extra'
+            : especial
+            ? 'especial'
+            : linha.idGs === '3'
+            ? 'fundo_reserva'
+            : linha.idGs === '1'
+            ? 'ordinario'
+            : 'outro';
+
+          const auditKey = `${linha.conta}::${normTxt(linha.desc)}::${linha.idGs}::${linha.origemEstrutura}`;
+          const existingAudit = todasMap.get(auditKey) || {
+            conta: linha.conta || '-',
+            descricao: linha.desc || '-',
+            complemento: linha.complemento || undefined,
+            idGrupoSaldo: linha.idGs || '-',
+            grupoSaldoNome:
+              linha.nomeGs ||
+              (linha.idGs === '2'
+                ? 'Extraordinário'
+                : linha.idGs === '3'
+                ? 'Fundo de Reserva'
+                : linha.idGs === '1'
+                ? 'Ordinário'
+                : '-'),
+            origemEstrutura: linha.origemEstrutura,
+            classificacao,
+            matchMotivo,
+            valor: 0,
+            quantidade: 0,
+          };
+          existingAudit.valor = round2(existingAudit.valor + val);
+          existingAudit.quantidade += 1;
+          todasMap.set(auditKey, existingAudit);
+
+          if (matchMotivo) {
+            totalTaxaExtra = round2(totalTaxaExtra + val);
+            const tipoLabel = normalizeTipoLabel(linha.desc, linha.complemento);
+            const mesVenc = extractMesVencimento(item, linha.desc);
+            const tipoKey = `${linha.conta}::${canonicalTipoKey(tipoLabel)}::${mesVenc}`;
+            const existingTipo = tiposMap.get(tipoKey) || {
+              tipo: tipoLabel,
+              conta: linha.conta || '-',
+              descricoesOriginais: [],
+              idGrupoSaldo: linha.idGs || '',
+              grupoSaldoNome: linha.nomeGs || (linha.idGs === '2' ? 'Extraordinário' : ''),
+              matchMotivo,
+              mesVencimento: mesVenc || undefined,
+              valor: 0,
+              quantidade: 0,
+            };
+            existingTipo.valor = round2(existingTipo.valor + val);
+            existingTipo.quantidade += 1;
+            if (linha.desc && !existingTipo.descricoesOriginais.includes(linha.desc)) {
+              existingTipo.descricoesOriginais.push(linha.desc);
+            }
+            tiposMap.set(tipoKey, existingTipo);
+          } else if (especial) {
+            totalOutrasEspeciais = round2(totalOutrasEspeciais + val);
+            const tipoLabel = normalizeTipoLabel(linha.desc, linha.complemento);
+            const espKey = `${especial.categoria}::${linha.conta}::${normTxt(tipoLabel)}`;
+            const existingEsp = especiaisMap.get(espKey) || {
+              categoria: especial.categoria,
+              categoriaLabel: especial.categoriaLabel,
+              tipo: tipoLabel,
+              conta: linha.conta || '-',
+              descricoesOriginais: [],
+              idGrupoSaldo: linha.idGs || '',
+              grupoSaldoNome: linha.nomeGs || (linha.idGs === '1' ? 'Ordinário' : ''),
+              valor: 0,
+              quantidade: 0,
+            };
+            existingEsp.valor = round2(existingEsp.valor + val);
+            existingEsp.quantidade += 1;
+            if (linha.desc && !existingEsp.descricoesOriginais.includes(linha.desc)) {
+              existingEsp.descricoesOriginais.push(linha.desc);
+            }
+            especiaisMap.set(espKey, existingEsp);
+          }
+        }
+      }
+    }
+
+    return {
+      idCondominio: idCond,
+      condominioNome: cond.nome,
+      cnpj: cond.cnpj,
+      isCondominioTeste888: isTestCondominio888(cond),
+      totalTaxaExtra,
+      totalOutrasEspeciais,
+      tiposTaxaExtra: sortTiposTaxaExtra(Array.from(tiposMap.values())),
+      outrasReceitasEspeciais: Array.from(especiaisMap.values()).sort((a, b) => Math.abs(b.valor) - Math.abs(a.valor)),
+      todasContas: Array.from(todasMap.values()).sort((a, b) => Math.abs(b.valor) - Math.abs(a.valor)),
+      cobrancasBrutas: fetched.cobrancaById.size,
+      cobrancasNoPeriodo,
+      pagesFetched,
+      retries,
+      httpStatus: fetched.httpStatus,
+      erro: fetched.error,
+      erroDetalhe: fetched.errorDetail,
+    };
+  };
+
+  const callEdgeBatch = async (
+    batch: CondominioItem[]
+  ): Promise<{ supported: boolean; items?: RelatorioTaxaExtraTesteCondominio[]; error?: string }> => {
+    if (signal?.aborted) {
+      throw new DOMException('Consulta cancelada.', 'AbortError');
+    }
+    const res = await fetch(`${baseUrl}?acao=relatorio_taxa_extra_lote`, {
+      method: 'POST',
+      headers: getSuperlogicaHeaders(accessToken),
+      signal,
+      body: JSON.stringify({
+        acao: 'relatorio_taxa_extra_lote',
+        condominios: batch.map((c) => ({ id: c.id, nome: c.nome, cnpj: c.cnpj || '' })),
+        dtInicio: dtInicioUs,
+        dtFim: dtFimUs,
+        dtInicioIso: dataInicioIso,
+        dtFimIso: dataFimIso,
+        incluirMesVencimento: true,
+      }),
+    });
+
+    const txt = await res.text();
+    let parsed: any = null;
+    try {
+      parsed = JSON.parse(txt);
+    } catch {
+      parsed = null;
+    }
+
+    if (
+      res.status === 404 ||
+      (res.status === 400 && (parsed?.code === 'INVALID_ACTION' || /não permitida/i.test(String(parsed?.error || ''))))
+    ) {
+      return { supported: false };
+    }
+    if (!res.ok || !parsed?.success || !Array.isArray(parsed?.items)) {
+      return { supported: true, error: parsed?.error || `HTTP ${res.status}` };
+    }
+    if (!parsed?.supportsMesVencimento) {
+      return { supported: false };
+    }
+
+    const repairTruncatedTipo = (t: any) => {
+      const tipoAtual = String(t?.tipo || '');
+      const origs = Array.isArray(t?.descricoesOriginais) ? t.descricoesOriginais : [];
+      if (origs.length > 0 && /\d{1,2}\/[01]$/.test(tipoAtual)) {
+        return { ...t, tipo: normalizeTipoLabel(String(origs[0])) };
+      }
+      return t;
+    };
+
+    const mapped: RelatorioTaxaExtraTesteCondominio[] = parsed.items.map((raw: any) => ({
+      idCondominio: String(raw.idCondominio || ''),
+      condominioNome: String(raw.condominioNome || ''),
+      cnpj: raw.cnpj || undefined,
+      isCondominioTeste888: isTestCondominio888(null, raw.condominioNome),
+      totalTaxaExtra: round2(raw.totalTaxaExtra || 0),
+      totalOutrasEspeciais: round2(raw.totalOutrasEspeciais || 0),
+      tiposTaxaExtra: Array.isArray(raw.tiposTaxaExtra)
+        ? sortTiposTaxaExtra(raw.tiposTaxaExtra.map(repairTruncatedTipo))
+        : [],
+      outrasReceitasEspeciais: Array.isArray(raw.outrasReceitasEspeciais)
+        ? raw.outrasReceitasEspeciais.map(repairTruncatedTipo)
+        : [],
+      todasContas: Array.isArray(raw.todasContas) ? raw.todasContas : [],
+      cobrancasBrutas: Number(raw.cobrancasBrutas || 0),
+      cobrancasNoPeriodo: Number(raw.cobrancasNoPeriodo || 0),
+      pagesFetched: Number(raw.pagesFetched || 0),
+      retries: Number(raw.retries || 0),
+      httpStatus: raw.httpStatus !== undefined ? Number(raw.httpStatus) : undefined,
+      erro: raw.erro || undefined,
+      erroDetalhe: raw.erroDetalhe || undefined,
+    }));
+
+    return { supported: true, items: mapped };
+  };
+
+  const results: RelatorioTaxaExtraTesteCondominio[] = [];
+  const totalConds = condominiosList.length;
+  let processed = 0;
+  let engineUtilizada: 'edge_lote' | 'worker_pool_direto' = 'worker_pool_direto';
+  let edgeBatchDisponivel = false;
+
+  const emitItem = (item: RelatorioTaxaExtraTesteCondominio, engine: 'edge_lote' | 'worker_pool_direto') => {
+    results.push(item);
+    processed++;
+    onCondominioReady?.(item);
+    onProgress?.(Math.min(processed, totalConds), totalConds, item.condominioNome, engine);
+  };
+
+  let remainingCondos = [...condominiosList];
+
+  // 1. Tentar modo Lote na Edge Function com o 1º lote de até 5 condomínios
+  if (preferEdgeBatch && totalConds > 0) {
+    const EDGE_BATCH_SIZE = 5;
+    const firstBatch = remainingCondos.slice(0, EDGE_BATCH_SIZE);
+    try {
+      const probe = await callEdgeBatch(firstBatch);
+      if (probe.supported && probe.items) {
+        edgeBatchDisponivel = true;
+        engineUtilizada = 'edge_lote';
+        for (const it of probe.items) {
+          emitItem(it, 'edge_lote');
+        }
+        remainingCondos = remainingCondos.slice(EDGE_BATCH_SIZE);
+
+        // Processar o restante em lotes de 5 com worker pool de 3 lotes paralelos (até 15 chamadas simultâneas no servidor)
+        const chunks: CondominioItem[][] = [];
+        for (let i = 0; i < remainingCondos.length; i += EDGE_BATCH_SIZE) {
+          chunks.push(remainingCondos.slice(i, i + EDGE_BATCH_SIZE));
+        }
+
+        let chunkCursor = 0;
+        const batchWorkersCount = Math.min(3, chunks.length);
+        const batchWorker = async () => {
+          while (true) {
+            if (signal?.aborted) {
+              throw new DOMException('Consulta cancelada.', 'AbortError');
+            }
+            const idx = chunkCursor++;
+            if (idx >= chunks.length) break;
+            const batch = chunks[idx];
+            const res = await callEdgeBatch(batch);
+            if (res.items) {
+              for (const it of res.items) {
+                emitItem(it, 'edge_lote');
+              }
+            } else {
+              // Se um lote específico deu timeout/erro no Edge, processar individualmente via cliente para não perder nenhum condomínio
+              for (const c of batch) {
+                const single = await processCondoClient(c);
+                emitItem(single, 'edge_lote');
+              }
+            }
+          }
+        };
+
+        await Promise.all(Array.from({ length: batchWorkersCount }, () => batchWorker()));
+        remainingCondos = [];
+      }
+    } catch (e: any) {
+      if (e?.name === 'AbortError' || signal?.aborted) {
+        throw e;
+      }
+      // Fallback silencioso para Worker Pool Direto se o lote Edge não responder
+      edgeBatchDisponivel = false;
+      engineUtilizada = 'worker_pool_direto';
+    }
+  }
+
+  // 2. Fallback automático: Worker Pool contínuo no cliente (sem barreira de lotes fixos!)
+  if (remainingCondos.length > 0) {
+    engineUtilizada = 'worker_pool_direto';
+    const workerCount = Math.max(1, Math.min(concurrency, remainingCondos.length));
+    let cursor = 0;
+
+    const worker = async () => {
+      while (true) {
+        if (signal?.aborted) {
+          throw new DOMException('Consulta cancelada.', 'AbortError');
+        }
+        const idx = cursor++;
+        if (idx >= remainingCondos.length) break;
+        const cond = remainingCondos[idx];
+        const item = await processCondoClient(cond);
+        emitItem(item, 'worker_pool_direto');
+      }
+    };
+
+    await Promise.all(Array.from({ length: workerCount }, () => worker()));
+  }
+
+  results.sort((a, b) => a.condominioNome.localeCompare(b.condominioNome, 'pt-BR', { numeric: true }));
+
+  const totalTaxaExtraGeral = round2(results.reduce((acc, c) => acc + c.totalTaxaExtra, 0));
+  const totalOutrasEspeciaisGeral = round2(results.reduce((acc, c) => acc + c.totalOutrasEspeciais, 0));
+  const totalPagesFetched = results.reduce((acc, c) => acc + c.pagesFetched, 0);
+  const totalRetries = results.reduce((acc, c) => acc + c.retries, 0);
+  const condominiosComErro = results
+    .filter((r) => Boolean(r.erro))
+    .map((r) => ({
+      idCondominio: r.idCondominio,
+      condominioNome: r.condominioNome,
+      httpStatus: r.httpStatus,
+      erro: r.erro || 'Erro',
+      erroDetalhe: r.erroDetalhe,
+    }));
+
+  return {
+    items: results,
+    totalTaxaExtraGeral,
+    totalOutrasEspeciaisGeral,
+    totalCondominios: results.length,
+    engineUtilizada,
+    edgeBatchDisponivel,
+    elapsedMs: Math.round(performance.now() - startedAt),
+    totalPagesFetched,
+    totalRetries,
+    condominiosComErro,
+  };
+}
+
+export interface FetchFundoReservaInvestigacaoOptions {
+  dataInicioIso: string; // YYYY-MM-DD
+  dataFimIso: string; // YYYY-MM-DD
+  condominiosList: CondominioItem[];
+  incluirDetalhesCaixaEDespesas?: boolean; // true no modo 1 Condomínio para comparação completa
+  concurrency?: number;
+  signal?: AbortSignal;
+  onProgress?: (processed: number, total: number, currentNome: string) => void;
+  onCondominioReady?: (item: FundoReservaCondominioResultado) => void;
+}
+
+/**
+ * Consulta investigativa real para Fundo de Reserva (sem cache, 100% API Superlógica).
+ * - Sempre consulta cobranca/index (liquidadas por data de liquidação) avaliando Grupo 3, Grupo 3 + Texto e Conta 1.1.3*.
+ * - Quando incluirDetalhesCaixaEDespesas = true (modo 1 condomínio), também consulta cobranca/index (data de crédito),
+ *   despesas liquidadas (Grupo 3), contabancos/index e caixa (extrato bancário / rendimentos / transferências).
+ */
+export async function fetchRelatorioFundoReservaInvestigacao(
+  accessToken: string,
+  options: FetchFundoReservaInvestigacaoOptions
+): Promise<RelatorioFundoReservaInvestigacaoResumo> {
+  const startedAt = performance.now();
+  const baseUrl = getEdgeFunctionUrl();
+  const {
+    dataInicioIso,
+    dataFimIso,
+    condominiosList,
+    incluirDetalhesCaixaEDespesas = false,
+    concurrency = 8,
+    signal,
+    onProgress,
+    onCondominioReady,
+  } = options;
+
+  const isoToUs = (iso: string): string => {
+    const [y, m, d] = String(iso || '').split('-');
+    if (!y || !m || !d) return iso;
+    return `${m.padStart(2, '0')}/${d.padStart(2, '0')}/${y}`;
+  };
+
+  const dtInicioUs = isoToUs(dataInicioIso);
+  const dtFimUs = isoToUs(dataFimIso);
+  const round2 = (n: number): number => Math.round((Number(n || 0) + Number.EPSILON) * 100) / 100;
+
+  const normTxt = (v: any): string =>
+    String(v ?? '')
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .toLowerCase()
+      .replace(/\s+/g, ' ')
+      .trim();
+
+  const parseSigned = (v: any): number => {
+    if (typeof v === 'number') return Number.isFinite(v) ? v : 0;
+    if (v === null || v === undefined) return 0;
+    const s = String(v).trim();
+    if (!s) return 0;
+    const clean = s.replace(/R\$/gi, '').replace(/\s+/g, '');
+    if (clean.includes(',') && clean.includes('.')) {
+      const lastComma = clean.lastIndexOf(',');
+      const lastDot = clean.lastIndexOf('.');
+      const num =
+        lastComma > lastDot
+          ? parseFloat(clean.replace(/\./g, '').replace(',', '.'))
+          : parseFloat(clean.replace(/,/g, ''));
+      return Number.isFinite(num) ? num : 0;
+    }
+    if (clean.includes(',')) {
+      const num = parseFloat(clean.replace(',', '.'));
+      return Number.isFinite(num) ? num : 0;
+    }
+    const num = parseFloat(clean);
+    return Number.isFinite(num) ? num : 0;
+  };
+
+  const parseDateIso = (raw: any): string | null => {
+    const s = String(raw || '').trim();
+    if (!s) return null;
+    const iso = s.match(/^(\d{4})-(\d{2})-(\d{2})/);
+    if (iso) return `${iso[1]}-${iso[2]}-${iso[3]}`;
+    const sl = s.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})/);
+    if (sl) {
+      const a = parseInt(sl[1], 10);
+      const b = parseInt(sl[2], 10);
+      const y = sl[3];
+      if (a > 12) return `${y}-${String(b).padStart(2, '0')}-${String(a).padStart(2, '0')}`;
+      if (b > 12) return `${y}-${String(a).padStart(2, '0')}-${String(b).padStart(2, '0')}`;
+      return `${y}-${String(a).padStart(2, '0')}-${String(b).padStart(2, '0')}`;
+    }
+    return null;
+  };
+
+  const isDateInRange = (raw: any): boolean => {
+    const iso = parseDateIso(raw);
+    return Boolean(iso && iso >= dataInicioIso && iso <= dataFimIso);
+  };
+
+  const extractArr = (data: any): any[] => {
+    if (!data) return [];
+    if (Array.isArray(data)) return data;
+    if (Array.isArray(data.data)) return data.data;
+    if (Array.isArray(data.itens)) return data.itens;
+    if (Array.isArray(data.cobrancas)) return data.cobrancas;
+    if (Array.isArray(data.lancamentos)) return data.lancamentos;
+    if (typeof data === 'object') {
+      const vals = Object.values(data).filter((v) => v && typeof v === 'object' && !Array.isArray(v));
+      if (vals.length > 0 && !data.status && !data.error) return vals;
+    }
+    return [];
+  };
+
+  const normalizeTipoLabel = (desc: string, complemento?: string): string => {
+    let base = String(desc || '').replace(/\s+/g, ' ').trim();
+    const comp = String(complemento || '').replace(/\s+/g, ' ').trim();
+    base = base
+      .replace(/\(\s*venc\.?\s*\d{1,2}\s*\/\s*\d{2,4}\s*\)/gi, '')
+      .replace(/(?:[-–—]\s*)?(?:ref\.?|comp\.?)?\s*(?<![\d/])(?:0?[1-9]|1[0-2])\s*\/\s*20\d{2}\s*$/i, '')
+      .replace(/\s+/g, ' ')
+      .replace(/[-–—:]\s*$/, '')
+      .trim();
+    if (!base) base = String(desc || '').trim() || 'Sem descrição';
+    if (
+      comp &&
+      normTxt(base) === 'fundo de reserva' &&
+      !/^(?:0?[1-9]|1[0-2])\s*\/\s*20\d{2}$/.test(comp) &&
+      !normTxt(base).includes(normTxt(comp))
+    ) {
+      const cleanComp = comp
+        .replace(/\(\s*venc\.?\s*\d{1,2}\s*\/\s*\d{2,4}\s*\)/gi, '')
+        .replace(/(?:[-–—]\s*)?(?:ref\.?|comp\.?)?\s*(?<![\d/])(?:0?[1-9]|1[0-2])\s*\/\s*20\d{2}\s*$/i, '')
+        .trim();
+      if (cleanComp.length >= 3 && cleanComp.length <= 60) {
+        return `${base} — ${cleanComp}`;
+      }
+    }
+    return base;
+  };
+
+  const matchesFundoReservaText = (txt: string): boolean => {
+    const s = normTxt(txt);
+    if (!s) return false;
+    return (
+      s.includes('fundo de reserva') ||
+      s.includes('fundo reserva') ||
+      s.includes('f. reserva') ||
+      s.includes('f.reserva') ||
+      s.includes('taxa de reserva') ||
+      /\bfdr\b/.test(s)
+    );
+  };
+
+  const matchesBancoFundoReserva = (txt: string): boolean => {
+    const s = normTxt(txt);
+    if (!s) return false;
+    return (
+      matchesFundoReservaText(s) ||
+      /\(fr\b/.test(s) ||
+      /\bfr\//.test(s) ||
+      /\bfr\s*-/.test(s)
+    );
+  };
+
+  const isConta113 = (conta: string): boolean => /^1\.1\.3(?:\.|$)/.test(String(conta || '').trim());
+
+  const sleep = (ms: number) =>
+    new Promise<void>((resolve, reject) => {
+      if (signal?.aborted) {
+        reject(new DOMException('Consulta cancelada.', 'AbortError'));
+        return;
+      }
+      const timer = setTimeout(() => resolve(), ms);
+      signal?.addEventListener(
+        'abort',
+        () => {
+          clearTimeout(timer);
+          reject(new DOMException('Consulta cancelada.', 'AbortError'));
+        },
+        { once: true }
+      );
+    });
+
+  const fetchJsonWithRetry = async (
+    url: string
+  ): Promise<{ ok: boolean; status: number; data: any; retries: number; error?: string; errorDetail?: string }> => {
+    const maxRetries = 3;
+    let retries = 0;
+    for (let attempt = 0; attempt <= maxRetries; attempt++) {
+      if (signal?.aborted) {
+        throw new DOMException('Consulta cancelada.', 'AbortError');
+      }
+      try {
+        const res = await fetch(url, {
+          method: 'GET',
+          headers: getSuperlogicaHeaders(accessToken),
+          signal,
+        });
+        if ((res.status === 429 || res.status >= 500) && attempt < maxRetries) {
+          retries++;
+          const waitMs = Math.min(2500, 400 * Math.pow(2, attempt) + Math.floor(Math.random() * 200));
+          await sleep(waitMs);
+          continue;
+        }
+        const txt = await res.text();
+        if (!res.ok) {
+          return {
+            ok: false,
+            status: res.status,
+            data: null,
+            retries,
+            error: `HTTP ${res.status}`,
+            errorDetail: txt.slice(0, 400),
+          };
+        }
+        try {
+          return { ok: true, status: res.status, data: JSON.parse(txt), retries };
+        } catch {
+          return { ok: true, status: res.status, data: null, retries };
+        }
+      } catch (e: any) {
+        if (e?.name === 'AbortError' || signal?.aborted) {
+          throw e;
+        }
+        if (attempt < maxRetries) {
+          retries++;
+          const waitMs = Math.min(2500, 400 * Math.pow(2, attempt) + Math.floor(Math.random() * 200));
+          await sleep(waitMs);
+          continue;
+        }
+        return {
+          ok: false,
+          status: 0,
+          data: null,
+          retries,
+          error: e?.message || 'Erro de rede',
+          errorDetail: e?.message || 'Erro de rede',
+        };
+      }
+    }
+    return { ok: false, status: 0, data: null, retries, error: 'Falha após retentativas' };
+  };
+
+  const extractCobrancaLinhas = (item: any) => {
+    const vlLiq = Math.abs(parseSigned(item.vl_liquidado_recb ?? item.vl_total_recb ?? item.vl_emitido_recb ?? 0));
+    const receitaApropriacao = item.receita_apropriacao || item.RECEITA_APROPRIACAO || [];
+    const composicoes =
+      item.COMPOSICAO ||
+      item.composicao ||
+      item.COMPOSICOES ||
+      item.composicoes ||
+      item.ITENS_COMPOSICAO ||
+      item.itens_composicao ||
+      item.ar_composicao ||
+      [];
+
+    const linhas: Array<{
+      conta: string;
+      desc: string;
+      complemento: string;
+      idGs: string;
+      nomeGs: string;
+      valor: number;
+      origemEstrutura: 'receita_apropriacao' | 'composicoes' | 'cobranca_raiz';
+    }> = [];
+
+    if (Array.isArray(receitaApropriacao) && receitaApropriacao.length > 0) {
+      for (const ap of receitaApropriacao) {
+        const val = parseSigned(ap.total_receita ?? ap.TOTAL_RECEITA ?? ap.vl_total ?? ap.vl_valor ?? ap.vl_valor_rec ?? 0);
+        if (Math.abs(val) < 0.001) continue;
+        linhas.push({
+          conta: String(ap.st_conta_cont || ap.ST_CONTA_CONT || '').trim(),
+          desc: String(ap.st_descricao_cont || ap.ST_DESCRICAO_CONT || ap.st_descricao_rec || ap.descricao || '').trim(),
+          complemento: String(ap.st_complemento_rec || ap.ST_COMPLEMENTO_REC || ap.st_complemento_comp || '').trim(),
+          idGs: String(ap.id_gruposaldo_gs ?? ap.ID_GRUPOSALDO_GS ?? '').trim(),
+          nomeGs: String(ap.st_nomegruposaldo_gs ?? ap.ST_NOMEGRUPOSALDO_GS ?? ap.st_grupo_saldo ?? '').trim(),
+          valor: val,
+          origemEstrutura: 'receita_apropriacao',
+        });
+      }
+    } else if (Array.isArray(composicoes) && composicoes.length > 0) {
+      for (const comp of composicoes) {
+        const val = parseSigned(
+          comp.VL_LIQUIDADO_COMP ??
+            comp.vl_liquidado_comp ??
+            comp.VL_VALOR_COMP ??
+            comp.vl_valor_comp ??
+            comp.VL_TOTAL_COMP ??
+            comp.vl_total_comp ??
+            comp.VL_VALOR ??
+            comp.vl_valor ??
+            comp.total_receita ??
+            0
+        );
+        if (Math.abs(val) < 0.001) continue;
+        linhas.push({
+          conta: String(comp.st_conta_cont || comp.ST_CONTA_CONT || '').trim(),
+          desc: String(
+            comp.st_descricao_cont ||
+              comp.ST_DESCRICAO_CONT ||
+              comp.st_descricao_comp ||
+              comp.ST_DESCRICAO_COMP ||
+              comp.st_nome_plc ||
+              comp.descricao ||
+              ''
+          ).trim(),
+          complemento: String(comp.st_complemento_comp || comp.ST_COMPLEMENTO_COMP || comp.st_complemento_rec || '').trim(),
+          idGs: String(comp.id_gruposaldo_gs ?? comp.ID_GRUPOSALDO_GS ?? '').trim(),
+          nomeGs: String(
+            comp.st_nomegruposaldo_gs ?? comp.ST_NOMEGRUPOSALDO_GS ?? comp.st_grupo_saldo ?? comp.nm_grupo_saldo ?? ''
+          ).trim(),
+          valor: val,
+          origemEstrutura: 'composicoes',
+        });
+      }
+    } else if (vlLiq > 0) {
+      const mainDesc = `${item.st_label_recb || ''} ${item.st_observacao_recb || ''} ${item.nm_taxa_recb || ''} ${item.st_descricao_recb || ''}`.trim();
+      linhas.push({
+        conta: String(item.st_conta_cont || '').trim(),
+        desc: mainDesc || 'Cobrança',
+        complemento: '',
+        idGs: String(item.id_gruposaldo_gs ?? '').trim(),
+        nomeGs: String(item.st_nomegruposaldo_gs ?? '').trim(),
+        valor: vlLiq,
+        origemEstrutura: 'cobranca_raiz',
+      });
+    }
+
+    return linhas;
+  };
+
+  const processCondo = async (cond: CondominioItem): Promise<FundoReservaCondominioResultado> => {
+    const idCond = String(cond.id).trim();
+    const MAX_PAGES = 25;
+    const REQ_PAGE_SIZE = 50;
+    let pagesFetched = 0;
+    let retries = 0;
+
+    const fetchCobrancasPorFiltro = async (filtrarpor: 'liquidacao' | 'credito') => {
+      const cobrancaById = new Map<string, any>();
+      const queryBase =
+        `acao=cobranca/index&idCondominio=${encodeURIComponent(idCond)}` +
+        `&status=liquidadas&filtrarpor=${filtrarpor}` +
+        `&comDadosDasContasEReceitas=1&comComposicoes=1&apenasColunasPrincipais=0` +
+        `&dtInicio=${encodeURIComponent(dtInicioUs)}&dtFim=${encodeURIComponent(dtFimUs)}`;
+
+      let lastStatus = 200;
+      for (let page = 1; page <= MAX_PAGES; page++) {
+        const r = await fetchJsonWithRetry(`${baseUrl}?${queryBase}&itensPorPagina=${REQ_PAGE_SIZE}&pagina=${page}`);
+        pagesFetched++;
+        retries += r.retries;
+        lastStatus = r.status;
+        if (!r.ok) {
+          return {
+            cobrancaById,
+            httpStatus: r.status,
+            error: r.error || `HTTP ${r.status}`,
+            errorDetail: r.errorDetail,
+          };
+        }
+        const list = extractArr(r.data);
+        if (list.length === 0) break;
+
+        let added = 0;
+        for (const item of list) {
+          const recbId = String(
+            item.id_recebimento_recb ??
+              item.ID_RECEBIMENTO_RECB ??
+              item.st_documento_recb ??
+              `${item.id_unidade_uni || ''}_${item.dt_vencimento_recb || ''}_${item.vl_liquidado_recb || ''}_${page}_${added}`
+          );
+          if (!cobrancaById.has(recbId)) {
+            cobrancaById.set(recbId, item);
+            added++;
+          }
+        }
+        if (list.length < REQ_PAGE_SIZE || added === 0) break;
+      }
+
+      return {
+        cobrancaById,
+        httpStatus: lastStatus,
+        error: undefined as string | undefined,
+        errorDetail: undefined as string | undefined,
+      };
+    };
+
+    const fetched = await fetchCobrancasPorFiltro('liquidacao');
+
+    const tiposMap = new Map<string, FundoReservaTipoResumo>();
+    const todasMap = new Map<string, ContaAuditoriaItem>();
+    let totalGrupoSaldo3 = 0;
+    let totalGrupo3OuTexto = 0;
+    let totalConta113 = 0;
+    let cobrancasNoPeriodo = 0;
+
+    if (!fetched.error) {
+      for (const item of fetched.cobrancaById.values()) {
+        if (item.dt_cancelamento_recb && String(item.dt_cancelamento_recb).trim() !== '') continue;
+        const dtRef = item.dt_liquidacao_recb || item.dt_recebimento_recb || item.dt_baixa_recb || '';
+        if (!dtRef || !isDateInRange(dtRef)) continue;
+        cobrancasNoPeriodo++;
+
+        const linhas = extractCobrancaLinhas(item);
+        for (const linha of linhas) {
+          const val = round2(linha.valor);
+          const isGs3 = linha.idGs === '3';
+          const isNomeGsFr = Boolean(linha.nomeGs && matchesFundoReservaText(linha.nomeGs));
+          const isContaFr = isConta113(linha.conta);
+          const isTextoFr = matchesFundoReservaText(`${linha.desc} ${linha.complemento}`);
+
+          if (isGs3) {
+            totalGrupoSaldo3 = round2(totalGrupoSaldo3 + val);
+          }
+          if (isContaFr) {
+            totalConta113 = round2(totalConta113 + val);
+          }
+
+          let matchMotivo: FundoReservaMatchMotivo | undefined;
+          if (isGs3) {
+            matchMotivo = 'id_gruposaldo_3';
+          } else if (isNomeGsFr) {
+            matchMotivo = 'nome_grupo_fundo_reserva';
+          } else if (isContaFr) {
+            matchMotivo = 'conta_1_1_3';
+          } else if (isTextoFr) {
+            matchMotivo = 'texto_fallback';
+          }
+
+          if (matchMotivo) {
+            totalGrupo3OuTexto = round2(totalGrupo3OuTexto + val);
+          }
+
+          const classificacao: ContaAuditoriaItem['classificacao'] = matchMotivo
+            ? 'fundo_reserva'
+            : linha.idGs === '2'
+            ? 'taxa_extra'
+            : linha.idGs === '1'
+            ? 'ordinario'
+            : 'outro';
+
+          const auditKey = `${linha.conta}::${normTxt(linha.desc)}::${linha.idGs}::${linha.origemEstrutura}`;
+          const existingAudit = todasMap.get(auditKey) || {
+            conta: linha.conta || '-',
+            descricao: linha.desc || '-',
+            complemento: linha.complemento || undefined,
+            idGrupoSaldo: linha.idGs || '-',
+            grupoSaldoNome:
+              linha.nomeGs ||
+              (linha.idGs === '3'
+                ? 'Fundo de Reserva'
+                : linha.idGs === '2'
+                ? 'Extraordinário'
+                : linha.idGs === '1'
+                ? 'Ordinário'
+                : '-'),
+            origemEstrutura: linha.origemEstrutura,
+            classificacao,
+            valor: 0,
+            quantidade: 0,
+          };
+          existingAudit.valor = round2(existingAudit.valor + val);
+          existingAudit.quantidade += 1;
+          todasMap.set(auditKey, existingAudit);
+
+          if (matchMotivo) {
+            const tipoLabel = normalizeTipoLabel(linha.desc, linha.complemento);
+            const tipoKey = `${linha.conta}::${normTxt(tipoLabel)}::${matchMotivo}`;
+            const existingTipo = tiposMap.get(tipoKey) || {
+              tipo: tipoLabel,
+              conta: linha.conta || '-',
+              descricoesOriginais: [],
+              idGrupoSaldo: linha.idGs || '',
+              grupoSaldoNome: linha.nomeGs || (linha.idGs === '3' ? 'Fundo de Reserva' : ''),
+              matchMotivo,
+              valor: 0,
+              quantidade: 0,
+            };
+            existingTipo.valor = round2(existingTipo.valor + val);
+            existingTipo.quantidade += 1;
+            if (linha.desc && !existingTipo.descricoesOriginais.includes(linha.desc)) {
+              existingTipo.descricoesOriginais.push(linha.desc);
+            }
+            tiposMap.set(tipoKey, existingTipo);
+          }
+        }
+      }
+    }
+
+    const baseResult: FundoReservaCondominioResultado = {
+      idCondominio: idCond,
+      condominioNome: cond.nome,
+      cnpj: cond.cnpj,
+      isCondominioTeste888: isTestCondominio888(cond),
+      totalGrupoSaldo3,
+      totalGrupo3OuTexto,
+      totalConta113,
+      tiposFundoReserva: Array.from(tiposMap.values()).sort((a, b) => Math.abs(b.valor) - Math.abs(a.valor)),
+      todasContas: Array.from(todasMap.values()).sort((a, b) => Math.abs(b.valor) - Math.abs(a.valor)),
+      cobrancasBrutas: fetched.cobrancaById.size,
+      cobrancasNoPeriodo,
+      pagesFetched,
+      retries,
+      httpStatus: fetched.httpStatus,
+      erro: fetched.error,
+      erroDetalhe: fetched.errorDetail,
+    };
+
+    if (!incluirDetalhesCaixaEDespesas || fetched.error) {
+      return baseResult;
+    }
+
+    // Investigações complementares reais (somente no modo 1 Condomínio):
+    // 1) Cobranças por Data de Crédito
+    // 2) Despesas Liquidadas (Grupo 3)
+    // 3) Contas Bancárias + Caixa / Extrato (para rendimentos, transferências e conta bancária FR)
+    const [creditoRes, despesasRes, bancosRes, caixaRes] = await Promise.all([
+      fetchCobrancasPorFiltro('credito').catch(() => null),
+      (async () => {
+        const seenDesp = new Set<string>();
+        const allDesp: any[] = [];
+        const queryBase =
+          `acao=despesas&idCondominio=${encodeURIComponent(idCond)}` +
+          `&comStatus=liquidadas&filtrarpor=liquidacao` +
+          `&dtInicio=${encodeURIComponent(dtInicioUs)}&dtFim=${encodeURIComponent(dtFimUs)}`;
+
+        for (let page = 1; page <= 10; page++) {
+          const r = await fetchJsonWithRetry(`${baseUrl}?${queryBase}&itensPorPagina=50&pagina=${page}`);
+          pagesFetched++;
+          retries += r.retries;
+          if (!r.ok) break;
+          const list = extractArr(r.data);
+          if (list.length === 0) break;
+          let added = 0;
+          for (const d of list) {
+            const k = String(d.id_pagamentodespesa_pdes ?? d.id_despesa_des ?? d.id ?? `${page}_${added}`);
+            if (!seenDesp.has(k)) {
+              seenDesp.add(k);
+              allDesp.push(d);
+              added++;
+            }
+          }
+          if (list.length < 50 || added === 0) break;
+        }
+        return allDesp;
+      })().catch(() => [] as any[]),
+      fetchJsonWithRetry(`${baseUrl}?acao=contabancos/index&idCondominio=${encodeURIComponent(idCond)}`).catch(() => null),
+      fetchJsonWithRetry(
+        `${baseUrl}?acao=caixa&idCondominio=${encodeURIComponent(idCond)}` +
+          `&dtInicio=${encodeURIComponent(dtInicioUs)}&dtFim=${encodeURIComponent(dtFimUs)}` +
+          `&tipoFiltroData=periodo&semSaldoInicial=0`
+      ).catch(() => null),
+    ]);
+
+    // Processar Cobranças por Data de Crédito
+    if (creditoRes && !creditoRes.error) {
+      let totalGs3Cred = 0;
+      let totalGs3TxtCred = 0;
+      let countCred = 0;
+      for (const item of creditoRes.cobrancaById.values()) {
+        if (item.dt_cancelamento_recb && String(item.dt_cancelamento_recb).trim() !== '') continue;
+        const dtCred = item.dt_credito_recb || item.dt_liquidacao_recb || item.dt_recebimento_recb || '';
+        if (dtCred && !isDateInRange(dtCred)) continue;
+        countCred++;
+        const linhas = extractCobrancaLinhas(item);
+        for (const l of linhas) {
+          const val = round2(l.valor);
+          if (l.idGs === '3') {
+            totalGs3Cred = round2(totalGs3Cred + val);
+          }
+          if (
+            l.idGs === '3' ||
+            matchesFundoReservaText(l.nomeGs) ||
+            isConta113(l.conta) ||
+            matchesFundoReservaText(`${l.desc} ${l.complemento}`)
+          ) {
+            totalGs3TxtCred = round2(totalGs3TxtCred + val);
+          }
+        }
+      }
+      baseResult.totalGrupoSaldo3Credito = totalGs3Cred;
+      baseResult.totalGrupo3OuTextoCredito = totalGs3TxtCred;
+      baseResult.cobrancasCreditoNoPeriodo = countCred;
+    }
+
+    // Processar Despesas Liquidadas
+    const despFrMap = new Map<string, FundoReservaDespesaResumo>();
+    const despTodasMap = new Map<string, FundoReservaDespesaResumo>();
+    let totalDespesasGrupo3 = 0;
+
+    for (const d of despesasRes) {
+      const parcelas =
+        Array.isArray(d.despesa_parcela) && d.despesa_parcela.length > 0 ? d.despesa_parcela : [d];
+      for (const p of parcelas) {
+        const dtRef =
+          p.dt_liquidacao_pdes || d.dt_liquidacao_pdes || p.dt_pagamento_pdes || d.dt_liquidacao_des || '';
+        if (dtRef && !isDateInRange(dtRef)) continue;
+
+        const valorFinal = Math.abs(
+          parseSigned(
+            p.vl_valor_pdes ??
+              d.vl_valor_pdes ??
+              p.vl_liquidado_pdes ??
+              d.vl_liquidado_pdes ??
+              p.vl_total_des ??
+              d.vl_total_des ??
+              d.vl_valor_des ??
+              0
+          )
+        );
+        const rawAproSource = p.apropriacao ?? d.apropriacao ?? p.APROPRIACAO ?? d.APROPRIACAO;
+        const aprops: any[] = Array.isArray(rawAproSource)
+          ? rawAproSource
+          : rawAproSource && typeof rawAproSource === 'object'
+          ? Object.values(rawAproSource).filter((a) => a && typeof a === 'object')
+          : [];
+
+        const pushDesp = (conta: string, desc: string, idGs: string, nomeGs: string, val: number) => {
+          if (val <= 0) return;
+          const k = `${conta}::${normTxt(desc)}::${idGs}`;
+          const prev = despTodasMap.get(k) || {
+            conta: conta || '-',
+            descricao: desc || '-',
+            idGrupoSaldo: idGs || '-',
+            grupoSaldoNome: nomeGs || (idGs === '3' ? 'Fundo de Reserva' : idGs === '2' ? 'Extraordinário' : idGs === '1' ? 'Ordinário' : '-'),
+            valor: 0,
+            quantidade: 0,
+          };
+          prev.valor = round2(prev.valor + val);
+          prev.quantidade += 1;
+          despTodasMap.set(k, prev);
+
+          if (idGs === '3' || matchesFundoReservaText(nomeGs) || matchesFundoReservaText(desc)) {
+            totalDespesasGrupo3 = round2(totalDespesasGrupo3 + val);
+            const prevFr = despFrMap.get(k) || { ...prev, valor: 0, quantidade: 0 };
+            prevFr.valor = round2(prevFr.valor + val);
+            prevFr.quantidade += 1;
+            despFrMap.set(k, prevFr);
+          }
+        };
+
+        if (aprops.length > 0) {
+          for (const ap of aprops) {
+            const conta = String(ap.st_conta_cont || ap.ST_CONTA_CONT || '').trim();
+            const desc = String(ap.st_descricao_cont || ap.ST_DESCRICAO_CONT || ap.st_complemento_apro || '').trim();
+            const idGs = String(ap.id_gruposaldo_gs ?? ap.ID_GRUPOSALDO_GS ?? '').trim();
+            const nomeGs = String(ap.st_nomegruposaldo_gs ?? ap.ST_NOMEGRUPOSALDO_GS ?? '').trim();
+            const especial = String(ap.fl_especial_apro ?? ap.FL_ESPECIAL_APRO ?? '0') === '1';
+            const rawVal = parseSigned(ap.vl_valor_apro ?? ap.VL_VALOR_APRO ?? ap.vl_valor ?? 0);
+            let valPago = 0;
+            if (!especial && Math.abs(rawVal) <= 1.0001 && valorFinal > 0) {
+              const prop = Math.abs(rawVal) > 0 ? Math.abs(rawVal) : 1 / aprops.length;
+              valPago = round2(prop * valorFinal);
+            } else if (!especial && Math.abs(rawVal) > 0) {
+              valPago = round2(Math.abs(rawVal));
+            }
+            pushDesp(conta, desc, idGs, nomeGs, valPago);
+          }
+        } else if (valorFinal > 0) {
+          pushDesp(
+            String(d.st_conta_cont || '').trim(),
+            String(d.st_descricao_cont || d.st_complemento_des || '').trim(),
+            String(d.id_gruposaldo_gs ?? '').trim(),
+            String(d.st_nomegruposaldo_gs ?? '').trim(),
+            round2(valorFinal)
+          );
+        }
+      }
+    }
+
+    baseResult.totalDespesasGrupo3 = totalDespesasGrupo3;
+    baseResult.saldoLiquidoGrupo3 = round2(totalGrupoSaldo3 - totalDespesasGrupo3);
+    baseResult.despesasGrupo3 = Array.from(despFrMap.values()).sort((a, b) => b.valor - a.valor);
+    baseResult.todasDespesasContas = Array.from(despTodasMap.values()).sort((a, b) => b.valor - a.valor);
+
+    // Processar Contas Bancárias
+    const bancosList: FundoReservaBancoInfo[] = [];
+    const bancosById = new Map<string, FundoReservaBancoInfo>();
+    if (bancosRes && bancosRes.ok && bancosRes.data) {
+      pagesFetched++;
+      retries += bancosRes.retries;
+      const arr = extractArr(bancosRes.data);
+      for (const b of arr) {
+        const id = String(b.id_contabanco_cb ?? b.ID_CONTABANCO_CB ?? b.id ?? '').trim();
+        const descricao = String(b.st_descricao_cb ?? b.ST_DESCRICAO_CB ?? b.descricao ?? '').trim();
+        const banco = String(b.st_banco_cb ?? b.st_nome_ban ?? b.banco ?? '').trim();
+        const conta = String(b.st_conta_cb ?? b.conta ?? '').trim();
+        if (!id && !descricao) continue;
+        const info: FundoReservaBancoInfo = {
+          id,
+          descricao,
+          banco,
+          conta,
+          isContaFR: matchesBancoFundoReserva(descricao),
+        };
+        bancosList.push(info);
+        if (id) bancosById.set(id, info);
+      }
+    }
+    baseResult.contasBancarias = bancosList;
+
+    // Processar Caixa / Extrato
+    if (caixaRes && caixaRes.ok && caixaRes.data) {
+      pagesFetched++;
+      retries += caixaRes.retries;
+      const rawCaixa = extractArr(caixaRes.data);
+      const caixaItems: FundoReservaCaixaItem[] = [];
+      let caixaCreditosFR = 0;
+      let caixaDebitosFR = 0;
+      let caixaCreditosBancoFR = 0;
+      let caixaDebitosBancoFR = 0;
+
+      for (const c of rawCaixa) {
+        const dt = String(c.dt_data_mov ?? c.dt_credito_mov ?? c.dt_liquidacao_mov ?? c.data ?? '').trim();
+        if (dt && !isDateInRange(dt)) continue;
+
+        const idCb = String(c.id_contabanco_cb ?? c.ID_CONTABANCO_CB ?? '').trim();
+        const bancoInfo = idCb ? bancosById.get(idCb) : undefined;
+        const nomeCb =
+          bancoInfo?.descricao || String(c.st_descricao_cb ?? c.st_contabanco_cb ?? '').trim() || '-';
+        const conta = String(c.st_conta_cont ?? c.ST_CONTA_CONT ?? '').trim();
+        const desc = String(c.st_descricao_cont ?? c.ST_DESCRICAO_CONT ?? c.st_historico_mov ?? '').trim();
+        const hist = String(c.st_historico_mov ?? c.st_complemento_mov ?? c.st_observacao_mov ?? '').trim();
+        const idGs = String(c.id_gruposaldo_gs ?? c.ID_GRUPOSALDO_GS ?? '').trim();
+
+        const rawVal = parseSigned(c.vl_valor_mov ?? c.vl_credito_mov ?? c.vl_debito_mov ?? c.valor ?? 0);
+        const isDebito =
+          rawVal < 0 ||
+          String(c.fl_natureza_mov ?? c.tipo ?? '').toLowerCase() === 'd' ||
+          String(c.fl_natureza_mov ?? '').toLowerCase() === 'debito';
+        const absVal = round2(Math.abs(rawVal));
+        if (absVal < 0.001) continue;
+
+        const isBancoFR = Boolean(bancoInfo?.isContaFR || matchesBancoFundoReserva(nomeCb));
+        const isTxtFR = matchesFundoReservaText(`${desc} ${hist}`) || isConta113(conta);
+        const isGs3 = idGs === '3';
+
+        if (isBancoFR) {
+          if (isDebito) caixaDebitosBancoFR = round2(caixaDebitosBancoFR + absVal);
+          else caixaCreditosBancoFR = round2(caixaCreditosBancoFR + absVal);
+        }
+        if (isGs3 || isTxtFR) {
+          if (isDebito) caixaDebitosFR = round2(caixaDebitosFR + absVal);
+          else caixaCreditosFR = round2(caixaCreditosFR + absVal);
+        }
+
+        if (isBancoFR || isTxtFR || isGs3) {
+          caixaItems.push({
+            data: dt || '-',
+            idContaBancaria: idCb || '-',
+            nomeContaBancaria: nomeCb,
+            conta: conta || '-',
+            descricao: desc || '-',
+            historico: hist || '-',
+            idGrupoSaldo: idGs || '-',
+            valor: absVal,
+            tipo: isDebito ? 'debito' : 'credito',
+            isContaBancariaFR: isBancoFR,
+            isTextoFR: isTxtFR,
+            isGrupo3: isGs3,
+          });
+        }
+      }
+
+      baseResult.caixaCreditosFR = caixaCreditosFR;
+      baseResult.caixaDebitosFR = caixaDebitosFR;
+      baseResult.caixaSaldoFR = round2(caixaCreditosFR - caixaDebitosFR);
+      baseResult.caixaCreditosBancoFR = caixaCreditosBancoFR;
+      baseResult.caixaDebitosBancoFR = caixaDebitosBancoFR;
+      baseResult.caixaSaldoBancoFR = round2(caixaCreditosBancoFR - caixaDebitosBancoFR);
+      baseResult.caixaTotalLancamentos = rawCaixa.length;
+      baseResult.caixaLancamentos = caixaItems;
+    }
+
+    baseResult.pagesFetched = pagesFetched;
+    baseResult.retries = retries;
+    return baseResult;
+  };
+
+  const results: FundoReservaCondominioResultado[] = [];
+  const totalConds = condominiosList.length;
+  let processed = 0;
+
+  const workerCount = Math.max(1, Math.min(concurrency, totalConds));
+  let cursor = 0;
+
+  const worker = async () => {
+    while (true) {
+      if (signal?.aborted) {
+        throw new DOMException('Consulta cancelada.', 'AbortError');
+      }
+      const idx = cursor++;
+      if (idx >= totalConds) break;
+      const cond = condominiosList[idx];
+      const item = await processCondo(cond);
+      results.push(item);
+      processed++;
+      onCondominioReady?.(item);
+      onProgress?.(Math.min(processed, totalConds), totalConds, item.condominioNome);
+    }
+  };
+
+  await Promise.all(Array.from({ length: workerCount }, () => worker()));
+
+  results.sort((a, b) => a.condominioNome.localeCompare(b.condominioNome, 'pt-BR', { numeric: true }));
+
+  const totalGrupoSaldo3Geral = round2(results.reduce((acc, c) => acc + c.totalGrupoSaldo3, 0));
+  const totalGrupo3OuTextoGeral = round2(results.reduce((acc, c) => acc + c.totalGrupo3OuTexto, 0));
+  const totalConta113Geral = round2(results.reduce((acc, c) => acc + c.totalConta113, 0));
+  const totalPagesFetched = results.reduce((acc, c) => acc + c.pagesFetched, 0);
+  const totalRetries = results.reduce((acc, c) => acc + c.retries, 0);
+  const condominiosComErro = results
+    .filter((r) => Boolean(r.erro))
+    .map((r) => ({
+      idCondominio: r.idCondominio,
+      condominioNome: r.condominioNome,
+      httpStatus: r.httpStatus,
+      erro: r.erro || 'Erro',
+      erroDetalhe: r.erroDetalhe,
+    }));
+
+  return {
+    items: results,
+    totalGrupoSaldo3Geral,
+    totalGrupo3OuTextoGeral,
+    totalConta113Geral,
+    totalCondominios: results.length,
+    elapsedMs: Math.round(performance.now() - startedAt),
+    totalPagesFetched,
+    totalRetries,
+    condominiosComErro,
   };
 }
 

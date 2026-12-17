@@ -209,7 +209,14 @@ const CondominioInlinePicker: React.FC<CondominioInlinePickerProps> = ({
 type SubmenuPillarId = 'rotina' | 'relatorios' | 'cadastros';
 
 const getSubmenuPillarFromView = (view: AppView): SubmenuPillarId => {
-  if (view === 'relatorios' || view === 'despesas_mes_atual') return 'relatorios';
+  if (
+    view === 'relatorios' ||
+    view === 'relatorio_taxa_extra' ||
+    view === 'relatorio_fundo_reserva' ||
+    view === 'despesas_mes_atual'
+  ) {
+    return 'relatorios';
+  }
   return 'rotina';
 };
 
@@ -442,10 +449,26 @@ export const SidebarOption3TwoTier: React.FC<SidebarVariantProps> = ({
               </button>
               <button
                 type="button"
+                onClick={() => navigate('relatorio_taxa_extra')}
+                className={subRowClass(activeView === 'relatorio_taxa_extra')}
+              >
+                <span className="truncate">Taxa Extra</span>
+                <span className="text-[11px] text-slate-400">PDF/Excel</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => navigate('relatorio_fundo_reserva')}
+                className={subRowClass(activeView === 'relatorio_fundo_reserva')}
+              >
+                <span className="truncate">Fundo de Reserva</span>
+                <span className="text-[11px] text-emerald-600 font-medium">Testes</span>
+              </button>
+              <button
+                type="button"
                 onClick={() => navigate('relatorios')}
                 className={subRowClass(activeView === 'relatorios')}
               >
-                <span className="truncate">Relatórios (004B)</span>
+                <span className="truncate">Arrecadações Completas</span>
                 <span className="text-[11px] text-slate-400">Excel</span>
               </button>
             </>
@@ -481,11 +504,19 @@ export const SidebarOption3TwoTier: React.FC<SidebarVariantProps> = ({
           </button>
           <button
             type="button"
-            onClick={() => navigate('relatorios')}
+            onClick={() => navigate('relatorio_taxa_extra')}
             className="w-full flex items-center gap-2 px-2 py-1.5 rounded-md text-xs text-slate-600 hover:bg-slate-100 hover:text-slate-900 transition-colors cursor-pointer"
           >
             <BarChart3 className="w-3.5 h-3.5 text-slate-400 shrink-0" />
-            <span className="truncate">Relatórios (004B)</span>
+            <span className="truncate">Taxa Extra</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => navigate('relatorios')}
+            className="w-full flex items-center gap-2 px-2 py-1.5 rounded-md text-xs text-slate-600 hover:bg-slate-100 hover:text-slate-900 transition-colors cursor-pointer"
+          >
+            <FileSpreadsheet className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+            <span className="truncate">Arrecadações Completas</span>
           </button>
 
           {onOpenFavorecidos && (

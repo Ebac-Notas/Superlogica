@@ -147,6 +147,10 @@ export function normalizarPeriodoApuracao(pa: string): string {
   };
 
   const str = pa.trim().toLowerCase();
+  const decimoTerceiroMatch = str.match(/\b13\s*[º°o]?\s*\/\s*(\d{4})\b/i);
+  if (decimoTerceiroMatch) {
+    return `13º/${decimoTerceiroMatch[1]}`;
+  }
   const match = str.match(/([a-zç]+|\d{1,2})\/(\d{4})/i);
   if (match) {
     const mesRaw = match[1];
@@ -257,7 +261,7 @@ export async function parseDarfPdf(
 
   // 3. Período de Apuração
   let periodoApuracao = '';
-  const paMatch = fullText.match(/(?:Per[íi]odo\s+de\s+Apura[çc][ãa]o[\s\S]{0,30}?|\bPA:\s*)(\d{2}\/\d{4}|[a-zç]+\/\d{4})/i);
+  const paMatch = fullText.match(/(?:Per[íi]odo\s+de\s+Apura[çc][ãa]o[\s\S]{0,30}?|\bPA:\s*)(\d{2}[º°]?\/\d{4}|[a-zç]+\/\d{4})/i);
   if (paMatch) {
     periodoApuracao = normalizarPeriodoApuracao(paMatch[1]);
   }

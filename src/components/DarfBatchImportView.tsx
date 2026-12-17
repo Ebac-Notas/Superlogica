@@ -52,6 +52,10 @@ import {
   normalizarPeriodoApuracao,
   detectarDuplicidadesCondominio,
 } from '../lib/darfParser';
+import {
+  CONDOMINIOS_LISTA_NEGRA_LIQUIDACAO,
+  isCondominioNaListaNegraLiquidacao,
+} from '../lib/stringUtils';
 
 interface DarfBatchImportViewProps {
   sessionToken: string;
@@ -247,6 +251,7 @@ export const DarfBatchImportView: React.FC<DarfBatchImportViewProps> = ({
   const [fornecedorGlobal, setFornecedorGlobal] = useState<string>('Ministério da Fazenda');
   const [formaPagamentoGlobal, setFormaPagamentoGlobal] = useState<string>('0'); // 0: Boleto
   const [cadastrarComLiquidacao, setCadastrarComLiquidacao] = useState<boolean>(false);
+  const [liquidarListaNegra, setLiquidarListaNegra] = useState<boolean>(false);
   const [dataLiquidacao, setDataLiquidacao] = useState<string>(
     new Date().toISOString().split('T')[0]
   );
@@ -791,6 +796,13 @@ export const DarfBatchImportView: React.FC<DarfBatchImportViewProps> = ({
         }
 
         const primaryAp = apropriacoesPayload[0];
+        const condObj = condominios.find((c) => String(c.id) === String(condId));
+        const isListaNegra = isCondominioNaListaNegraLiquidacao(
+          condObj,
+          doc.condominioSugeridoNome || doc.razaoSocial
+        );
+        const shouldLiquidar = cadastrarComLiquidacao && (!isListaNegra || liquidarListaNegra);
+
         const res = await submitDespesa(sessionToken, {
           ID_CONDOMINIO_COND: condId,
           ID_PLANODECONTAS_PLC: primaryAp.conta,
@@ -813,7 +825,7 @@ export const DarfBatchImportView: React.FC<DarfBatchImportViewProps> = ({
           ST_OBSERVACOES_DES: '',
           FL_RECORRENTE_DES: -1,
           apropriacoes: apropriacoesPayload,
-          ...(cadastrarComLiquidacao && {
+          ...(shouldLiquidar && {
             IS_LIQUIDADA_IMEDIATA: true,
             DT_LIQUIDACAO_PDES: liqIso,
             cadastrarComLiquidacao: true,
@@ -928,6 +940,13 @@ export const DarfBatchImportView: React.FC<DarfBatchImportViewProps> = ({
 
       const apropriacoes = calcularApropriacoesDarf(doc);
 
+      const condObj = condominios.find((c) => String(c.id) === String(doc.condominioSugeridoId));
+      const isListaNegra = isCondominioNaListaNegraLiquidacao(
+        condObj,
+        doc.condominioSugeridoNome || doc.razaoSocial
+      );
+      const shouldLiquidar = cadastrarComLiquidacao && (!isListaNegra || liquidarListaNegra);
+
       apropriacoes.forEach((aprop) => {
         const rowObj: Record<string, any> = {
           'Condomínio *': condFormatado,
@@ -945,8 +964,8 @@ export const DarfBatchImportView: React.FC<DarfBatchImportViewProps> = ({
         };
 
         if (cadastrarComLiquidacao && dataLiquidacao) {
-          rowObj['Data_Liquidacao'] = dataLiquidacao;
-          rowObj['Liquidado'] = 'Sim';
+          rowObj['Data_Liquidacao'] = shouldLiquidar ? dataLiquidacao : '';
+          rowObj['Liquidado'] = shouldLiquidar ? 'Sim' : 'Não';
         }
 
         rows.push(rowObj);
@@ -1669,7 +1688,7 @@ export const DarfBatchImportView: React.FC<DarfBatchImportViewProps> = ({
                 </select>
               </div>
 
-              <div className="flex items-center gap-2 px-3 py-1 bg-white border border-slate-200 rounded-lg">
+              <div className="flex flex-wrap items-center gap-2 px-3 py-1 bg-white border border-slate-200 rounded-lg">
                 <label className="flex items-center gap-2 text-xs font-semibold text-slate-700 cursor-pointer select-none">
                   <input
                     type="checkbox"
@@ -1692,6 +1711,19 @@ export const DarfBatchImportView: React.FC<DarfBatchImportViewProps> = ({
                     />
                   </div>
                 )}
+
+                <label
+                  className="flex items-center gap-2 pl-2 border-l border-slate-200 text-xs font-semibold text-slate-700 cursor-pointer select-none"
+                  title={`Lista negra (${CONDOMINIOS_LISTA_NEGRA_LIQUIDACAO.length}): ${CONDOMINIOS_LISTA_NEGRA_LIQUIDACAO.join(', ')}`}
+                >
+                  <input
+                    type="checkbox"
+                    checked={liquidarListaNegra}
+                    onChange={(e) => setLiquidarListaNegra(e.target.checked)}
+                    className="w-4 h-4 rounded text-blue-600 focus:ring-blue-500 border-slate-300 cursor-pointer"
+                  />
+                  <span>Liquidar também lista negra</span>
+                </label>
               </div>
             </div>
           </div>

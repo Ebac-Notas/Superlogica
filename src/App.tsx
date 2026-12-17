@@ -18,6 +18,8 @@ import { RecurrenceControlView } from './components/RecurrenceControlView';
 import { DailyLiquidationView } from './components/DailyLiquidationView';
 import { WhatsAppRemindersView } from './components/WhatsAppRemindersView';
 import { RelatoriosView } from './components/RelatoriosView';
+import { TaxaExtraView } from './components/TaxaExtraView';
+import { FundoReservaView } from './components/FundoReservaView';
 import { DespesasMesAtualView } from './components/DespesasMesAtualView';
 import { CondominiosApiTestView } from './components/CondominiosApiTestView';
 import { DebugPanel } from './components/DebugPanel';
@@ -899,8 +901,22 @@ export default function App() {
             onSelectCondominio={handleSelectCondominio}
             onNavigateToRecurrent={() => setActiveView('pending_recurrent')}
           />
+        ) : activeView === 'relatorio_taxa_extra' ? (
+          <TaxaExtraView
+            key="relatorio_taxa_extra"
+            sessionToken={session.access_token}
+            condominios={condominios}
+          />
+        ) : activeView === 'relatorio_fundo_reserva' ? (
+          <FundoReservaView
+            key="relatorio_fundo_reserva"
+            sessionToken={session.access_token}
+            condominios={condominios}
+          />
         ) : activeView === 'relatorios' ? (
           <RelatoriosView
+            key="relatorios"
+            mode="completo"
             sessionToken={session.access_token}
             condominios={condominios}
           />

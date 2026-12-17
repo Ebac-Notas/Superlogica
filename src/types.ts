@@ -538,16 +538,257 @@ export interface ImpostoItem {
   raw?: Record<string, any>;
 }
 
-export type GrupoSaldoRelatorio = 'fundo_reserva' | 'extraordinario';
+export type GrupoSaldoRelatorio = 'fundo_reserva' | 'extraordinario' | 'ordinario';
+
+export interface Relatorio015AContaResumo {
+  conta: string;
+  descricao: string;
+  idGrupoSaldo?: string;
+  grupoSaldoNome?: string;
+  receitas: number;
+  despesas: number;
+  saldo: number;
+  quantidade: number;
+}
+
+export interface Relatorio015ATentativa {
+  id: string;
+  fonte: string;
+  categoria: 'relatorio_nativo' | 'caixa' | 'cobrancas' | 'despesas' | 'combinado';
+  endpoint: string;
+  httpStatus: number;
+  sucesso: boolean;
+  bloqueadoProxy?: boolean;
+  totalRegistrosBrutos: number;
+  totalRegistrosCasados: number;
+  totalReceitas: number;
+  totalDespesas: number;
+  saldoPeriodo: number;
+  saldoAnterior?: number;
+  saldoFinal?: number;
+  valorLinhaGrupo?: number;
+  periodoAplicado?: string;
+  valorPrincipal: number;
+  observacao?: string;
+  linkPdf?: string;
+  itens?: any[];
+  contasResumo?: Relatorio015AContaResumo[];
+}
 
 export interface RelatorioFundoReservaItem {
   idCondominio: string;
   condominioNome: string;
   cnpj?: string;
-  mesSelecionado: string; // YYYY-MM ou MM/YYYY
+  mesSelecionado: string; // Ex: "16/11/2026 a 15/12/2026" ou "12/2026"
+  periodoLabel?: string;
   grupoSaldo: GrupoSaldoRelatorio;
   grupoSaldoNome: string;
   valorTotalArrecadado: number;
+  totalReceitas?: number;
+  totalDespesas?: number;
+  saldoPeriodo?: number;
+  fonteUtilizada?: string;
+  linkPdfOficial?: string;
+  proxyPrecisaAtualizar?: boolean;
+  tentativas?: Relatorio015ATentativa[];
+  contasEncontradas?: Relatorio015AContaResumo[];
   itensDetalhados?: any[];
 }
+
+export type TaxaExtraMatchMotivo =
+  | 'id_gruposaldo_2'
+  | 'nome_grupo_extraordinario'
+  | 'texto_fallback';
+
+export type OutraReceitaCategoria =
+  | 'salao_espacos'
+  | 'alugueis_locacoes'
+  | 'garagem_vagas'
+  | 'outras_1_3';
+
+export interface TaxaExtraTipoResumo {
+  tipo: string; // Ex: "Taxa Extra", "Taxa Extra Reforma da Garagem - AGE 19/09/2024"
+  conta: string; // Ex: "1.1.4"
+  descricoesOriginais: string[];
+  idGrupoSaldo: string;
+  grupoSaldoNome: string;
+  matchMotivo: TaxaExtraMatchMotivo;
+  mesVencimento?: string; // Ex: "12/2026"
+  valor: number;
+  quantidade: number;
+}
+
+export interface OutraReceitaEspecialResumo {
+  categoria: OutraReceitaCategoria;
+  categoriaLabel: string;
+  tipo: string; // Ex: "Salão de Festas", "Vaga de Garagem", "Área Comum Depósito"
+  conta: string; // Ex: "1.3.1", "1.3.4", "1.3.8"
+  descricoesOriginais: string[];
+  idGrupoSaldo: string;
+  grupoSaldoNome: string;
+  valor: number;
+  quantidade: number;
+}
+
+export interface ContaAuditoriaItem {
+  conta: string;
+  descricao: string;
+  complemento?: string;
+  idGrupoSaldo: string;
+  grupoSaldoNome: string;
+  origemEstrutura: 'receita_apropriacao' | 'composicoes' | 'cobranca_raiz';
+  classificacao: 'taxa_extra' | 'especial' | 'fundo_reserva' | 'ordinario' | 'outro';
+  matchMotivo?: TaxaExtraMatchMotivo;
+  valor: number;
+  quantidade: number;
+}
+
+export interface RelatorioTaxaExtraTesteCondominio {
+  idCondominio: string;
+  condominioNome: string;
+  cnpj?: string;
+  isCondominioTeste888?: boolean;
+  totalTaxaExtra: number;
+  totalOutrasEspeciais: number;
+  tiposTaxaExtra: TaxaExtraTipoResumo[];
+  outrasReceitasEspeciais: OutraReceitaEspecialResumo[];
+  todasContas: ContaAuditoriaItem[];
+  cobrancasBrutas: number;
+  cobrancasNoPeriodo: number;
+  pagesFetched: number;
+  retries: number;
+  fallbackFullCols?: boolean;
+  httpStatus?: number;
+  erro?: string;
+  erroDetalhe?: string;
+}
+
+export interface RelatorioTaxaExtraTesteResumo {
+  items: RelatorioTaxaExtraTesteCondominio[];
+  totalTaxaExtraGeral: number;
+  totalOutrasEspeciaisGeral: number;
+  totalCondominios: number;
+  engineUtilizada: 'edge_lote' | 'worker_pool_direto';
+  edgeBatchDisponivel: boolean;
+  elapsedMs: number;
+  totalPagesFetched: number;
+  totalRetries: number;
+  condominiosComErro: Array<{
+    idCondominio: string;
+    condominioNome: string;
+    httpStatus?: number;
+    erro: string;
+    erroDetalhe?: string;
+  }>;
+}
+
+export type FundoReservaMatchMotivo =
+  | 'id_gruposaldo_3'
+  | 'nome_grupo_fundo_reserva'
+  | 'conta_1_1_3'
+  | 'texto_fallback';
+
+export interface FundoReservaTipoResumo {
+  tipo: string;
+  conta: string;
+  descricoesOriginais: string[];
+  idGrupoSaldo: string;
+  grupoSaldoNome: string;
+  matchMotivo: FundoReservaMatchMotivo;
+  valor: number;
+  quantidade: number;
+}
+
+export interface FundoReservaDespesaResumo {
+  conta: string;
+  descricao: string;
+  idGrupoSaldo: string;
+  grupoSaldoNome: string;
+  valor: number;
+  quantidade: number;
+}
+
+export interface FundoReservaCaixaItem {
+  data: string;
+  idContaBancaria: string;
+  nomeContaBancaria: string;
+  conta: string;
+  descricao: string;
+  historico: string;
+  idGrupoSaldo: string;
+  valor: number;
+  tipo: 'credito' | 'debito';
+  isContaBancariaFR: boolean;
+  isTextoFR: boolean;
+  isGrupo3: boolean;
+}
+
+export interface FundoReservaBancoInfo {
+  id: string;
+  descricao: string;
+  banco: string;
+  conta: string;
+  isContaFR: boolean;
+}
+
+export interface FundoReservaCondominioResultado {
+  idCondominio: string;
+  condominioNome: string;
+  cnpj?: string;
+  isCondominioTeste888?: boolean;
+  // Critérios reais comparativos (cobranca/index - data liquidação)
+  totalGrupoSaldo3: number;
+  totalGrupo3OuTexto: number;
+  totalConta113: number;
+  // Critério opcional por data de crédito (modo 1 condomínio)
+  totalGrupoSaldo3Credito?: number;
+  totalGrupo3OuTextoCredito?: number;
+  cobrancasCreditoNoPeriodo?: number;
+  // Despesas reais (modo 1 condomínio)
+  totalDespesasGrupo3?: number;
+  saldoLiquidoGrupo3?: number;
+  despesasGrupo3?: FundoReservaDespesaResumo[];
+  todasDespesasContas?: FundoReservaDespesaResumo[];
+  // Contas bancárias e Caixa / Extrato (modo 1 condomínio)
+  contasBancarias?: FundoReservaBancoInfo[];
+  caixaCreditosFR?: number;
+  caixaDebitosFR?: number;
+  caixaSaldoFR?: number;
+  caixaCreditosBancoFR?: number;
+  caixaDebitosBancoFR?: number;
+  caixaSaldoBancoFR?: number;
+  caixaTotalLancamentos?: number;
+  caixaLancamentos?: FundoReservaCaixaItem[];
+  // Detalhamento cobranças
+  tiposFundoReserva: FundoReservaTipoResumo[];
+  todasContas: ContaAuditoriaItem[];
+  cobrancasBrutas: number;
+  cobrancasNoPeriodo: number;
+  pagesFetched: number;
+  retries: number;
+  httpStatus?: number;
+  erro?: string;
+  erroDetalhe?: string;
+}
+
+export interface RelatorioFundoReservaInvestigacaoResumo {
+  items: FundoReservaCondominioResultado[];
+  totalGrupoSaldo3Geral: number;
+  totalGrupo3OuTextoGeral: number;
+  totalConta113Geral: number;
+  totalCondominios: number;
+  elapsedMs: number;
+  totalPagesFetched: number;
+  totalRetries: number;
+  condominiosComErro: Array<{
+    idCondominio: string;
+    condominioNome: string;
+    httpStatus?: number;
+    erro: string;
+    erroDetalhe?: string;
+  }>;
+}
+
+
+
 

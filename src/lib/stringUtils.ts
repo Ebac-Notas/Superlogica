@@ -47,6 +47,89 @@ export function isHiddenCondominio(c: SearchableCondominio | null | undefined): 
 }
 
 /**
+ * Retorna true para o condomínio de testes (código 888).
+ */
+export function isTestCondominio888(
+  c?: SearchableCondominio | null,
+  fallbackNome?: string | null
+): boolean {
+  if (c) {
+    const code3 = extractCondominioCode3(c);
+    if (code3 === '888') return true;
+    const codeNum = extractCondominioClientCodeNumber(c);
+    if (codeNum === 888) return true;
+    const idClean = String(c.id || '').trim();
+    const codClean = String(c.codigo || '').trim();
+    if (codClean === '888') return true;
+    const combined = `${normalizeSearchText(c.nome)} ${normalizeSearchText(c.fantasia)}`;
+    if (/\b888\b/.test(combined)) return true;
+    if (idClean === '888' && combined.includes('test')) return true;
+  }
+  if (fallbackNome) {
+    const norm = normalizeSearchText(fallbackNome);
+    if (/^0*888(?=\D|$)/.test(norm) || /\b888\b/.test(norm)) return true;
+  }
+  return false;
+}
+
+/**
+ * Lista negra de códigos de condomínios (3 dígitos) cujas despesas não devem ser
+ * liquidadas automaticamente nos módulos importadores/lançamento de DARF e FGTS,
+ * exceto quando o usuário marcar explicitamente "Liquidar também lista negra".
+ * (Mantida em código por enquanto; estruturada para futura configuração via Supabase.)
+ */
+export const CONDOMINIOS_LISTA_NEGRA_LIQUIDACAO: readonly string[] = [
+  '020',
+  '138',
+  '225',
+  '282',
+  '290',
+  '305',
+  '308',
+  '309',
+  '310',
+  '311',
+  '312',
+  '313',
+  '326',
+  '332',
+  '337',
+  '344',
+  '345',
+];
+
+const CONDOMINIOS_LISTA_NEGRA_LIQUIDACAO_SET = new Set(
+  CONDOMINIOS_LISTA_NEGRA_LIQUIDACAO.map((code) => code.trim().padStart(3, '0'))
+);
+
+/**
+ * Verifica se o condomínio pertence à lista negra de liquidação automática (DARF/FGTS).
+ */
+export function isCondominioNaListaNegraLiquidacao(
+  cond?: SearchableCondominio | null,
+  fallbackNome?: string | null
+): boolean {
+  if (cond) {
+    const code3 = extractCondominioCode3(cond);
+    if (code3 && CONDOMINIOS_LISTA_NEGRA_LIQUIDACAO_SET.has(code3)) return true;
+    const codeNum = extractCondominioClientCodeNumber(cond);
+    if (
+      codeNum !== null &&
+      CONDOMINIOS_LISTA_NEGRA_LIQUIDACAO_SET.has(String(codeNum).padStart(3, '0'))
+    ) {
+      return true;
+    }
+  }
+  if (fallbackNome) {
+    const match = String(fallbackNome).trim().match(/^(\d{1,3})(?=\D|$)/);
+    if (match && CONDOMINIOS_LISTA_NEGRA_LIQUIDACAO_SET.has(match[1].padStart(3, '0'))) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
  * Extrai o número inteiro do código do cliente para ordenação crescente (001, 002, 003, ...).
  */
 export function extractCondominioClientCodeNumber(c: SearchableCondominio): number | null {

@@ -138,15 +138,20 @@ export function calcularApropriacoesFgts(doc: FgtsDocumento): ApropriacaoFgtsCal
  */
 export function calcularVencimentoPadraoFgts(competencia?: string): string {
   if (!competencia) return '';
-  const m = competencia.trim().match(/^(\d{2})\/(\d{4})$/);
+  const m = competencia.trim().match(/^(\d{2})[º°]?\/(\d{4})$/);
   if (!m) return '';
   let mes = parseInt(m[1], 10);
   let ano = parseInt(m[2], 10);
-  if (isNaN(mes) || isNaN(ano) || mes < 1 || mes > 12) return '';
-  mes += 1;
-  if (mes > 12) {
+  if (isNaN(mes) || isNaN(ano) || mes < 1 || mes > 13) return '';
+  if (mes === 13) {
     mes = 1;
     ano += 1;
+  } else {
+    mes += 1;
+    if (mes > 12) {
+      mes = 1;
+      ano += 1;
+    }
   }
   const mesStr = String(mes).padStart(2, '0');
   return `20/${mesStr}/${ano}`;
@@ -431,22 +436,25 @@ export function parseFgtsText(
     }
   }
 
-  // 3. Competência / Período de Apuração (ex: '09/2026', '08/2026')
+  // 3. Competência / Período de Apuração (ex: '09/2026', '08/2026', '13º/2026')
+  const explicit13Comp = normalizedText.match(/(?<![\d\/])(13[º°]\/20\d{2})\b/);
   const tagComp =
-    normalizedText.match(/\b(?:\d{8}|\d{2}\.\d{3}\.\d{3})\s+(\d{2}\/\d{4})\s+MENSAL/i) ||
-    normalizedText.match(/\b\d{8}\s+(\d{2}\/\d{4})\s+MENSAL/i) ||
-    normalizedText.match(/\b\d{8}\s+(\d{2}\/\d{4})\b/);
+    normalizedText.match(/\b(?:\d{8}|\d{2}\.\d{3}\.\d{3})\s+(\d{2}[º°]?\/\d{4})\s+MENSAL/i) ||
+    normalizedText.match(/\b\d{8}\s+(\d{2}[º°]?\/\d{4})\s+MENSAL/i) ||
+    normalizedText.match(/\b\d{8}\s+(\d{2}[º°]?\/\d{4})\b/);
   const compMatch = normalizedText.match(
-    /(?:Compet[êe]ncia|M[êe]s\s+de\s+Apura[çc][ãa]o|PA)[\s\S]{0,30}?(\d{2}\/\d{4})/i
+    /(?:Compet[êe]ncia|M[êe]s\s+de\s+Apura[çc][ãa]o|PA)[\s\S]{0,160}?((?:0[1-9]|1[0-3])[º°]?\/20\d{2})/i
   );
-  const anyComp = normalizedText.match(/(?<![\d\/])(0[1-9]|1[0-2])\/(20\d{2})\b/);
+  const anyComp = normalizedText.match(/(?<![\d\/])((?:0[1-9]|1[0-3])[º°]?\/20\d{2})\b/);
 
-  if (tagComp) {
-    periodoApuracao = tagComp[1];
+  if (explicit13Comp) {
+    periodoApuracao = normalizarPeriodoApuracao(explicit13Comp[1]);
+  } else if (tagComp) {
+    periodoApuracao = normalizarPeriodoApuracao(tagComp[1]);
   } else if (compMatch) {
     periodoApuracao = normalizarPeriodoApuracao(compMatch[1]);
   } else if (anyComp) {
-    periodoApuracao = anyComp[0];
+    periodoApuracao = normalizarPeriodoApuracao(anyComp[1]);
   }
 
   // 4. Data de Emissão da Guia (Data de geração / emissão)

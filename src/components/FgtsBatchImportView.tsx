@@ -51,6 +51,10 @@ import {
   matchCondominioParaFgts,
 } from '../lib/fgtsParser';
 import { formatMoedaBr, detectarDuplicidadesCondominio } from '../lib/darfParser';
+import {
+  CONDOMINIOS_LISTA_NEGRA_LIQUIDACAO,
+  isCondominioNaListaNegraLiquidacao,
+} from '../lib/stringUtils';
 
 export const FORNECEDOR_PADRAO_FGTS =
   'Fgts - Fundo de Investimento do Fundo de Garantia do Tempo de Serviço (09234078000145)';
@@ -112,6 +116,7 @@ export const FgtsBatchImportView: React.FC<FgtsBatchImportViewProps> = ({
 
   // Configurações de Lançamento Direto
   const [cadastrarComLiquidacao, setCadastrarComLiquidacao] = useState<boolean>(false);
+  const [liquidarListaNegra, setLiquidarListaNegra] = useState<boolean>(false);
   const [dataLiquidacao, setDataLiquidacao] = useState<string>(new Date().toISOString().split('T')[0]);
   const [fornecedorNome, setFornecedorNome] = useState<string>(FORNECEDOR_PADRAO_FGTS);
   const [formaPagamentoId, setFormaPagamentoId] = useState<string>('12'); // 12: PIX
@@ -531,6 +536,13 @@ export const FgtsBatchImportView: React.FC<FgtsBatchImportViewProps> = ({
         }
 
         const primaryAp = apropriacoesPayload[0];
+        const condObj = mapaCondominios.get(String(condId));
+        const isListaNegra = isCondominioNaListaNegraLiquidacao(
+          condObj,
+          doc.condominioSugeridoNome || doc.razaoSocial
+        );
+        const shouldLiquidar = cadastrarComLiquidacao && (!isListaNegra || liquidarListaNegra);
+
         const res = await submitDespesa(sessionToken, {
           ID_CONDOMINIO_COND: condId,
           ID_PLANODECONTAS_PLC: primaryAp.conta,
@@ -553,7 +565,7 @@ export const FgtsBatchImportView: React.FC<FgtsBatchImportViewProps> = ({
           ST_OBSERVACOES_DES: '',
           FL_RECORRENTE_DES: -1,
           apropriacoes: apropriacoesPayload,
-          ...(cadastrarComLiquidacao && {
+          ...(shouldLiquidar && {
             IS_LIQUIDADA_IMEDIATA: true,
             DT_LIQUIDACAO_PDES: liqIso,
             cadastrarComLiquidacao: true,
@@ -642,6 +654,15 @@ export const FgtsBatchImportView: React.FC<FgtsBatchImportViewProps> = ({
 
       const apropriacoes = calcularApropriacoesFgts(doc);
 
+      const condObj = doc.condominioSugeridoId
+        ? mapaCondominios.get(String(doc.condominioSugeridoId))
+        : undefined;
+      const isListaNegra = isCondominioNaListaNegraLiquidacao(
+        condObj,
+        doc.condominioSugeridoNome || doc.razaoSocial
+      );
+      const shouldLiquidar = cadastrarComLiquidacao && (!isListaNegra || liquidarListaNegra);
+
       apropriacoes.forEach((aprop) => {
         const vencimentoFinal =
           doc.dataVencimento ||
@@ -670,8 +691,8 @@ export const FgtsBatchImportView: React.FC<FgtsBatchImportViewProps> = ({
         };
 
         if (cadastrarComLiquidacao && dataLiquidacao) {
-          rowObj['Data_Liquidacao'] = dataLiquidacao;
-          rowObj['Liquidado'] = 'Sim';
+          rowObj['Data_Liquidacao'] = shouldLiquidar ? dataLiquidacao : '';
+          rowObj['Liquidado'] = shouldLiquidar ? 'Sim' : 'Não';
         }
 
         rows.push(rowObj);
@@ -1175,6 +1196,21 @@ export const FgtsBatchImportView: React.FC<FgtsBatchImportViewProps> = ({
                   />
                 </div>
               )}
+
+              <label
+                className="flex items-center gap-2 pl-2 border-l border-slate-200 cursor-pointer text-xs select-none"
+                title={`Lista negra (${CONDOMINIOS_LISTA_NEGRA_LIQUIDACAO.length}): ${CONDOMINIOS_LISTA_NEGRA_LIQUIDACAO.join(', ')}`}
+              >
+                <input
+                  type="checkbox"
+                  checked={liquidarListaNegra}
+                  onChange={(e) => setLiquidarListaNegra(e.target.checked)}
+                  className="w-4 h-4 text-emerald-600 rounded border-slate-300 focus:ring-emerald-500 cursor-pointer"
+                />
+                <span className="font-semibold text-slate-800">
+                  Liquidar também lista negra
+                </span>
+              </label>
 
               <div className="flex items-center gap-1.5 pl-2 border-l border-slate-200">
                 <span className="text-[11px] text-slate-500 font-medium">Fornecedor:</span>

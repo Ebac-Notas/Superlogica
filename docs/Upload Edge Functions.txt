@@ -140,6 +140,10 @@ const ALLOWED_SUPERLOGICA_CONTROLLERS = new Set([
   "impostos",
   "caixa",
   "cobranca",
+  "relatorios",
+  "impressoes",
+  "balancete",
+  "receitas",
 ]);
 
 function isSafeSuperlogicaActionPath(rawAction: string): boolean {
@@ -148,7 +152,7 @@ function isSafeSuperlogicaActionPath(rawAction: string): boolean {
   if (clean.includes("..") || clean.includes("://") || clean.includes("@") || clean.startsWith("/")) {
     return false;
   }
-  if (!/^[a-zA-Z0-9_-]+(?:\/[a-zA-Z0-9_-]+)?$/.test(clean)) {
+  if (!/^[a-zA-Z0-9_-]+(?:\/[a-zA-Z0-9_-]+){0,2}$/.test(clean)) {
     return false;
   }
   const controller = clean.split("/")[0].toLowerCase();
@@ -1475,6 +1479,713 @@ serve(async (req: Request) => {
         );
       }
 
+      // =========================================================================
+      // LOTE OTIMIZADO DE TAXA EXTRA (SERVER-SIDE BATCHING + WORKER POOL + RETRY)
+      // Endpoint: POST ?acao=relatorio_taxa_extra_lote
+      // Executa múltiplos condomínios diretamente na Edge Function, reduzindo
+      // viagens navegador -> Supabase e agrupando tipos de Taxa Extra + Salão/Aluguéis.
+      // =========================================================================
+      if (
+        bodyAcao === "relatorio_taxa_extra_lote" ||
+        bodyAcao === "relatorio/taxa-extra-lote"
+      ) {
+        const rawCondos = Array.isArray(bodyData?.condominios) ? bodyData.condominios : [];
+        const dtInicioUs = String(bodyData?.dtInicio || "").trim();
+        const dtFimUs = String(bodyData?.dtFim || "").trim();
+        const dtInicioIso = String(bodyData?.dtInicioIso || "").trim();
+        const dtFimIso = String(bodyData?.dtFimIso || "").trim();
+
+        if (rawCondos.length === 0 || !dtInicioUs || !dtFimUs || !dtInicioIso || !dtFimIso) {
+          return new Response(
+            JSON.stringify({
+              error: "Parâmetros obrigatórios ausentes (condominios, dtInicio, dtFim, dtInicioIso, dtFimIso).",
+              code: "INVALID_BATCH_PARAMS",
+            }),
+            { status: 400, headers: { ...corsHeaders, "Content-Type": "application/json" } }
+          );
+        }
+
+        const batchCondos = rawCondos.slice(0, 15).map((c: any) => ({
+          id: String(c?.id || "").trim(),
+          nome: String(c?.nome || c?.id || "").trim(),
+          cnpj: String(c?.cnpj || "").trim(),
+        })).filter((c: any) => c.id.length > 0);
+
+        const round2 = (n: number): number => Math.round((Number(n || 0) + Number.EPSILON) * 100) / 100;
+        const normTxt = (v: any): string =>
+          String(v ?? "")
+            .normalize("NFD")
+            .replace(/[\u0300-\u036f]/g, "")
+            .toLowerCase()
+            .replace(/\s+/g, " ")
+            .trim();
+
+        const parseSigned = (v: any): number => {
+          if (typeof v === "number") return Number.isFinite(v) ? v : 0;
+          if (v === null || v === undefined) return 0;
+          const s = String(v).trim();
+          if (!s) return 0;
+          const clean = s.replace(/R\$/gi, "").replace(/\s+/g, "");
+          if (clean.includes(",") && clean.includes(".")) {
+            const lastComma = clean.lastIndexOf(",");
+            const lastDot = clean.lastIndexOf(".");
+            const num = lastComma > lastDot
+              ? parseFloat(clean.replace(/\./g, "").replace(",", "."))
+              : parseFloat(clean.replace(/,/g, ""));
+            return Number.isFinite(num) ? num : 0;
+          }
+          if (clean.includes(",")) {
+            const num = parseFloat(clean.replace(",", "."));
+            return Number.isFinite(num) ? num : 0;
+          }
+          const num = parseFloat(clean);
+          return Number.isFinite(num) ? num : 0;
+        };
+
+        const parseDateIso = (raw: any): string | null => {
+          const s = String(raw || "").trim();
+          if (!s) return null;
+          const iso = s.match(/^(\d{4})-(\d{2})-(\d{2})/);
+          if (iso) return `${iso[1]}-${iso[2]}-${iso[3]}`;
+          const sl = s.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})/);
+          if (sl) {
+            const a = parseInt(sl[1], 10);
+            const b = parseInt(sl[2], 10);
+            const y = sl[3];
+            if (a > 12) return `${y}-${String(b).padStart(2, "0")}-${String(a).padStart(2, "0")}`;
+            if (b > 12) return `${y}-${String(a).padStart(2, "0")}-${String(b).padStart(2, "0")}`;
+            return `${y}-${String(a).padStart(2, "0")}-${String(b).padStart(2, "0")}`;
+          }
+          return null;
+        };
+
+        const isDateInRange = (raw: any): boolean => {
+          const iso = parseDateIso(raw);
+          return Boolean(iso && iso >= dtInicioIso && iso <= dtFimIso);
+        };
+
+        const extractArr = (data: any): any[] => {
+          if (!data) return [];
+          if (Array.isArray(data)) return data;
+          if (Array.isArray(data.data)) return data.data;
+          if (Array.isArray(data.itens)) return data.itens;
+          if (Array.isArray(data.cobrancas)) return data.cobrancas;
+          if (typeof data === "object") {
+            const vals = Object.values(data).filter((v) => v && typeof v === "object" && !Array.isArray(v));
+            if (vals.length > 0 && !data.status && !data.error) return vals;
+          }
+          return [];
+        };
+
+        const canonicalTipoKey = (label: string): string =>
+          normTxt(label)
+            .replace(/[-–—:/.,]+/g, " ")
+            .replace(/\s+/g, " ")
+            .trim();
+
+        const extractMesVencimento = (item: any, desc?: string): string => {
+          const rawVenc =
+            item?.dt_vencimento_recb ||
+            item?.DT_VENCIMENTO_RECB ||
+            item?.dt_venc_recb ||
+            item?.dt_competencia_recb ||
+            "";
+          const iso = parseDateIso(rawVenc);
+          if (iso) {
+            const [yyyy, mm] = iso.split("-");
+            if (yyyy && mm) return `${mm}/${yyyy}`;
+          }
+          const rawDesc = String(desc || "");
+          const m = rawDesc.match(/(?<![\d/])(0?[1-9]|1[0-2])\s*\/\s*(20\d{2})/);
+          if (m) {
+            return `${String(m[1]).padStart(2, "0")}/${m[2]}`;
+          }
+          return "";
+        };
+
+        const mesVencToSortKey = (mesVenc?: string): string => {
+          const m = String(mesVenc || "").match(/^(\d{2})\/(\d{4})$/);
+          return m ? `${m[2]}-${m[1]}` : "0000-00";
+        };
+
+        const sortTiposTaxaExtra = (list: any[]): any[] => {
+          const groupTotals = new Map<string, number>();
+          for (const t of list) {
+            const k = canonicalTipoKey(t.tipo);
+            groupTotals.set(k, (groupTotals.get(k) || 0) + Math.abs(t.valor));
+          }
+          return [...list].sort((a, b) => {
+            const ka = canonicalTipoKey(a.tipo);
+            const kb = canonicalTipoKey(b.tipo);
+            if (ka !== kb) {
+              const diffGroup = (groupTotals.get(kb) || 0) - (groupTotals.get(ka) || 0);
+              if (Math.abs(diffGroup) > 0.001) return diffGroup;
+              return String(a.tipo || "").localeCompare(String(b.tipo || ""), "pt-BR");
+            }
+            const sortMonth = mesVencToSortKey(b.mesVencimento).localeCompare(mesVencToSortKey(a.mesVencimento));
+            if (sortMonth !== 0) return sortMonth;
+            return Math.abs(b.valor) - Math.abs(a.valor);
+          });
+        };
+
+        const normalizeTipoLabel = (desc: string, complemento?: string): string => {
+          let base = String(desc || "").replace(/\s+/g, " ").trim();
+          const comp = String(complemento || "").replace(/\s+/g, " ").trim();
+          // Remover sufixos de competência/vencimento no final (ex: "10/2026", "(venc. 12 /2026)"), preservando datas completas DD/MM/AAAA como "AGE 19/09/2024"
+          base = base
+            .replace(/\(\s*venc\.?\s*\d{1,2}\s*\/\s*\d{2,4}\s*\)/gi, "")
+            .replace(/(?:[-–—]\s*)?(?:ref\.?|comp\.?)?\s*(?<![\d/])(?:0?[1-9]|1[0-2])\s*\/\s*20\d{2}\s*$/i, "")
+            .replace(/\s+/g, " ")
+            .replace(/[-–—:]\s*$/, "")
+            .trim();
+          if (!base) base = String(desc || "").trim() || "Sem descrição";
+          if (
+            comp &&
+            normTxt(base) === "taxa extra" &&
+            !/^(?:0?[1-9]|1[0-2])\s*\/\s*20\d{2}$/.test(comp) &&
+            !normTxt(base).includes(normTxt(comp))
+          ) {
+            const cleanComp = comp
+              .replace(/\(\s*venc\.?\s*\d{1,2}\s*\/\s*\d{2,4}\s*\)/gi, "")
+              .replace(/(?:[-–—]\s*)?(?:ref\.?|comp\.?)?\s*(?<![\d/])(?:0?[1-9]|1[0-2])\s*\/\s*20\d{2}\s*$/i, "")
+              .trim();
+            if (cleanComp.length >= 3 && cleanComp.length <= 60) {
+              return `${base} — ${cleanComp}`;
+            }
+          }
+          return base;
+        };
+
+        const matchesTaxaExtraText = (txt: string): boolean => {
+          const s = normTxt(txt);
+          if (!s) return false;
+          return (
+            s.includes("extraordinari") ||
+            s.includes("taxa extra") ||
+            s.includes("cota extra") ||
+            s.includes("rateio extra") ||
+            s.includes("fundo de obra") ||
+            s.includes("fundo obras") ||
+            s.includes("f.obra") ||
+            s.includes("f. obras") ||
+            s.includes("chamada de capital") ||
+            s.includes("fundo de melhoria")
+          );
+        };
+
+        const classifySpecialReceipt = (
+          conta: string,
+          desc: string
+        ): { categoria: string; categoriaLabel: string } | null => {
+          const s = normTxt(desc);
+          const isConta13 = /^1\.3(?:\.|$)/.test(conta.trim());
+          if (
+            s.includes("salao") ||
+            s.includes("festa") ||
+            s.includes("churrasq") ||
+            s.includes("gourmet") ||
+            s.includes("quadra") ||
+            s.includes("auditorio") ||
+            s.includes("piscina") ||
+            s.includes("academia") ||
+            s.includes("area comum") ||
+            s.includes("espaco")
+          ) {
+            return { categoria: "salao_espacos", categoriaLabel: "Salão / Espaços" };
+          }
+          if (s.includes("garagem") || s.includes("vaga") || s.includes("estacionamento")) {
+            return { categoria: "garagem_vagas", categoriaLabel: "Garagem / Vagas" };
+          }
+          if (
+            s.includes("alug") ||
+            s.includes("locac") ||
+            s.includes("deposito") ||
+            s.includes("banner") ||
+            s.includes("publicitari") ||
+            s.includes("antena") ||
+            s.includes("minimercado") ||
+            s.includes("mini mercado") ||
+            s.includes("lavanderia") ||
+            s.includes("mudanca")
+          ) {
+            return { categoria: "alugueis_locacoes", categoriaLabel: "Aluguéis / Locações" };
+          }
+          if (isConta13) {
+            return { categoria: "outras_1_3", categoriaLabel: "Outras Receitas (1.3.*)" };
+          }
+          return null;
+        };
+
+        const fetchWithRetry = async (
+          target: string
+        ): Promise<{ ok: boolean; status: number; data: any; retries: number; error?: string; errorDetail?: string }> => {
+          const maxRetries = 3;
+          let retries = 0;
+          for (let attempt = 0; attempt <= maxRetries; attempt++) {
+            try {
+              const res = await fetch(target, { method: "GET", headers: superlogicaHeaders });
+              if ((res.status === 429 || res.status >= 500) && attempt < maxRetries) {
+                retries++;
+                const waitMs = Math.min(2500, 400 * Math.pow(2, attempt) + Math.floor(Math.random() * 200));
+                await new Promise((r) => setTimeout(r, waitMs));
+                continue;
+              }
+              const txt = await res.text();
+              if (!res.ok) {
+                return {
+                  ok: false,
+                  status: res.status,
+                  data: null,
+                  retries,
+                  error: `HTTP ${res.status}`,
+                  errorDetail: txt.slice(0, 400),
+                };
+              }
+              try {
+                return { ok: true, status: res.status, data: JSON.parse(txt), retries };
+              } catch {
+                return { ok: true, status: res.status, data: null, retries };
+              }
+            } catch (e: any) {
+              if (attempt < maxRetries) {
+                retries++;
+                const waitMs = Math.min(2500, 400 * Math.pow(2, attempt) + Math.floor(Math.random() * 200));
+                await new Promise((r) => setTimeout(r, waitMs));
+                continue;
+              }
+              return {
+                ok: false,
+                status: 0,
+                data: null,
+                retries,
+                error: e?.message || "Erro de rede",
+                errorDetail: e?.message || "Erro de rede",
+              };
+            }
+          }
+          return { ok: false, status: 0, data: null, retries, error: "Falha após retentativas" };
+        };
+
+        const processOneCondo = async (cond: { id: string; nome: string; cnpj: string }) => {
+          const MAX_PAGES = 25;
+          // Superlógica cobranca/index rejeita itensPorPagina acima de 50 com HTTP 400
+          const REQ_PAGE_SIZE = 50;
+          let pagesFetched = 0;
+          let retries = 0;
+
+          const fetchCondoPages = async () => {
+            const cobrancaById = new Map<string, any>();
+            const baseQuery =
+              `idCondominio=${encodeURIComponent(cond.id)}` +
+              `&status=liquidadas&filtrarpor=liquidacao` +
+              `&comDadosDasContasEReceitas=1&comComposicoes=1&apenasColunasPrincipais=0` +
+              `&dtInicio=${encodeURIComponent(dtInicioUs)}&dtFim=${encodeURIComponent(dtFimUs)}`;
+
+            let lastStatus = 200;
+            for (let page = 1; page <= MAX_PAGES; page++) {
+              const target = `${SUPERLOGICA_BASE_URL}/cobranca/index?${baseQuery}&itensPorPagina=${REQ_PAGE_SIZE}&pagina=${page}`;
+              const r = await fetchWithRetry(target);
+              pagesFetched++;
+              retries += r.retries;
+              lastStatus = r.status;
+              if (!r.ok) {
+                return {
+                  cobrancaById,
+                  httpStatus: r.status,
+                  error: r.error || `HTTP ${r.status}`,
+                  errorDetail: r.errorDetail,
+                };
+              }
+              const list = extractArr(r.data);
+              if (list.length === 0) break;
+
+              let added = 0;
+              for (const item of list) {
+                const recbId = String(
+                  item.id_recebimento_recb ??
+                  item.ID_RECEBIMENTO_RECB ??
+                  item.st_documento_recb ??
+                  `${item.id_unidade_uni || ""}_${item.dt_vencimento_recb || ""}_${item.vl_liquidado_recb || ""}_${page}_${added}`
+                );
+                if (!cobrancaById.has(recbId)) {
+                  cobrancaById.set(recbId, item);
+                  added++;
+                }
+              }
+              if (list.length < REQ_PAGE_SIZE || added === 0) break;
+            }
+            return {
+              cobrancaById,
+              httpStatus: lastStatus,
+              error: undefined as string | undefined,
+              errorDetail: undefined as string | undefined,
+            };
+          };
+
+          const fetched = await fetchCondoPages();
+
+          const tiposMap = new Map<string, any>();
+          const especiaisMap = new Map<string, any>();
+          const todasMap = new Map<string, any>();
+          let totalTaxaExtra = 0;
+          let totalOutrasEspeciais = 0;
+          let cobrancasNoPeriodo = 0;
+
+          if (!fetched.error) {
+            for (const item of fetched.cobrancaById.values()) {
+              if (item.dt_cancelamento_recb && String(item.dt_cancelamento_recb).trim() !== "") continue;
+              const dtRef = item.dt_liquidacao_recb || item.dt_recebimento_recb || item.dt_baixa_recb || "";
+              if (!dtRef || !isDateInRange(dtRef)) continue;
+              cobrancasNoPeriodo++;
+
+              const vlLiq = Math.abs(parseSigned(item.vl_liquidado_recb ?? item.vl_total_recb ?? item.vl_emitido_recb ?? 0));
+              const receitaApropriacao = item.receita_apropriacao || item.RECEITA_APROPRIACAO || [];
+              const composicoes =
+                item.COMPOSICAO || item.composicao || item.COMPOSICOES || item.composicoes ||
+                item.ITENS_COMPOSICAO || item.itens_composicao || item.ar_composicao || [];
+
+              const linhas: Array<{
+                conta: string;
+                desc: string;
+                complemento: string;
+                idGs: string;
+                nomeGs: string;
+                valor: number;
+                origemEstrutura: "receita_apropriacao" | "composicoes" | "cobranca_raiz";
+              }> = [];
+
+              if (Array.isArray(receitaApropriacao) && receitaApropriacao.length > 0) {
+                for (const ap of receitaApropriacao) {
+                  const val = parseSigned(ap.total_receita ?? ap.TOTAL_RECEITA ?? ap.vl_total ?? ap.vl_valor ?? ap.vl_valor_rec ?? 0);
+                  if (Math.abs(val) < 0.001) continue;
+                  linhas.push({
+                    conta: String(ap.st_conta_cont || ap.ST_CONTA_CONT || "").trim(),
+                    desc: String(ap.st_descricao_cont || ap.ST_DESCRICAO_CONT || ap.st_descricao_rec || ap.descricao || "").trim(),
+                    complemento: String(ap.st_complemento_rec || ap.ST_COMPLEMENTO_REC || ap.st_complemento_comp || "").trim(),
+                    idGs: String(ap.id_gruposaldo_gs ?? ap.ID_GRUPOSALDO_GS ?? "").trim(),
+                    nomeGs: String(ap.st_nomegruposaldo_gs ?? ap.ST_NOMEGRUPOSALDO_GS ?? ap.st_grupo_saldo ?? "").trim(),
+                    valor: val,
+                    origemEstrutura: "receita_apropriacao",
+                  });
+                }
+              } else if (Array.isArray(composicoes) && composicoes.length > 0) {
+                for (const comp of composicoes) {
+                  const val = parseSigned(
+                    comp.VL_LIQUIDADO_COMP ?? comp.vl_liquidado_comp ?? comp.VL_VALOR_COMP ??
+                    comp.vl_valor_comp ?? comp.VL_TOTAL_COMP ?? comp.vl_total_comp ??
+                    comp.VL_VALOR ?? comp.vl_valor ?? comp.total_receita ?? 0
+                  );
+                  if (Math.abs(val) < 0.001) continue;
+                  linhas.push({
+                    conta: String(comp.st_conta_cont || comp.ST_CONTA_CONT || "").trim(),
+                    desc: String(
+                      comp.st_descricao_cont || comp.ST_DESCRICAO_CONT || comp.st_descricao_comp ||
+                      comp.ST_DESCRICAO_COMP || comp.st_nome_plc || comp.descricao || ""
+                    ).trim(),
+                    complemento: String(comp.st_complemento_comp || comp.ST_COMPLEMENTO_COMP || comp.st_complemento_rec || "").trim(),
+                    idGs: String(comp.id_gruposaldo_gs ?? comp.ID_GRUPOSALDO_GS ?? "").trim(),
+                    nomeGs: String(
+                      comp.st_nomegruposaldo_gs ?? comp.ST_NOMEGRUPOSALDO_GS ?? comp.st_grupo_saldo ?? comp.nm_grupo_saldo ?? ""
+                    ).trim(),
+                    valor: val,
+                    origemEstrutura: "composicoes",
+                  });
+                }
+              } else if (vlLiq > 0) {
+                const mainDesc = `${item.st_label_recb || ""} ${item.st_observacao_recb || ""} ${item.nm_taxa_recb || ""} ${item.st_descricao_recb || ""}`.trim();
+                linhas.push({
+                  conta: String(item.st_conta_cont || "").trim(),
+                  desc: mainDesc || "Cobrança",
+                  complemento: "",
+                  idGs: String(item.id_gruposaldo_gs ?? "").trim(),
+                  nomeGs: String(item.st_nomegruposaldo_gs ?? "").trim(),
+                  valor: vlLiq,
+                  origemEstrutura: "cobranca_raiz",
+                });
+              }
+
+              for (const linha of linhas) {
+                const val = round2(linha.valor);
+                let matchMotivo: "id_gruposaldo_2" | "nome_grupo_extraordinario" | "texto_fallback" | undefined;
+                if (linha.idGs === "2") {
+                  matchMotivo = "id_gruposaldo_2";
+                } else if (!linha.idGs && linha.nomeGs && matchesTaxaExtraText(linha.nomeGs)) {
+                  matchMotivo = "nome_grupo_extraordinario";
+                } else if (!linha.idGs && matchesTaxaExtraText(linha.desc)) {
+                  matchMotivo = "texto_fallback";
+                }
+
+                const especial = !matchMotivo ? classifySpecialReceipt(linha.conta, `${linha.desc} ${linha.complemento}`) : null;
+                const classificacao = matchMotivo
+                  ? "taxa_extra"
+                  : especial
+                  ? "especial"
+                  : linha.idGs === "3"
+                  ? "fundo_reserva"
+                  : linha.idGs === "1"
+                  ? "ordinario"
+                  : "outro";
+
+                // Auditoria completa de todas as contas
+                const auditKey = `${linha.conta}::${normTxt(linha.desc)}::${linha.idGs}::${linha.origemEstrutura}`;
+                const existingAudit = todasMap.get(auditKey) || {
+                  conta: linha.conta || "-",
+                  descricao: linha.desc || "-",
+                  complemento: linha.complemento || undefined,
+                  idGrupoSaldo: linha.idGs || "-",
+                  grupoSaldoNome: linha.nomeGs || (linha.idGs === "2" ? "Extraordinário" : linha.idGs === "3" ? "Fundo de Reserva" : linha.idGs === "1" ? "Ordinário" : "-"),
+                  origemEstrutura: linha.origemEstrutura,
+                  classificacao,
+                  matchMotivo,
+                  valor: 0,
+                  quantidade: 0,
+                };
+                existingAudit.valor = round2(existingAudit.valor + val);
+                existingAudit.quantidade += 1;
+                todasMap.set(auditKey, existingAudit);
+
+                if (matchMotivo) {
+                  totalTaxaExtra = round2(totalTaxaExtra + val);
+                  const tipoLabel = normalizeTipoLabel(linha.desc, linha.complemento);
+                  const mesVenc = extractMesVencimento(item, linha.desc);
+                  const tipoKey = `${linha.conta}::${canonicalTipoKey(tipoLabel)}::${mesVenc}`;
+                  const existingTipo = tiposMap.get(tipoKey) || {
+                    tipo: tipoLabel,
+                    conta: linha.conta || "-",
+                    descricoesOriginais: [] as string[],
+                    idGrupoSaldo: linha.idGs || "",
+                    grupoSaldoNome: linha.nomeGs || (linha.idGs === "2" ? "Extraordinário" : ""),
+                    matchMotivo,
+                    mesVencimento: mesVenc || undefined,
+                    valor: 0,
+                    quantidade: 0,
+                  };
+                  existingTipo.valor = round2(existingTipo.valor + val);
+                  existingTipo.quantidade += 1;
+                  if (linha.desc && !existingTipo.descricoesOriginais.includes(linha.desc)) {
+                    existingTipo.descricoesOriginais.push(linha.desc);
+                  }
+                  tiposMap.set(tipoKey, existingTipo);
+                } else if (especial) {
+                  totalOutrasEspeciais = round2(totalOutrasEspeciais + val);
+                  const tipoLabel = normalizeTipoLabel(linha.desc, linha.complemento);
+                  const espKey = `${especial.categoria}::${linha.conta}::${normTxt(tipoLabel)}`;
+                  const existingEsp = especiaisMap.get(espKey) || {
+                    categoria: especial.categoria,
+                    categoriaLabel: especial.categoriaLabel,
+                    tipo: tipoLabel,
+                    conta: linha.conta || "-",
+                    descricoesOriginais: [] as string[],
+                    idGrupoSaldo: linha.idGs || "",
+                    grupoSaldoNome: linha.nomeGs || (linha.idGs === "1" ? "Ordinário" : ""),
+                    valor: 0,
+                    quantidade: 0,
+                  };
+                  existingEsp.valor = round2(existingEsp.valor + val);
+                  existingEsp.quantidade += 1;
+                  if (linha.desc && !existingEsp.descricoesOriginais.includes(linha.desc)) {
+                    existingEsp.descricoesOriginais.push(linha.desc);
+                  }
+                  especiaisMap.set(espKey, existingEsp);
+                }
+              }
+            }
+          }
+
+          return {
+            idCondominio: cond.id,
+            condominioNome: cond.nome,
+            cnpj: cond.cnpj || undefined,
+            totalTaxaExtra,
+            totalOutrasEspeciais,
+            tiposTaxaExtra: sortTiposTaxaExtra(Array.from(tiposMap.values())),
+            outrasReceitasEspeciais: Array.from(especiaisMap.values()).sort((a, b) => Math.abs(b.valor) - Math.abs(a.valor)),
+            todasContas: Array.from(todasMap.values()).sort((a, b) => Math.abs(b.valor) - Math.abs(a.valor)),
+            cobrancasBrutas: fetched.cobrancaById.size,
+            cobrancasNoPeriodo,
+            pagesFetched,
+            retries,
+            httpStatus: fetched.httpStatus,
+            erro: fetched.error,
+            erroDetalhe: fetched.errorDetail,
+          };
+        };
+
+        // Worker pool interno dentro da Edge Function (5 workers paralelos por lote)
+        const internalConcurrency = Math.min(5, batchCondos.length);
+        const batchResults: any[] = new Array(batchCondos.length);
+        let cursor = 0;
+        const worker = async () => {
+          while (true) {
+            const idx = cursor++;
+            if (idx >= batchCondos.length) break;
+            batchResults[idx] = await processOneCondo(batchCondos[idx]);
+          }
+        };
+        await Promise.all(Array.from({ length: internalConcurrency }, () => worker()));
+
+        return new Response(
+          JSON.stringify({
+            success: true,
+            source: "supabase_edge_batch",
+            supportsMesVencimento: true,
+            items: batchResults,
+          }),
+          {
+            status: 200,
+            headers: { ...corsHeaders, "Content-Type": "application/json" },
+          }
+        );
+      }
+
+      // =========================================================================
+      // LOTE OTIMIZADO DE DESPESAS (LIQUIDAÇÃO DIÁRIA — SERVER-SIDE BATCHING)
+      // Endpoint: POST ?acao=despesas_lote
+      // Consulta múltiplos condomínios diretamente na Edge Function em paralelo
+      // com retry/backoff em HTTP 429/5xx, reduzindo drasticamente roundtrips.
+      // =========================================================================
+      if (bodyAcao === "despesas_lote" || bodyAcao === "despesas/lote") {
+        const rawCondos = Array.isArray(bodyData?.condominios) ? bodyData.condominios : [];
+        const rawRanges = Array.isArray(bodyData?.ranges) ? bodyData.ranges : [];
+        const comStatus = String(bodyData?.comStatus || "pendentes").trim();
+        const filtrarpor = String(bodyData?.filtrarpor || "vencimento").trim();
+        const comParcelas = String(bodyData?.comParcelas ?? "1").trim();
+
+        if (rawCondos.length === 0 || rawRanges.length === 0) {
+          return new Response(
+            JSON.stringify({
+              error: "Parâmetros obrigatórios ausentes (condominios, ranges).",
+              code: "INVALID_BATCH_PARAMS",
+            }),
+            { status: 400, headers: { ...corsHeaders, "Content-Type": "application/json" } }
+          );
+        }
+
+        const batchCondos = rawCondos
+          .slice(0, 12)
+          .map((c: any) => ({
+            id: String(c?.id || "").trim(),
+            nome: String(c?.nome || c?.id || "").trim(),
+          }))
+          .filter((c: any) => c.id.length > 0);
+
+        const batchRanges = rawRanges
+          .slice(0, 3)
+          .map((rg: any) => ({
+            dtInicio: String(rg?.dtInicio || "").trim(),
+            dtFim: String(rg?.dtFim || "").trim(),
+          }))
+          .filter((rg: any) => rg.dtInicio.length > 0 && rg.dtFim.length > 0);
+
+        const extractDespArr = (data: any): any[] => {
+          if (!data) return [];
+          if (Array.isArray(data)) return data;
+          if (Array.isArray(data.data)) return data.data;
+          if (Array.isArray(data.itens)) return data.itens;
+          if (Array.isArray(data.despesas)) return data.despesas;
+          if (typeof data === "object") {
+            const vals = Object.values(data).filter((v) => v && typeof v === "object" && !Array.isArray(v));
+            if (vals.length > 0 && !data.status && !data.error) return vals;
+          }
+          return [];
+        };
+
+        const fetchDespWithRetry = async (
+          target: string
+        ): Promise<{ ok: boolean; status: number; data: any; error?: string }> => {
+          const maxRetries = 3;
+          for (let attempt = 0; attempt <= maxRetries; attempt++) {
+            try {
+              const res = await fetch(target, { method: "GET", headers: superlogicaHeaders });
+              if ((res.status === 429 || res.status >= 500) && attempt < maxRetries) {
+                const waitMs = Math.min(2200, 350 * Math.pow(2, attempt) + Math.floor(Math.random() * 180));
+                await new Promise((r) => setTimeout(r, waitMs));
+                continue;
+              }
+              const txt = await res.text();
+              if (!res.ok) {
+                return { ok: false, status: res.status, data: null, error: `HTTP ${res.status}` };
+              }
+              try {
+                return { ok: true, status: res.status, data: JSON.parse(txt) };
+              } catch {
+                return { ok: true, status: res.status, data: null };
+              }
+            } catch (e: any) {
+              if (attempt < maxRetries) {
+                const waitMs = Math.min(2200, 350 * Math.pow(2, attempt) + Math.floor(Math.random() * 180));
+                await new Promise((r) => setTimeout(r, waitMs));
+                continue;
+              }
+              return { ok: false, status: 0, data: null, error: e?.message || "Erro de rede" };
+            }
+          }
+          return { ok: false, status: 0, data: null, error: "Falha após retentativas" };
+        };
+
+        const fetchOneCondoDespesas = async (cond: { id: string; nome: string }) => {
+          const MAX_PAGES = 20;
+          const PAGE_SIZE = 50;
+          const rawItems: any[] = [];
+          let lastError: string | undefined;
+
+          for (const rg of batchRanges) {
+            for (let page = 1; page <= MAX_PAGES; page++) {
+              const qs = new URLSearchParams({
+                idCondominio: cond.id,
+                comStatus,
+                comParcelas,
+                filtrarpor,
+                dtInicio: rg.dtInicio,
+                dtFim: rg.dtFim,
+                itensPorPagina: String(PAGE_SIZE),
+                pagina: String(page),
+              });
+              const r = await fetchDespWithRetry(`${SUPERLOGICA_BASE_URL}/despesas/index?${qs.toString()}`);
+              if (!r.ok) {
+                lastError = r.error;
+                break;
+              }
+              const list = extractDespArr(r.data);
+              if (list.length === 0) break;
+              rawItems.push(...list);
+              if (list.length < PAGE_SIZE) break;
+            }
+          }
+
+          return {
+            idCondominio: cond.id,
+            condominioNome: cond.nome,
+            rawItems,
+            erro: rawItems.length === 0 ? lastError : undefined,
+          };
+        };
+
+        const internalConcurrency = Math.min(5, batchCondos.length);
+        const batchResults: any[] = new Array(batchCondos.length);
+        let cursor = 0;
+        const worker = async () => {
+          while (true) {
+            const idx = cursor++;
+            if (idx >= batchCondos.length) break;
+            batchResults[idx] = await fetchOneCondoDespesas(batchCondos[idx]);
+          }
+        };
+        await Promise.all(Array.from({ length: internalConcurrency }, () => worker()));
+
+        return new Response(
+          JSON.stringify({
+            success: true,
+            source: "supabase_edge_batch",
+            items: batchResults,
+          }),
+          {
+            status: 200,
+            headers: { ...corsHeaders, "Content-Type": "application/json" },
+          }
+        );
+      }
+
       switch (bodyAcao) {
         // Criar Favorecido / Fornecedor (Documentação Oficial: POST /v2/condor/fornecedores/)
         case "cadastrar_favorecido":
@@ -2114,13 +2825,14 @@ serve(async (req: Request) => {
       }
     }
 
+    const upstreamContentType = response.headers.get("content-type") || "application/json";
     return new Response(
       typeof responseData === "string" ? responseData : JSON.stringify(responseData),
       {
         status: response.status,
         headers: {
           ...corsHeaders,
-          "Content-Type": "application/json",
+          "Content-Type": typeof responseData === "string" ? upstreamContentType : "application/json",
         },
       }
     );
