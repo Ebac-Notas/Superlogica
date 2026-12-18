@@ -20,6 +20,7 @@ import { WhatsAppRemindersView } from './components/WhatsAppRemindersView';
 import { RelatoriosView } from './components/RelatoriosView';
 import { TaxaExtraView } from './components/TaxaExtraView';
 import { FundoReservaView } from './components/FundoReservaView';
+import { SaldosAtuaisView } from './components/SaldosAtuaisView';
 import { DespesasMesAtualView } from './components/DespesasMesAtualView';
 import { CondominiosApiTestView } from './components/CondominiosApiTestView';
 import { DebugPanel } from './components/DebugPanel';
@@ -910,6 +911,12 @@ export default function App() {
         ) : activeView === 'relatorio_fundo_reserva' ? (
           <FundoReservaView
             key="relatorio_fundo_reserva"
+            sessionToken={session.access_token}
+            condominios={condominios}
+          />
+        ) : activeView === 'relatorio_saldos_atuais' ? (
+          <SaldosAtuaisView
+            key="relatorio_saldos_atuais"
             sessionToken={session.access_token}
             condominios={condominios}
           />

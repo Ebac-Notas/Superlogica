@@ -213,6 +213,7 @@ const getSubmenuPillarFromView = (view: AppView): SubmenuPillarId => {
     view === 'relatorios' ||
     view === 'relatorio_taxa_extra' ||
     view === 'relatorio_fundo_reserva' ||
+    view === 'relatorio_saldos_atuais' ||
     view === 'despesas_mes_atual'
   ) {
     return 'relatorios';
@@ -461,7 +462,15 @@ export const SidebarOption3TwoTier: React.FC<SidebarVariantProps> = ({
                 className={subRowClass(activeView === 'relatorio_fundo_reserva')}
               >
                 <span className="truncate">Fundo de Reserva</span>
-                <span className="text-[11px] text-emerald-600 font-medium">Testes</span>
+                <span className="text-[11px] text-slate-400">PDF/Excel</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => navigate('relatorio_saldos_atuais')}
+                className={subRowClass(activeView === 'relatorio_saldos_atuais')}
+              >
+                <span className="truncate">Saldos Atuais</span>
+                <span className="text-[11px] text-slate-400">PDF</span>
               </button>
               <button
                 type="button"

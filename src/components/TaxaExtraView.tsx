@@ -17,6 +17,8 @@ import {
   Search,
   X,
   Check,
+  AlertTriangle,
+  ArrowRight,
 } from 'lucide-react';
 import {
   CondominioItem,
@@ -38,7 +40,7 @@ interface TaxaExtraViewProps {
   condominios: CondominioItem[];
 }
 
-type ResultTab = 'consolidado' | 'por_tipo' | 'outras_especiais';
+type ResultTab = 'consolidado' | 'por_tipo' | 'outras_especiais' | 'alertas';
 type PdfExportKind = 'simples' | 'por_tipo';
 
 function formatCurrency(val: number): string {
@@ -311,6 +313,58 @@ export const TaxaExtraView: React.FC<TaxaExtraViewProps> = ({
   const totalOutrasEspeciaisVisivel = useMemo(
     () => Number(especiaisAtivos.reduce((acc, e) => acc + e.total, 0).toFixed(2)),
     [especiaisAtivos]
+  );
+
+  const alertasCondos = useMemo(
+    () =>
+      visibleItems
+        .filter((it) => (it.alertasDivergencia?.length || 0) > 0)
+        .sort((a, b) => Math.abs(b.diferencaAlerta || 0) - Math.abs(a.diferencaAlerta || 0)),
+    [visibleItems]
+  );
+
+  const totalAlertasLancamentos = useMemo(
+    () =>
+      alertasCondos.reduce(
+        (acc, c) =>
+          acc + (c.alertasDivergencia || []).reduce((s, al) => s + (al.quantidade || 1), 0),
+        0
+      ),
+    [alertasCondos]
+  );
+
+  const totalValorForaGrupo2 = useMemo(
+    () =>
+      Number(
+        alertasCondos
+          .reduce(
+            (acc, c) =>
+              acc +
+              (c.alertasDivergencia || [])
+                .filter((al) => al.tipoAlerta === 'fora_grupo_extraordinario')
+                .reduce((s, al) => s + al.valor, 0),
+            0
+          )
+          .toFixed(2)
+      ),
+    [alertasCondos]
+  );
+
+  const totalValorNaoExtraNoGrupo2 = useMemo(
+    () =>
+      Number(
+        alertasCondos
+          .reduce(
+            (acc, c) =>
+              acc +
+              (c.alertasDivergencia || [])
+                .filter((al) => al.tipoAlerta === 'nao_extraordinario_no_grupo_2')
+                .reduce((s, al) => s + al.valor, 0),
+            0
+          )
+          .toFixed(2)
+      ),
+    [alertasCondos]
   );
 
   const handleBaixarPdfSelecionado = () => {
@@ -766,6 +820,22 @@ export const TaxaExtraView: React.FC<TaxaExtraViewProps> = ({
                 <Sparkles className="w-3.5 h-3.5" />
                 <span>Salão e Aluguéis ({especiaisAtivos.length})</span>
               </button>
+              <button
+                type="button"
+                onClick={() => setActiveTab('alertas')}
+                className={`px-3.5 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition-all cursor-pointer ${
+                  activeTab === 'alertas'
+                    ? alertasCondos.length > 0
+                      ? 'bg-amber-600 text-white shadow-xs'
+                      : 'bg-white text-slate-900 shadow-xs'
+                    : alertasCondos.length > 0
+                    ? 'text-amber-700 hover:text-amber-900 bg-amber-50/80'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                <AlertTriangle className="w-3.5 h-3.5" />
+                <span>Alertas ({alertasCondos.length})</span>
+              </button>
             </div>
 
             {activeTab === 'outras_especiais' && (
@@ -1162,6 +1232,196 @@ export const TaxaExtraView: React.FC<TaxaExtraViewProps> = ({
                 </div>
               )}
             </>
+          )}
+
+          {/* ABA 4: ALERTAS DE DIVERGÊNCIA (CONFRONTO GRUPO EXTRAORDINÁRIO 015A × COMPOSIÇÃO POR CONTA W004B) */}
+          {activeTab === 'alertas' && (
+            <div className="space-y-4">
+              {alertasCondos.length === 0 ? (
+                <div className="p-6 rounded-xl bg-emerald-50/70 border border-emerald-200 flex items-center gap-3 text-xs text-emerald-900">
+                  <CheckCircle2 className="w-5 h-5 text-emerald-600 shrink-0" />
+                  <div>
+                    <p className="font-bold">Nenhuma divergência encontrada no período</p>
+                    <p className="text-emerald-800/90 mt-0.5">
+                      Todos os lançamentos de Taxa Extra e Fundo de Obras estão consistentes entre o Grupo Extraordinário (015A) e as contas/composições das cobranças (W004B).
+                    </p>
+                  </div>
+                </div>
+              ) : (
+                <>
+                  {/* Resumo dos Alertas */}
+                  <div className="p-4 rounded-xl bg-amber-50/80 border border-amber-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                    <div className="flex items-start gap-2.5">
+                      <AlertTriangle className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
+                      <div className="text-xs text-amber-950">
+                        <p className="font-bold">
+                          {alertasCondos.length}{' '}
+                          {alertasCondos.length === 1 ? 'condomínio' : 'condomínios'} com divergência de Grupo de Saldo ({totalAlertasLancamentos}{' '}
+                          {totalAlertasLancamentos === 1 ? 'lançamento' : 'lançamentos'})
+                        </p>
+                        <p className="text-[11px] text-amber-900/85 mt-0.5">
+                          Confronto automático entre o critério do relatório 015A (Grupo Extraordinário) e o W004B (Conta/Descrição da composição).
+                        </p>
+                      </div>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-2 shrink-0">
+                      {totalValorForaGrupo2 > 0.004 && (
+                        <div className="px-3 py-1.5 rounded-lg bg-white border border-amber-300 text-right">
+                          <div className="text-[10px] font-bold uppercase text-amber-800">
+                            Fora do Extraordinário
+                          </div>
+                          <div className="text-xs font-mono font-bold text-amber-950">
+                            {formatCurrency(totalValorForaGrupo2)}
+                          </div>
+                        </div>
+                      )}
+                      {totalValorNaoExtraNoGrupo2 > 0.004 && (
+                        <div className="px-3 py-1.5 rounded-lg bg-white border border-rose-300 text-right">
+                          <div className="text-[10px] font-bold uppercase text-rose-700">
+                            Não Extra no Grupo 2
+                          </div>
+                          <div className="text-xs font-mono font-bold text-rose-900">
+                            {formatCurrency(totalValorNaoExtraNoGrupo2)}
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  </div>
+
+                  {/* Cards por Condomínio com Confronto Lado a Lado */}
+                  <div className="space-y-3 max-h-[40rem] overflow-y-auto pr-1">
+                    {alertasCondos.map((cond) => {
+                      const alertas = cond.alertasDivergencia || [];
+                      const valorGrupo2 = cond.totalTaxaExtra;
+                      const valorComposicao =
+                        cond.totalTaxaExtraComposicao !== undefined
+                          ? cond.totalTaxaExtraComposicao
+                          : valorGrupo2;
+                      const diferenca =
+                        cond.diferencaAlerta !== undefined
+                          ? cond.diferencaAlerta
+                          : Number((valorComposicao - valorGrupo2).toFixed(2));
+
+                      return (
+                        <div
+                          key={cond.idCondominio}
+                          className="border border-amber-200 rounded-xl overflow-hidden bg-white"
+                        >
+                          {/* Cabeçalho do condomínio + Confronto 015A × W004B */}
+                          <div className="px-4 py-3 bg-amber-50/60 border-b border-amber-200/80 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+                            <div className="min-w-0">
+                              <div className="text-xs font-bold text-slate-900 truncate">
+                                {cond.condominioNome}
+                              </div>
+                              <div className="text-[11px] text-amber-900 mt-0.5">
+                                {alertas.length}{' '}
+                                {alertas.length === 1
+                                  ? 'lançamento com grupo divergente'
+                                  : 'lançamentos com grupo divergente'}
+                              </div>
+                            </div>
+
+                            <div className="flex flex-wrap items-center gap-2 text-[11px] shrink-0">
+                              <div className="px-2.5 py-1 rounded-lg bg-white border border-slate-200">
+                                <span className="text-slate-500">Grupo Extra (015A): </span>
+                                <strong className="font-mono text-slate-900">
+                                  {formatCurrency(valorGrupo2)}
+                                </strong>
+                              </div>
+                              <div className="px-2.5 py-1 rounded-lg bg-white border border-slate-200">
+                                <span className="text-slate-500">Por Composição (W004B): </span>
+                                <strong className="font-mono text-slate-900">
+                                  {formatCurrency(valorComposicao)}
+                                </strong>
+                              </div>
+                              <div
+                                className={`px-2.5 py-1 rounded-lg border font-mono font-bold ${
+                                  diferenca > 0
+                                    ? 'bg-amber-100 text-amber-950 border-amber-300'
+                                    : 'bg-rose-100 text-rose-900 border-rose-300'
+                                }`}
+                              >
+                                Dif.: {diferenca > 0 ? '+' : ''}
+                                {formatCurrency(diferenca)}
+                              </div>
+                            </div>
+                          </div>
+
+                          {/* Tabela detalhada das cobranças divergentes */}
+                          <div className="overflow-x-auto">
+                            <table className="w-full text-left text-xs divide-y divide-slate-200">
+                              <thead className="bg-slate-50 text-[11px] font-bold text-slate-600">
+                                <tr>
+                                  <th className="px-3.5 py-2 whitespace-nowrap">Unidade</th>
+                                  <th className="px-3.5 py-2">Conta / Descrição</th>
+                                  <th className="px-3.5 py-2 whitespace-nowrap">Venc. / Liq.</th>
+                                  <th className="px-3.5 py-2 whitespace-nowrap">Grupo de Saldo</th>
+                                  <th className="px-3.5 py-2 text-right whitespace-nowrap">Valor</th>
+                                </tr>
+                              </thead>
+                              <tbody className="divide-y divide-slate-100 bg-white">
+                                {alertas.map((al, idx) => {
+                                  const isFora = al.tipoAlerta === 'fora_grupo_extraordinario';
+                                  return (
+                                    <tr key={idx} className="hover:bg-amber-50/30">
+                                      <td className="px-3.5 py-2.5 font-mono font-bold text-slate-900 whitespace-nowrap align-top">
+                                        {al.unidade || `${al.quantidade} lanç.`}
+                                      </td>
+                                      <td className="px-3.5 py-2.5 align-top">
+                                        <div className="font-medium text-slate-800 leading-snug">
+                                          {al.conta && al.conta !== '-' && (
+                                            <span className="font-mono text-[11px] text-slate-500 mr-1.5">
+                                              {al.conta}
+                                            </span>
+                                          )}
+                                          <span>{al.descricao}</span>
+                                        </div>
+                                        <div className="text-[11px] text-slate-500 mt-0.5">
+                                          {al.motivoDetalhado}
+                                        </div>
+                                      </td>
+                                      <td className="px-3.5 py-2.5 font-mono text-[11px] text-slate-600 whitespace-nowrap align-top">
+                                        <div>{al.vencimento ? `Venc. ${al.vencimento}` : '—'}</div>
+                                        {al.dataLiquidacao && (
+                                          <div className="text-slate-400">
+                                            Liq. {al.dataLiquidacao}
+                                          </div>
+                                        )}
+                                      </td>
+                                      <td className="px-3.5 py-2.5 whitespace-nowrap align-top">
+                                        <div className="inline-flex items-center gap-1.5 text-[11px]">
+                                          <span
+                                            className={`px-2 py-0.5 rounded font-semibold ${
+                                              isFora
+                                                ? 'bg-amber-100 text-amber-900'
+                                                : 'bg-rose-100 text-rose-800'
+                                            }`}
+                                          >
+                                            {al.grupoSaldoAtualNome}
+                                          </span>
+                                          <ArrowRight className="w-3 h-3 text-slate-400" />
+                                          <span className="px-2 py-0.5 rounded bg-emerald-50 text-emerald-800 font-semibold border border-emerald-200/70">
+                                            {al.grupoSaldoEsperadoNome}
+                                          </span>
+                                        </div>
+                                      </td>
+                                      <td className="px-3.5 py-2.5 text-right font-mono tabular-nums font-bold text-slate-900 whitespace-nowrap align-top">
+                                        {formatCurrency(al.valor)}
+                                      </td>
+                                    </tr>
+                                  );
+                                })}
+                              </tbody>
+                            </table>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </>
+              )}
+            </div>
           )}
         </div>
       )}

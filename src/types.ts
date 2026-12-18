@@ -649,6 +649,9 @@ export interface RelatorioTaxaExtraTesteCondominio {
   cnpj?: string;
   isCondominioTeste888?: boolean;
   totalTaxaExtra: number;
+  totalTaxaExtraComposicao?: number;
+  diferencaAlerta?: number;
+  alertasDivergencia?: TaxaExtraAlertaItem[];
   totalOutrasEspeciais: number;
   tiposTaxaExtra: TaxaExtraTipoResumo[];
   outrasReceitasEspeciais: OutraReceitaEspecialResumo[];
@@ -661,6 +664,27 @@ export interface RelatorioTaxaExtraTesteCondominio {
   httpStatus?: number;
   erro?: string;
   erroDetalhe?: string;
+}
+
+export type TaxaExtraAlertaTipo =
+  | 'fora_grupo_extraordinario'
+  | 'nao_extraordinario_no_grupo_2';
+
+export interface TaxaExtraAlertaItem {
+  tipoAlerta: TaxaExtraAlertaTipo;
+  motivoDetalhado: string;
+  conta: string;
+  descricao: string;
+  complemento?: string;
+  idGrupoSaldoAtual: string;
+  grupoSaldoAtualNome: string;
+  grupoSaldoEsperadoNome: string;
+  idRecebimento?: string;
+  unidade?: string;
+  vencimento?: string;
+  dataLiquidacao?: string;
+  valor: number;
+  quantidade: number;
 }
 
 export interface RelatorioTaxaExtraTesteResumo {
@@ -695,6 +719,7 @@ export interface FundoReservaTipoResumo {
   idGrupoSaldo: string;
   grupoSaldoNome: string;
   matchMotivo: FundoReservaMatchMotivo;
+  mesVencimento?: string;
   valor: number;
   quantidade: number;
 }
@@ -788,6 +813,85 @@ export interface RelatorioFundoReservaInvestigacaoResumo {
     erroDetalhe?: string;
   }>;
 }
+
+// ============================================================================
+// RELATÓRIO DE SALDOS ATUAIS (RESUMO FINANCEIRO — PADRÃO W016B)
+// ============================================================================
+export interface SaldoContaBancariaLinha {
+  idConta?: string;
+  nome: string;
+  saldoAnterior: number;
+  creditos: number;
+  debitos: number;
+  saldoFinal: number;
+}
+
+export interface SaldoGrupoLinha {
+  idGrupo: string; // '1' = Ordinário, '2' = Extraordinário, '3' = Fundo de Reserva
+  nome: string;
+  saldoAnterior: number;
+  creditos: number;
+  debitos: number;
+  saldoFinal: number;
+}
+
+export interface SaldosAtuaisTabelaResumo {
+  origem: string;
+  contas: SaldoContaBancariaLinha[];
+  totalContas: {
+    saldoAnterior: number;
+    creditos: number;
+    debitos: number;
+    saldoFinal: number;
+  };
+  gruposSaldo: SaldoGrupoLinha[];
+  totalGrupos: {
+    saldoAnterior: number;
+    creditos: number;
+    debitos: number;
+    saldoFinal: number;
+  };
+}
+
+export interface SaldosAtuaisTentativaDiagnostico {
+  fonte: string;
+  url: string;
+  httpStatus: number;
+  ok: boolean;
+  contentType: string;
+  encontrouContas: number;
+  encontrouGrupos: number;
+  totalSaldoFinalContas: number | null;
+  totalSaldoFinalGrupos: number | null;
+  resumo?: string;
+  amostraResposta?: any;
+}
+
+export interface SaldosAtuaisResultado {
+  idCondominio: string;
+  condominioNome: string;
+  codigoCondominio?: string;
+  modo: 'periodo_fechado' | 'previsao_atual';
+  dataFechamentoIso?: string;
+  dataFechamentoLabel?: string;
+  periodoExibidoInicioIso: string;
+  periodoExibidoFimIso: string;
+  periodoExibidoLabel: string;
+  periodoBaseFechadoLabel?: string;
+  periodoPosFechamentoLabel?: string;
+  resumoPrincipal: SaldosAtuaisTabelaResumo;
+  fechamentoBase?: SaldosAtuaisTabelaResumo;
+  movimentacaoPosFechamento?: {
+    periodoLabel: string;
+    cobrancasNoPeriodo: number;
+    despesasNoPeriodo: number;
+    caixaLancamentosNoPeriodo: number;
+    grupos: SaldoGrupoLinha[];
+    contas: SaldoContaBancariaLinha[];
+  };
+  fontesConsultadas: SaldosAtuaisTentativaDiagnostico[];
+}
+
 
 
 
