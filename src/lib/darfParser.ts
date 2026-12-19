@@ -147,7 +147,7 @@ export function normalizarPeriodoApuracao(pa: string): string {
   };
 
   const str = pa.trim().toLowerCase();
-  const decimoTerceiroMatch = str.match(/\b13\s*[º°o]?\s*\/\s*(\d{4})\b/i);
+  const decimoTerceiroMatch = str.match(/\b13\s*[º°o]?\s*(?:sal[áa]rio)?\s*(?:\/|\s+)\s*(\d{4})\b/i);
   if (decimoTerceiroMatch) {
     return `13º/${decimoTerceiroMatch[1]}`;
   }
@@ -159,6 +159,15 @@ export function normalizarPeriodoApuracao(pa: string): string {
     return `${mesNum}/${ano}`;
   }
   return pa.trim();
+}
+
+/**
+ * Verifica se o Período de Apuração refere-se ao 13º Salário (ex: '13º/2026', '13/2026')
+ */
+export function isReferenciaDecimoTerceiro(pa?: string): boolean {
+  if (!pa) return false;
+  const norm = normalizarPeriodoApuracao(pa).trim().toLowerCase();
+  return /^13\s*[º°o]?\s*\/\s*\d{4}$/.test(norm) || /\b13\s*[º°o]?\s*sal[áa]rio\b/i.test(pa);
 }
 
 /**
@@ -259,11 +268,63 @@ export async function parseDarfPdf(
     }
   }
 
-  // 3. Período de Apuração
+  // 3. Período de Apuração (mensal MM/AAAA, por extenso ou anual de 13º salário ex: PA:2026 + "13º salário" -> "13º/2026")
   let periodoApuracao = '';
-  const paMatch = fullText.match(/(?:Per[íi]odo\s+de\s+Apura[çc][ãa]o[\s\S]{0,30}?|\bPA:\s*)(\d{2}[º°]?\/\d{4}|[a-zç]+\/\d{4})/i);
-  if (paMatch) {
-    periodoApuracao = normalizarPeriodoApuracao(paMatch[1]);
+  const isDecimoTerceiroDoc =
+    /\b13\s*[º°o]?\s*sal[áa]rio\b/i.test(fullText) ||
+    /\b13\s*sal\b/i.test(fullText) ||
+    /-\s*13\s*[º°o]?(?:\s|$)/i.test(fullText) ||
+    /\b13\s*[º°o]?\s*\/\s*20\d{2}\b/i.test(fullText);
+
+  const paMensalMatch = fullText.match(
+    /(?:Per[íi]odo\s+de\s+Apura[çc][ãa]o[\s\S]{0,120}?|\bPA:\s*)(?<![\d/])((?:0[1-9]|1[0-3])[º°o]?\/20\d{2}|(?:janeiro|fevereiro|mar[çc]o|abril|maio|junho|julho|agosto|setembro|outubro|novembro|dezembro)\/20\d{2})\b/i
+  );
+  if (paMensalMatch) {
+    periodoApuracao = normalizarPeriodoApuracao(paMensalMatch[1]);
+  }
+
+  if (!periodoApuracao) {
+    let anoPa = '';
+
+    // 1) PA anual explícito na composição (ex: "PA:2026")
+    const paAnualCompMatch = fullText.match(/\bPA:\s*(20\d{2})\b/i);
+    if (paAnualCompMatch) {
+      anoPa = paAnualCompMatch[1];
+    }
+
+    // 2) Ano isolado logo na linha de/após "Período de Apuração" (ex: "2026 18/12/2026 07.16...")
+    if (!anoPa) {
+      for (let i = 0; i < allLines.length; i++) {
+        if (/Per[íi]odo\s+de\s+Apura[çc][ãa]o/i.test(allLines[i])) {
+          const sameLineYear = allLines[i].match(/Per[íi]odo\s+de\s+Apura[çc][ãa]o[^\n\r]*?(?<![\d/])(20\d{2})(?![\d/])/i);
+          if (sameLineYear) {
+            anoPa = sameLineYear[1];
+            break;
+          }
+          if (i + 1 < allLines.length) {
+            const nextLineYear = allLines[i + 1].match(/^\s*(20\d{2})(?:\s|$)/);
+            if (nextLineYear) {
+              anoPa = nextLineYear[1];
+              break;
+            }
+          }
+        }
+      }
+    }
+
+    // 3) Fallback pelo ano do vencimento quando confirmado como DARF de 13º salário
+    if (!anoPa && isDecimoTerceiroDoc) {
+      const vencYearMatch = fullText.match(
+        /(?:Data\s+de\s+Vencimento|Pagar\s+este\s+documento\s+at[ée]|Vencimento:\s*)[\s\S]{0,60}?\d{2}\/\d{2}\/(20\d{2})/i
+      );
+      if (vencYearMatch) {
+        anoPa = vencYearMatch[1];
+      }
+    }
+
+    if (anoPa) {
+      periodoApuracao = isDecimoTerceiroDoc ? `13º/${anoPa}` : anoPa;
+    }
   }
 
   // 4. Data de Vencimento
@@ -383,8 +444,15 @@ export async function parseDarfPdf(
           if (!nextL1.match(/^(\d{4})\s+/) && !nextL1.startsWith('Totais') && !nextL1.includes('SENDA')) {
             detalhe = nextL1.trim();
 
-            const itemPaMatch = nextL1.match(/PA:(\d{2}\/\d{4})/i);
-            if (itemPaMatch) itemPA = itemPaMatch[1];
+            const itemPaMatch = nextL1.match(/PA:\s*(\d{2}[º°o]?\/\d{4}|20\d{2})\b/i);
+            if (itemPaMatch) {
+              const rawItemPa = itemPaMatch[1];
+              itemPA = /^\d{4}$/.test(rawItemPa)
+                ? isDecimoTerceiroDoc
+                  ? `13º/${rawItemPa}`
+                  : rawItemPa
+                : normalizarPeriodoApuracao(rawItemPa);
+            }
 
             const itemVencMatch = nextL1.match(/Vencimento:(\d{2}\/\d{2}\/\d{4})/i);
             if (itemVencMatch) itemVenc = itemVencMatch[1];
@@ -393,8 +461,15 @@ export async function parseDarfPdf(
               const nextL2 = lines[i + 2];
               if (!nextL2.match(/^(\d{4})\s+/) && !nextL2.startsWith('Totais') && !nextL2.includes('SENDA') && nextL2.includes('PA:')) {
                 detalhe += ' ' + nextL2.trim();
-                const itemPaMatch2 = nextL2.match(/PA:(\d{2}\/\d{4})/i);
-                if (itemPaMatch2) itemPA = itemPaMatch2[1];
+                const itemPaMatch2 = nextL2.match(/PA:\s*(\d{2}[º°o]?\/\d{4}|20\d{2})\b/i);
+                if (itemPaMatch2) {
+                  const rawItemPa2 = itemPaMatch2[1];
+                  itemPA = /^\d{4}$/.test(rawItemPa2)
+                    ? isDecimoTerceiroDoc
+                      ? `13º/${rawItemPa2}`
+                      : rawItemPa2
+                    : normalizarPeriodoApuracao(rawItemPa2);
+                }
                 const itemVencMatch2 = nextL2.match(/Vencimento:(\d{2}\/\d{2}\/\d{4})/i);
                 if (itemVencMatch2) itemVenc = itemVencMatch2[1];
               }
@@ -571,11 +646,16 @@ export async function parsePersonaSqlReport(file: File): Promise<PersonaSqlRelat
   for (const p of paginasTexto) {
     const pageText = p.linhas.join('\n');
 
-    // 1. Competência (ex: "Resumo de Impostos de Agosto/2026")
+    // 1. Competência (ex: "Resumo de Impostos de Agosto/2026" ou "Resumo de Impostos de 13º Salário/2026")
     let comp = '';
-    const compMatch = pageText.match(/Resumo\s+de\s+Impostos\s+de\s+([a-zç]+)\/(\d{4})/i);
+    const compMatch = pageText.match(
+      /Resumo\s+de\s+Impostos\s+de\s+(13\s*[º°o]?\s*(?:sal[áa]rio)?|[a-zç]+)\s*(?:\/|\s+)\s*(\d{4})/i
+    );
     if (compMatch) {
-      comp = normalizarPeriodoApuracao(`${compMatch[1]}/${compMatch[2]}`);
+      const rawPrefix = compMatch[1].trim();
+      comp = /^13\b/i.test(rawPrefix)
+        ? `13º/${compMatch[2]}`
+        : normalizarPeriodoApuracao(`${rawPrefix}/${compMatch[2]}`);
       if (!competenciaGlobal) competenciaGlobal = comp;
     }
 

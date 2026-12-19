@@ -16,6 +16,8 @@ import { ExpenseListView } from './components/ExpenseListView';
 import { PendingRecurrentExpensesView } from './components/PendingRecurrentExpensesView';
 import { RecurrenceControlView } from './components/RecurrenceControlView';
 import { DailyLiquidationView } from './components/DailyLiquidationView';
+import { LembretesView } from './components/LembretesView';
+import { InscricoesConsumoView } from './components/InscricoesConsumoView';
 import { WhatsAppRemindersView } from './components/WhatsAppRemindersView';
 import { RelatoriosView } from './components/RelatoriosView';
 import { TaxaExtraView } from './components/TaxaExtraView';
@@ -53,6 +55,10 @@ import {
   extractCondominioCode3,
   sortCondominiosByClientCode,
 } from './lib/stringUtils';
+import {
+  fetchLembretesUrgentCount,
+  subscribeLembretesRealtime,
+} from './lib/lembretesService';
 
 export default function App() {
   const [session, setSession] = useState<any>(null);
@@ -95,6 +101,7 @@ export default function App() {
   });
   const [sharedSearchTerm, setSharedSearchTerm] = useState<string>('');
   const [officialPendingRecurrentCount, setOfficialPendingRecurrentCount] = useState<number | null>(null);
+  const [urgentLembretesCount, setUrgentLembretesCount] = useState<number>(0);
 
   // Refs para sincronização sem race conditions (inicializa no mês atual)
   const despesasReqIdRef = useRef<number>(0);
@@ -121,6 +128,27 @@ export default function App() {
   const sessionTokenRef = useRef<string>(session?.access_token || '');
   sessionTokenRef.current = session?.access_token || '';
   const sessionUserId = !passwordSetupMode ? session?.user?.id || '' : '';
+
+  // Carregar contagem leve de lembretes vencendo hoje / vencidos direto do Supabase (zero carga na Superlógica)
+  // e manter sincronizada em tempo real entre todos os operadores via Supabase Realtime
+  useEffect(() => {
+    if (!sessionUserId) {
+      setUrgentLembretesCount(0);
+      return;
+    }
+    let cancelled = false;
+    const refreshUrgentCount = () => {
+      fetchLembretesUrgentCount().then((count) => {
+        if (!cancelled) setUrgentLembretesCount(count);
+      });
+    };
+    refreshUrgentCount();
+    const unsubscribe = subscribeLembretesRealtime(refreshUrgentCount);
+    return () => {
+      cancelled = true;
+      unsubscribe();
+    };
+  }, [sessionUserId]);
 
   const [newExpenseMode, setNewExpenseMode] = useState<'single' | 'installment'>('single');
 
@@ -398,7 +426,13 @@ export default function App() {
     if (typeof options === 'boolean') {
       resolvedOpts = { ...(lastFetchOptionsRef.current || {}), forceRefresh: options };
     } else if (options && typeof options === 'object') {
-      const { condominiosList: _c, onProgress: _p, signal: _s, ...persistableOpts } = options;
+      const {
+        condominiosList: _c,
+        onProgress: _p,
+        onPartialData: _pd,
+        signal: _s,
+        ...persistableOpts
+      } = options;
       lastFetchOptionsRef.current = { ...persistableOpts };
       resolvedOpts = { ...persistableOpts };
     } else {
@@ -417,6 +451,13 @@ export default function App() {
           ? (done, total) => {
               if (reqId === despesasReqIdRef.current) {
                 setLoadingDespesasProgress({ done, total });
+              }
+            }
+          : undefined,
+        onPartialData: isAllMode
+          ? (partialDespesas) => {
+              if (reqId === despesasReqIdRef.current && !controller.signal.aborted) {
+                setDespesas(partialDespesas);
               }
             }
           : undefined,
@@ -763,6 +804,7 @@ export default function App() {
         selectedCondominioId={selectedCondominioId}
         onSelectCondominio={handleSelectCondominio}
         onOpenFavorecidos={() => setIsFavorecidosModalOpen(true)}
+        urgentLembretesCount={urgentLembretesCount}
       />
 
       {/* Condominium Header with Menu Hamburger button on the top-left */}
@@ -892,9 +934,35 @@ export default function App() {
               }
             }}
           />
+        ) : activeView === 'lembretes' ? (
+          <LembretesView
+            sessionToken={session.access_token}
+            userEmail={session.user?.email || ''}
+            condominios={condominios}
+            contas={contas}
+            selectedCondominioId={selectedCondominioId}
+            activeMonthRef={sharedMonthRef}
+            onChangeActiveMonthRef={setSharedMonthRef}
+            onOpenCondominioRecorrentes={(condId) => {
+              if (condId && condId !== selectedCondominioId) {
+                handleSelectCondominio(condId);
+              }
+              setActiveView('pending_recurrent');
+            }}
+            onUrgentCountChange={setUrgentLembretesCount}
+          />
+        ) : activeView === 'inscricoes_consumo' ? (
+          <InscricoesConsumoView
+            sessionToken={session.access_token}
+            userEmail={session.user?.email || ''}
+            condominios={condominios}
+            contas={contas}
+            selectedCondominioId={selectedCondominioId}
+          />
         ) : activeView === 'whatsapp_reminders' ? (
           <WhatsAppRemindersView
             sessionToken={session.access_token}
+            userEmail={session.user?.email || ''}
             condominios={condominios}
             contas={contas}
             despesas={despesas}

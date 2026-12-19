@@ -19,7 +19,8 @@ import {
   Layers,
   Loader2,
   RotateCcw,
-  Plus
+  Plus,
+  Ban
 } from 'lucide-react';
 import {
   DespesaItem,
@@ -396,7 +397,6 @@ export const PendingRecurrentExpensesView: React.FC<PendingRecurrentExpensesView
       item.fornecedor,
       item.descricaoConta,
       item.complemento,
-      item.condominioNome,
       item.consumoMatricula,
       item.codigoInstalacao,
       docStr,
@@ -696,6 +696,17 @@ export const PendingRecurrentExpensesView: React.FC<PendingRecurrentExpensesView
     [displayedItems, selectedItemIds]
   );
 
+  const selectedDisplayedSummary = useMemo(() => {
+    let total = 0;
+    for (const item of selectedDisplayedItems) {
+      total += item.ultimoValor || 0;
+    }
+    return {
+      count: selectedDisplayedItems.length,
+      total,
+    };
+  }, [selectedDisplayedItems]);
+
   // Checkbox handlers (escopados aos itens visíveis na aba/filtros atuais)
   const handleToggleSelectAll = () => {
     if (displayedItems.length === 0) return;
@@ -803,14 +814,14 @@ export const PendingRecurrentExpensesView: React.FC<PendingRecurrentExpensesView
   };
 
   // Abrir modal para alterar múltiplas despesas selecionadas
-  const handleOpenChangeRecorrenciaBulk = () => {
+  const handleOpenChangeRecorrenciaBulk = (initialTipo: TipoRecorrencia = 'recorrente_fixa') => {
     const selectedItems = displayedItems.filter((item) => selectedItemIds.has(item.id));
     if (selectedItems.length === 0) return;
 
     setRecorrenciaModal({
       isOpen: true,
       items: selectedItems,
-      novoTipo: 'recorrente_fixa',
+      novoTipo: initialTipo,
       loading: false,
       error: null,
       successMessage: null,
@@ -825,9 +836,13 @@ export const PendingRecurrentExpensesView: React.FC<PendingRecurrentExpensesView
 
     try {
       const targetTipo = recorrenciaModal.novoTipo;
-      const validTipo = targetTipo === 'recorrente_fixa' || targetTipo === 'recorrente_variavel' || targetTipo === 'sindico'
-        ? targetTipo
-        : 'recorrente_fixa';
+      const validTipo: TipoRecorrencia =
+        targetTipo === 'recorrente_fixa' ||
+        targetTipo === 'recorrente_variavel' ||
+        targetTipo === 'sindico' ||
+        targetTipo === 'extraordinaria'
+          ? targetTipo
+          : 'recorrente_fixa';
 
       // Executa as chamadas na API para cada despesa selecionada
       const updatedIds = new Set<string>();
@@ -847,13 +862,17 @@ export const PendingRecurrentExpensesView: React.FC<PendingRecurrentExpensesView
       }
 
       if (updatedIds.size > 0) {
-        setRecorrentesApi((prev) =>
-          prev.map((item) =>
-            updatedIds.has(item.id)
-              ? { ...item, tipoRecorrencia: validTipo }
-              : item
-          )
-        );
+        if (validTipo === 'extraordinaria') {
+          setRecorrentesApi((prev) => prev.filter((item) => !updatedIds.has(item.id)));
+        } else {
+          setRecorrentesApi((prev) =>
+            prev.map((item) =>
+              updatedIds.has(item.id)
+                ? { ...item, tipoRecorrencia: validTipo }
+                : item
+            )
+          );
+        }
       }
 
       if (failedErrors.length > 0 && updatedIds.size === 0) {
@@ -869,9 +888,14 @@ export const PendingRecurrentExpensesView: React.FC<PendingRecurrentExpensesView
         ...prev,
         loading: false,
         error: failedErrors.length > 0 ? `Alguns itens falharam: ${failedErrors.join(' | ')}` : null,
-        successMessage: `Recorrência alterada com sucesso para ${updatedIds.size} ${
-          updatedIds.size === 1 ? 'despesa' : 'despesas'
-        }!`,
+        successMessage:
+          validTipo === 'extraordinaria'
+            ? `${updatedIds.size} ${
+                updatedIds.size === 1 ? 'despesa removida' : 'despesas removidas'
+              } da recorrência (marcada como Não Recorrente)!`
+            : `Recorrência alterada com sucesso para ${updatedIds.size} ${
+                updatedIds.size === 1 ? 'despesa' : 'despesas'
+              }!`,
       }));
 
       // Re-sincroniza em segundo plano para refletir o estado real na Superlógica
@@ -1144,39 +1168,172 @@ export const PendingRecurrentExpensesView: React.FC<PendingRecurrentExpensesView
       };
     };
 
-    const initialRawGross = extractGrossFromRawObj(rawItemObj, item.ultimoValor || 0);
-    let resolvedValorBruto = initialRawGross.value > 0 ? initialRawGross.value : item.ultimoValor || 0;
+    const baseUltimoValor = round2(item.ultimoValor || 0);
+    const initialRawGross = extractGrossFromRawObj(rawItemObj, baseUltimoValor);
+    let resolvedValorBruto = initialRawGross.value > 0 ? initialRawGross.value : baseUltimoValor;
     let hasConfirmedGross = initialRawGross.confirmedGross;
 
-    const applyGrossCandidate = (candidate: { value: number; confirmedGross: boolean }) => {
+    const normMat = (s?: string) =>
+      (s || '')
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '')
+        .replace(/\s+/g, ' ')
+        .toLowerCase()
+        .trim();
+
+    const itemMatNorm = normMat(item.consumoMatricula);
+    const isSameMatriculaOrEmpty = (d: DespesaItem): boolean => {
+      if (!itemMatNorm) return true;
+      const r = d.raw || {};
+      const dMatNorm = normMat(
+        d.consumoMatricula ||
+          r.st_consumomatricula_des ||
+          r.ST_CONSUMOMATRICULA_DES ||
+          r.st_matricula_des ||
+          r.ST_MATRICULA_DES ||
+          r.st_matricula_con ||
+          r.ST_MATRICULA_CON ||
+          r.consumomatricula ||
+          ''
+      );
+      return !dMatNorm || dMatNorm === itemMatNorm;
+    };
+
+    const isDespesaCompatibleWithBaseValor = (d: DespesaItem): boolean => {
+      if (baseUltimoValor <= 0) return true;
+      const tol = 0.05;
+      const principal = d.valorOriginal && d.valorOriginal > 0 ? d.valorOriginal : d.valor || 0;
+      return (
+        Math.abs((d.valor || 0) - baseUltimoValor) <= tol ||
+        Math.abs(principal - baseUltimoValor) <= tol ||
+        Boolean(d.valorTotalNf && Math.abs(d.valorTotalNf - baseUltimoValor) <= tol)
+      );
+    };
+
+    const applyGrossCandidate = (
+      candidate: { value: number; confirmedGross: boolean },
+      options?: {
+        fromExactOrigin?: boolean;
+        checkedAuthoritativeRetentions?: boolean;
+        sourceDespesa?: DespesaItem;
+      }
+    ) => {
       if (candidate.value <= 0) return;
+
+      const sourceDesp = options?.sourceDespesa;
+      if (sourceDesp && !isSameMatriculaOrEmpty(sourceDesp)) {
+        return;
+      }
+
+      if (options?.fromExactOrigin) {
+        if (candidate.confirmedGross) {
+          resolvedValorBruto = candidate.value;
+          hasConfirmedGross = true;
+          return;
+        }
+        // Quando consultamos o detalhe oficial + retenções da despesa exata de origem e não há retenções,
+        // o valor principal é o próprio valor bruto confirmado (evita que buscas heurísticas posteriores sobrescrevam).
+        if (
+          options.checkedAuthoritativeRetentions &&
+          (baseUltimoValor <= 0 || Math.abs(candidate.value - baseUltimoValor) <= 0.05)
+        ) {
+          resolvedValorBruto = candidate.value;
+          hasConfirmedGross = true;
+        } else if (baseUltimoValor <= 0 && !hasConfirmedGross) {
+          resolvedValorBruto = candidate.value;
+        }
+        return;
+      }
+
+      // Para correspondências heurísticas (não pelo ID exato de origem):
+      // só altera o valor se item.ultimoValor estiver zerado OU se a despesa corresponder ao mesmo valor base
+      // e revelar valor bruto confirmado (ex: contrato com retenções de impostos).
+      if (baseUltimoValor <= 0) {
+        if (candidate.confirmedGross) {
+          resolvedValorBruto = candidate.value;
+          hasConfirmedGross = true;
+        } else if (!hasConfirmedGross && resolvedValorBruto <= 0) {
+          resolvedValorBruto = candidate.value;
+        }
+        return;
+      }
+
+      if (sourceDesp && !isDespesaCompatibleWithBaseValor(sourceDesp)) {
+        return;
+      }
+
       if (candidate.confirmedGross) {
         resolvedValorBruto = candidate.value;
         hasConfirmedGross = true;
-      } else if (!hasConfirmedGross && candidate.value > resolvedValorBruto) {
-        resolvedValorBruto = candidate.value;
       }
     };
 
-    // 1. Tentar localizar o lançamento do mês anterior na base local já carregada
-    const localPrevMatch = findPreviousLaunchForRecurrent(despesas, {
-      idCondominio: item.idCondominio,
-      fornecedor: item.fornecedor,
-      idContato: resolvedIdContato || undefined,
-      cpfCnpjFornecedor: resolvedCpfCnpj || undefined,
-      contaContabil: resolvedConta,
-      consumoMatricula: item.consumoMatricula,
-      targetCompetencia: targetComp,
-      targetDateIso: item.dataVencimentoSugerida,
-    });
+    const explicitOriginDespId = String(
+      rawItemObj.id_despesa_des ??
+        rawItemObj.ID_DESPESA_DES ??
+        rawItemObj.idDespesa ??
+        ''
+    )
+      .replace(/^[pd]_/, '')
+      .trim();
 
-    if (localPrevMatch) {
+    // 1. Prioridade absoluta: verificar se a despesa EXATA de origem já está na base local ou consultar seu detalhe oficial
+    const localExactOrigin = explicitOriginDespId
+      ? despesas.find(
+          (d) =>
+            String(d.idCondominio) === String(item.idCondominio) &&
+            String(d.idDespesa || d.id || '')
+              .replace(/^[pd]_/, '')
+              .trim() === explicitOriginDespId &&
+            isSameMatriculaOrEmpty(d)
+        )
+      : undefined;
+
+    if (localExactOrigin) {
+      if (!resolvedConta && isValidAnalyticalAccountCode(localExactOrigin.contaContabil)) {
+        resolvedConta = localExactOrigin.contaContabil.trim();
+        if (localExactOrigin.descricaoConta) resolvedDescConta = localExactOrigin.descricaoConta;
+      }
+      applyContactFromDespesa(localExactOrigin);
+      resolvedComplemento = extractRealComplementFromDespesa(localExactOrigin, knownCategoryNames);
+
+      const localLinkedRets = despesas.filter(
+        (d) =>
+          String(d.idOrigemRetencao || '').replace(/^[pd]_/, '').trim() === explicitOriginDespId &&
+          String(d.idDespesa || d.id || '').replace(/^[pd]_/, '').trim() !== explicitOriginDespId
+      );
+      applyGrossCandidate(extractGrossFromDespesa(localExactOrigin, localLinkedRets), {
+        fromExactOrigin: true,
+        sourceDespesa: localExactOrigin,
+      });
+    }
+
+    // 2. Se não havia match exato pelo ID de origem, tentar localizar o lançamento do mês anterior na base local
+    const localPrevMatch = !localExactOrigin
+      ? findPreviousLaunchForRecurrent(despesas, {
+          idCondominio: item.idCondominio,
+          fornecedor: item.fornecedor,
+          idContato: resolvedIdContato || undefined,
+          cpfCnpjFornecedor: resolvedCpfCnpj || undefined,
+          contaContabil: resolvedConta,
+          consumoMatricula: item.consumoMatricula,
+          expectedIdDespesa: explicitOriginDespId || undefined,
+          expectedValor: baseUltimoValor > 0 ? baseUltimoValor : undefined,
+          expectedComplemento: item.complemento || undefined,
+          targetCompetencia: targetComp,
+          targetDateIso: item.dataVencimentoSugerida,
+        })
+      : undefined;
+
+    if (localPrevMatch && isSameMatriculaOrEmpty(localPrevMatch)) {
       if (!resolvedConta && isValidAnalyticalAccountCode(localPrevMatch.contaContabil)) {
         resolvedConta = localPrevMatch.contaContabil.trim();
         if (localPrevMatch.descricaoConta) resolvedDescConta = localPrevMatch.descricaoConta;
       }
       applyContactFromDespesa(localPrevMatch);
-      resolvedComplemento = extractRealComplementFromDespesa(localPrevMatch, knownCategoryNames);
+      if (!resolvedComplemento) {
+        resolvedComplemento = extractRealComplementFromDespesa(localPrevMatch, knownCategoryNames);
+      }
 
       const localOriginId = String(localPrevMatch.idDespesa || localPrevMatch.id || '')
         .replace(/^[pd]_/, '')
@@ -1188,19 +1345,15 @@ export const PendingRecurrentExpensesView: React.FC<PendingRecurrentExpensesView
               String(d.idDespesa || d.id || '').replace(/^[pd]_/, '').trim() !== localOriginId
           )
         : [];
-      applyGrossCandidate(extractGrossFromDespesa(localPrevMatch, localLinkedRets));
+      applyGrossCandidate(extractGrossFromDespesa(localPrevMatch, localLinkedRets), {
+        fromExactOrigin: Boolean(explicitOriginDespId && localOriginId === explicitOriginDespId),
+        sourceDespesa: localPrevMatch,
+      });
     }
 
-    // 2. Consultar detalhe e retenções da despesa de origem para garantir valor bruto e metadados completos
-    const rawDespId = String(
-      rawItemObj.id_despesa_des ??
-        rawItemObj.ID_DESPESA_DES ??
-        rawItemObj.idDespesa ??
-        localPrevMatch?.idDespesa ??
-        ''
-    )
-      .replace(/^[pd]_/, '')
-      .trim();
+    // 3. Consultar detalhe e retenções da despesa de origem para garantir valor bruto e metadados completos
+    const rawDespId = explicitOriginDespId || String(localPrevMatch?.idDespesa ?? '').replace(/^[pd]_/, '').trim();
+    const isRawDespIdExactOrigin = Boolean(explicitOriginDespId && rawDespId === explicitOriginDespId);
 
     if (
       (!hasConfirmedGross ||
@@ -1213,22 +1366,26 @@ export const PendingRecurrentExpensesView: React.FC<PendingRecurrentExpensesView
       /^\d+$/.test(rawDespId)
     ) {
       try {
+        const shouldCheckRetentions = !hasConfirmedGross;
         const [detRes, retVincRes] = await Promise.all([
           fetchDespesaDetalhe(sessionToken, item.idCondominio, rawDespId).catch(() => ({
             despesa: undefined,
           })),
-          !hasConfirmedGross
+          shouldCheckRetentions
             ? fetchRetencoesVinculadas(
                 sessionToken,
                 item.idCondominio,
                 rawDespId,
-                localPrevMatch?.dataDespesa || item.ultimaDataDespesa,
-                localPrevMatch?.vencimento || item.ultimoVencimento || item.dataVencimentoSugerida
+                localExactOrigin?.dataDespesa || localPrevMatch?.dataDespesa || item.ultimaDataDespesa,
+                localExactOrigin?.vencimento ||
+                  localPrevMatch?.vencimento ||
+                  item.ultimoVencimento ||
+                  item.dataVencimentoSugerida
               ).catch(() => ({ retencoes: [] as DespesaItem[] }))
             : Promise.resolve({ retencoes: [] as DespesaItem[] }),
         ]);
 
-        if (detRes.despesa) {
+        if (detRes.despesa && isSameMatriculaOrEmpty(detRes.despesa)) {
           if (!resolvedConta && isValidAnalyticalAccountCode(detRes.despesa.contaContabil)) {
             resolvedConta = detRes.despesa.contaContabil.trim();
             if (detRes.despesa.descricaoConta) resolvedDescConta = detRes.despesa.descricaoConta;
@@ -1237,15 +1394,27 @@ export const PendingRecurrentExpensesView: React.FC<PendingRecurrentExpensesView
           if (!resolvedComplemento) {
             resolvedComplemento = extractRealComplementFromDespesa(detRes.despesa, knownCategoryNames);
           }
-          applyGrossCandidate(extractGrossFromDespesa(detRes.despesa, retVincRes.retencoes));
-        } else if (retVincRes.retencoes && retVincRes.retencoes.length > 0 && resolvedValorBruto > 0) {
+          applyGrossCandidate(extractGrossFromDespesa(detRes.despesa, retVincRes.retencoes), {
+            fromExactOrigin: isRawDespIdExactOrigin,
+            checkedAuthoritativeRetentions: shouldCheckRetentions,
+            sourceDespesa: detRes.despesa,
+          });
+        } else if (
+          isRawDespIdExactOrigin &&
+          retVincRes.retencoes &&
+          retVincRes.retencoes.length > 0 &&
+          resolvedValorBruto > 0
+        ) {
           const retSum = round2(
             retVincRes.retencoes
               .filter((r) => (r.reterImposto !== undefined ? r.reterImposto : true))
               .reduce((acc, r) => acc + Math.max(0, Number(r.valorRetido || r.valorOriginal || r.valor || 0)), 0)
           );
           if (retSum > 0) {
-            applyGrossCandidate({ value: round2(resolvedValorBruto + retSum), confirmedGross: true });
+            applyGrossCandidate(
+              { value: round2(resolvedValorBruto + retSum), confirmedGross: true },
+              { fromExactOrigin: true }
+            );
           }
         }
       } catch {
@@ -1253,7 +1422,7 @@ export const PendingRecurrentExpensesView: React.FC<PendingRecurrentExpensesView
       }
     }
 
-    // 3. Se ainda faltar valor bruto, complemento, CNPJ/idContato ou tipo de documento do mês anterior, buscar os 2 meses anteriores
+    // 4. Se ainda faltar valor bruto, complemento, CNPJ/idContato ou tipo de documento do mês anterior, buscar os 2 meses anteriores
     if (
       (!hasConfirmedGross || !resolvedComplemento || !resolvedIdContato || !resolvedCpfCnpj || !resolvedTipoDocumento) &&
       sessionToken &&
@@ -1283,11 +1452,14 @@ export const PendingRecurrentExpensesView: React.FC<PendingRecurrentExpensesView
             cpfCnpjFornecedor: resolvedCpfCnpj || undefined,
             contaContabil: resolvedConta,
             consumoMatricula: item.consumoMatricula,
+            expectedIdDespesa: explicitOriginDespId || undefined,
+            expectedValor: baseUltimoValor > 0 ? baseUltimoValor : undefined,
+            expectedComplemento: item.complemento || undefined,
             targetCompetencia: targetComp,
             targetDateIso: item.dataVencimentoSugerida,
           });
 
-          if (apiPrevMatch) {
+          if (apiPrevMatch && isSameMatriculaOrEmpty(apiPrevMatch)) {
             if (!resolvedConta && isValidAnalyticalAccountCode(apiPrevMatch.contaContabil)) {
               resolvedConta = apiPrevMatch.contaContabil.trim();
               if (apiPrevMatch.descricaoConta) resolvedDescConta = apiPrevMatch.descricaoConta;
@@ -1299,6 +1471,7 @@ export const PendingRecurrentExpensesView: React.FC<PendingRecurrentExpensesView
             const prevMatchId = String(apiPrevMatch.idDespesa || apiPrevMatch.id || '')
               .replace(/^[pd]_/, '')
               .trim();
+            const isApiMatchExactOrigin = Boolean(explicitOriginDespId && prevMatchId === explicitOriginDespId);
             const prevLinkedRets = prevMatchId
               ? prevRes.despesas.filter(
                   (d) =>
@@ -1306,9 +1479,17 @@ export const PendingRecurrentExpensesView: React.FC<PendingRecurrentExpensesView
                     String(d.idDespesa || d.id || '').replace(/^[pd]_/, '').trim() !== prevMatchId
                 )
               : [];
-            applyGrossCandidate(extractGrossFromDespesa(apiPrevMatch, prevLinkedRets));
+            applyGrossCandidate(extractGrossFromDespesa(apiPrevMatch, prevLinkedRets), {
+              fromExactOrigin: isApiMatchExactOrigin,
+              sourceDespesa: apiPrevMatch,
+            });
 
-            if (!hasConfirmedGross && /^\d+$/.test(prevMatchId) && prevMatchId !== rawDespId) {
+            if (
+              !hasConfirmedGross &&
+              /^\d+$/.test(prevMatchId) &&
+              prevMatchId !== rawDespId &&
+              (isApiMatchExactOrigin || isDespesaCompatibleWithBaseValor(apiPrevMatch))
+            ) {
               const [detPrevRes, retPrevRes] = await Promise.all([
                 fetchDespesaDetalhe(sessionToken, item.idCondominio, prevMatchId).catch(() => ({
                   despesa: undefined,
@@ -1321,8 +1502,12 @@ export const PendingRecurrentExpensesView: React.FC<PendingRecurrentExpensesView
                   apiPrevMatch.vencimento
                 ).catch(() => ({ retencoes: [] as DespesaItem[] })),
               ]);
-              if (detPrevRes.despesa) {
-                applyGrossCandidate(extractGrossFromDespesa(detPrevRes.despesa, retPrevRes.retencoes));
+              if (detPrevRes.despesa && isSameMatriculaOrEmpty(detPrevRes.despesa)) {
+                applyGrossCandidate(extractGrossFromDespesa(detPrevRes.despesa, retPrevRes.retencoes), {
+                  fromExactOrigin: isApiMatchExactOrigin,
+                  checkedAuthoritativeRetentions: isApiMatchExactOrigin,
+                  sourceDespesa: detPrevRes.despesa,
+                });
               }
             }
           }
@@ -1803,7 +1988,7 @@ export const PendingRecurrentExpensesView: React.FC<PendingRecurrentExpensesView
                   setDebouncedSearchTerm(searchTerm);
                 }
               }}
-              placeholder="Buscar por fornecedor, complemento, condomínio..."
+              placeholder="Buscar por fornecedor, CNPJ/CPF, complemento ou conta..."
               className="w-full text-xs bg-slate-50 border border-slate-200 rounded-xl pl-8 pr-16 py-2 focus:ring-2 focus:ring-blue-500 focus:bg-white focus:outline-none"
             />
             <button
@@ -2259,8 +2444,72 @@ export const PendingRecurrentExpensesView: React.FC<PendingRecurrentExpensesView
           </div>
         )}
 
-        {/* Footer Summary & Bulk Actions Bar */}
-        <div className="p-4 bg-slate-50/90 border-t border-slate-200 space-y-2.5">
+        {/* Barra de ações em lote acima do rodapé quando houver itens selecionados */}
+        {displayedItems.length > 0 && selectedDisplayedItems.length > 0 && (
+          <div className="px-4 sm:px-5 py-2.5 bg-slate-50/90 border-t border-slate-200 flex flex-wrap items-center justify-between gap-2.5 text-xs">
+            <div className="flex items-center gap-2 text-slate-600 tabular-nums">
+              <span>
+                <strong className="font-semibold text-slate-800">
+                  {selectedDisplayedSummary.count}
+                </strong>{' '}
+                {selectedDisplayedSummary.count === 1 ? 'selecionado' : 'selecionados'}
+              </span>
+              <span className="text-slate-300" aria-hidden="true">·</span>
+              <span className="font-medium text-slate-700">
+                {selectedDisplayedSummary.total.toLocaleString('pt-BR', {
+                  style: 'currency',
+                  currency: 'BRL',
+                })}
+              </span>
+              <button
+                type="button"
+                onClick={() => setSelectedItemIds(new Set())}
+                className="ml-1 text-slate-500 hover:text-slate-800 underline underline-offset-2 cursor-pointer"
+              >
+                Limpar
+              </button>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => handleOpenChangeRecorrenciaBulk('extraordinaria')}
+                title="Marcar todas as despesas selecionadas como Não Recorrente e remover da recorrência"
+                className="px-3 py-1.5 rounded-lg text-xs font-medium bg-white border border-slate-200 text-slate-700 hover:bg-rose-50 hover:text-rose-700 hover:border-rose-200 inline-flex items-center gap-1.5 transition-colors cursor-pointer"
+              >
+                <Ban className="w-3.5 h-3.5 text-rose-600" />
+                <span>Remover da recorrência</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => handleOpenChangeRecorrenciaBulk('recorrente_fixa')}
+                title="Alterar tipo de recorrência de todas as despesas selecionadas"
+                className="px-3 py-1.5 rounded-lg text-xs font-medium bg-white border border-slate-200 text-slate-700 hover:bg-purple-50 hover:text-purple-800 hover:border-purple-200 inline-flex items-center gap-1.5 transition-colors cursor-pointer"
+              >
+                <Layers className="w-3.5 h-3.5 text-purple-600" />
+                <span>Alterar recorrência</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={handleLaunchSelected}
+                disabled={launchingItemId !== null || bulkLaunchModal.preparing || bulkLaunchModal.submitting}
+                className="px-3 py-1.5 rounded-lg text-xs font-medium bg-white border border-slate-200 text-slate-700 hover:bg-emerald-50 hover:text-emerald-800 hover:border-emerald-200 disabled:opacity-45 disabled:cursor-not-allowed inline-flex items-center gap-1.5 transition-colors cursor-pointer"
+              >
+                <ArrowRight className="w-3.5 h-3.5 text-[#7bb334]" />
+                <span>
+                  {selectedDisplayedItems.length === 1
+                    ? 'Lançar selecionado'
+                    : 'Lançar selecionados'}
+                </span>
+              </button>
+            </div>
+          </div>
+        )}
+
+        {/* Footer Summary */}
+        <div className="p-4 bg-slate-50/70 border-t border-slate-200 space-y-2.5">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <div className="flex flex-wrap items-center gap-2 text-xs text-slate-600">
               <span>
@@ -2295,34 +2544,6 @@ export const PendingRecurrentExpensesView: React.FC<PendingRecurrentExpensesView
                   ? 'Desmarcar todos'
                   : 'Marcar todos'}
               </button>
-
-              {selectedDisplayedItems.length > 0 && (
-                <>
-                  <button
-                    type="button"
-                    onClick={handleOpenChangeRecorrenciaBulk}
-                    className="px-3 py-1.5 text-xs font-bold bg-purple-600 hover:bg-purple-700 text-white rounded-md transition-colors shadow-2xs cursor-pointer flex items-center gap-1.5"
-                    title="Alterar tipo de recorrência de todas as despesas selecionadas"
-                  >
-                    <Layers className="w-3.5 h-3.5" />
-                    <span>Alterar Recorrência ({selectedDisplayedItems.length})</span>
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={handleLaunchSelected}
-                    disabled={launchingItemId !== null || bulkLaunchModal.preparing || bulkLaunchModal.submitting}
-                    className="px-4 py-1.5 text-xs font-bold bg-[#8cc63f] hover:bg-[#7bb334] disabled:opacity-60 text-white rounded-md transition-colors shadow-2xs cursor-pointer flex items-center gap-1.5"
-                  >
-                    <span>
-                      {selectedDisplayedItems.length === 1
-                        ? 'Lançar Marcado (1)'
-                        : `Lançar Marcados (${selectedDisplayedItems.length})`}
-                    </span>
-                    <ArrowRight className="w-3.5 h-3.5" />
-                  </button>
-                </>
-              )}
             </div>
           </div>
 
@@ -2440,7 +2661,7 @@ export const PendingRecurrentExpensesView: React.FC<PendingRecurrentExpensesView
                 <label className="block text-xs font-bold text-slate-800 mb-2">
                   Selecione o Novo Tipo de Recorrência:
                 </label>
-                <div className="grid grid-cols-3 gap-2">
+                <div className="grid grid-cols-2 gap-2">
                   <button
                     type="button"
                     onClick={() =>
@@ -2485,6 +2706,21 @@ export const PendingRecurrentExpensesView: React.FC<PendingRecurrentExpensesView
                     <div className="font-bold text-xs">Síndico</div>
                     <div className="text-[10px] opacity-75 mt-0.5">Pró-labore ou honorários</div>
                   </button>
+
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setRecorrenciaModal((prev) => ({ ...prev, novoTipo: 'extraordinaria' }))
+                    }
+                    className={`p-3 rounded-xl border text-left transition-all cursor-pointer ${
+                      recorrenciaModal.novoTipo === 'extraordinaria'
+                        ? 'border-slate-600 bg-slate-100 text-slate-900 ring-2 ring-slate-400/50'
+                        : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+                    }`}
+                  >
+                    <div className="font-bold text-xs">Não Recorrente / Avulsa</div>
+                    <div className="text-[10px] opacity-75 mt-0.5">Retirar da recorrência (pontual)</div>
+                  </button>
                 </div>
               </div>
 
@@ -2492,7 +2728,9 @@ export const PendingRecurrentExpensesView: React.FC<PendingRecurrentExpensesView
               <div className="p-3 bg-amber-50 border border-amber-200 rounded-xl flex items-start gap-2.5 text-xs text-amber-900">
                 <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
                 <span>
-                  Esta alteração atualizará o cadastro de recorrência desta(s) despesa(s) na Superlógica e realocará automaticamente o item para a aba correspondente.
+                  {recorrenciaModal.novoTipo === 'extraordinaria'
+                    ? 'Esta alteração marcará esta(s) despesa(s) como Não Recorrente na Superlógica e a(s) removerá automaticamente da lista de Despesas Recorrentes Não Lançadas.'
+                    : 'Esta alteração atualizará o cadastro de recorrência desta(s) despesa(s) na Superlógica e realocará automaticamente o item para a aba correspondente.'}
                 </span>
               </div>
 
@@ -2536,7 +2774,11 @@ export const PendingRecurrentExpensesView: React.FC<PendingRecurrentExpensesView
                 ) : (
                   <>
                     <Check className="w-4 h-4" />
-                    <span>Confirmar Alteração</span>
+                    <span>
+                      {recorrenciaModal.novoTipo === 'extraordinaria'
+                        ? 'Remover da Recorrência'
+                        : 'Confirmar Alteração'}
+                    </span>
                   </>
                 )}
               </button>

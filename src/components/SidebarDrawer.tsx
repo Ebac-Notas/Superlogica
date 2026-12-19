@@ -14,6 +14,7 @@ interface SidebarDrawerProps {
   selectedCondominioId: string;
   onSelectCondominio: (id: string) => void;
   onOpenFavorecidos?: () => void;
+  urgentLembretesCount?: number;
 }
 
 export const SidebarDrawer: React.FC<SidebarDrawerProps> = ({
@@ -27,6 +28,7 @@ export const SidebarDrawer: React.FC<SidebarDrawerProps> = ({
   selectedCondominioId,
   onSelectCondominio,
   onOpenFavorecidos,
+  urgentLembretesCount = 0,
 }) => {
   const safeCondominios = condominios || [];
 
@@ -68,6 +70,7 @@ export const SidebarDrawer: React.FC<SidebarDrawerProps> = ({
           selectedCondominioId={selectedCondominioId}
           onSelectCondominio={onSelectCondominio}
           onOpenFavorecidos={onOpenFavorecidos}
+          urgentLembretesCount={urgentLembretesCount}
           onClose={onClose}
         />
       </aside>

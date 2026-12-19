@@ -253,7 +253,7 @@ export const FolhaPagamentoView: React.FC<FolhaPagamentoViewProps> = ({
 
   // Filtros e UI da aba Lançamentos
   const [searchTerm, setSearchTerm] = useState<string>('');
-  const [statusFilter, setStatusFilter] = useState<'todos' | 'prontos' | 'alertas' | 'enviados'>('todos');
+  const [statusFilter, setStatusFilter] = useState<'todos' | 'prontos' | 'alertas' | 'nao_lancados' | 'enviados'>('todos');
   const [expandedIds, setExpandedIds] = useState<Record<string, boolean>>({});
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editSalario, setEditSalario] = useState<string>('');
@@ -500,6 +500,7 @@ export const FolhaPagamentoView: React.FC<FolhaPagamentoViewProps> = ({
 
       if (statusFilter === 'prontos' && (!isDocLaunchReady(d) || isDuplicate)) return false;
       if (statusFilter === 'alertas' && !hasAlert) return false;
+      if (statusFilter === 'nao_lancados' && d.statusEnvio === 'sucesso') return false;
       if (statusFilter === 'enviados' && d.statusEnvio !== 'sucesso') return false;
 
       if (q) {
@@ -513,9 +514,22 @@ export const FolhaPagamentoView: React.FC<FolhaPagamentoViewProps> = ({
     });
   }, [docs, computedMap, duplicateCondoIds, statusFilter, searchTerm, vencimentoGlobal]);
 
+  const notLaunchedCount = useMemo(
+    () => docs.filter((d) => d.statusEnvio !== 'sucesso').length,
+    [docs]
+  );
+
   const selectedReadyDocs = useMemo(
     () => docs.filter((d) => d.selected && isDocLaunchReady(d)),
     [docs, computedMap, vencimentoGlobal]
+  );
+
+  const selectedReadyTotal = useMemo(
+    () =>
+      round2(
+        selectedReadyDocs.reduce((acc, d) => acc + (computedMap.get(d.id)?.totalRateio ?? 0), 0)
+      ),
+    [selectedReadyDocs, computedMap]
   );
 
   const selectedHasDuplicates = useMemo(() => {
@@ -1255,7 +1269,7 @@ export const FolhaPagamentoView: React.FC<FolhaPagamentoViewProps> = ({
                   onChange={(e) => setRecorrenciaGlobal(e.target.value as '2' | '1' | '0')}
                   className="w-full px-3 py-2 text-xs bg-slate-50 border border-slate-200 rounded-xl focus:ring-2 focus:ring-blue-600 focus:bg-white focus:outline-none text-slate-800"
                 >
-                  <option value="0">Extraordinária</option>
+                  <option value="0">Não Recorrente</option>
                   <option value="2">Recorrente Variável</option>
                   <option value="1">Recorrente Fixa</option>
                 </select>
@@ -1450,6 +1464,7 @@ export const FolhaPagamentoView: React.FC<FolhaPagamentoViewProps> = ({
                         { id: 'prontos', label: `Prontos (${metrics.validCount})` },
                         { id: 'alertas', label: `Alertas (${metrics.alertCount})` },
                         { id: 'enviados', label: `Lançados (${metrics.sentCount})` },
+                        { id: 'nao_lancados', label: `Não Lançados (${notLaunchedCount})` },
                       ] as const
                     ).map((opt) => (
                       <button
@@ -1996,44 +2011,82 @@ export const FolhaPagamentoView: React.FC<FolhaPagamentoViewProps> = ({
                     })
                   )}
                 </div>
+              </div>
 
-                {/* Rodapé de Ação Direta */}
-                <div className="p-4 bg-slate-50 border-t border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                  <div className="text-xs text-slate-600">
-                    <strong className="text-slate-900">{selectedReadyDocs.length}</strong>{' '}
-                    {selectedReadyDocs.length === 1 ? 'folha selecionada' : 'folhas selecionadas'} para lançamento direto na Superlógica.
+              {/* Barra Flutuante de Envio (acompanha a rolagem para alterar data e lançar sem voltar ao topo) */}
+              <div className="sticky bottom-3 z-30 bg-white/95 backdrop-blur-md rounded-2xl border border-slate-200/90 shadow-xl px-4 py-3 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+                <div className="flex flex-wrap items-center gap-x-3 gap-y-2 text-xs text-slate-600">
+                  <div className="flex items-center gap-1.5 tabular-nums">
+                    <strong className="text-slate-900 text-sm">{selectedReadyDocs.length}</strong>
+                    <span>
+                      {selectedReadyDocs.length === 1 ? 'folha selecionada' : 'folhas selecionadas'}
+                    </span>
+                    {selectedReadyDocs.length > 0 && (
+                      <>
+                        <span className="text-slate-300" aria-hidden="true">·</span>
+                        <span className="font-mono font-bold text-slate-900">
+                          {formatBrl(selectedReadyTotal)}
+                        </span>
+                      </>
+                    )}
                   </div>
 
-                  <div className="flex flex-wrap items-center gap-2">
-                    <button
-                      type="button"
-                      onClick={handleExportBatchExcel}
-                      disabled={extractedDocs.length === 0 || isSubmitting}
-                      className="px-3.5 py-2 text-xs font-semibold text-slate-700 bg-white border border-slate-200 hover:bg-slate-100 disabled:opacity-50 rounded-xl inline-flex items-center gap-1.5 transition-colors cursor-pointer"
-                    >
-                      <FileSpreadsheet className="w-4 h-4 text-emerald-600" />
-                      <span>Exportar Excel</span>
-                    </button>
+                  <span className="hidden sm:inline text-slate-300" aria-hidden="true">|</span>
 
-                    <button
-                      type="button"
-                      onClick={handleRequestLaunch}
-                      disabled={selectedReadyDocs.length === 0 || isSubmitting}
-                      className="px-5 py-2 text-xs sm:text-sm font-semibold text-white bg-blue-600 hover:bg-blue-700 disabled:bg-blue-300 rounded-xl shadow-xs inline-flex items-center gap-2 transition-colors cursor-pointer disabled:cursor-not-allowed"
+                  <div className="flex items-center gap-1.5">
+                    <label
+                      htmlFor="folha-floating-vencimento"
+                      className="text-[11px] font-semibold text-slate-600 whitespace-nowrap"
                     >
-                      {isSubmitting ? (
-                        <>
-                          <Loader2 className="w-4 h-4 animate-spin" />
-                          <span>Lançando...</span>
-                        </>
-                      ) : (
-                        <>
-                          <Send className="w-4 h-4" />
-                          <span>Lançar na Superlógica ({selectedReadyDocs.length})</span>
-                        </>
-                      )}
-                    </button>
+                      Vencimento:
+                    </label>
+                    <input
+                      id="folha-floating-vencimento"
+                      type="date"
+                      value={vencimentoGlobal}
+                      disabled={isSubmitting}
+                      onChange={(e) => {
+                        setDueDateTouched(true);
+                        setVencimentoGlobal(e.target.value);
+                        setDataEmissaoGlobal(e.target.value);
+                        setDataLiquidacaoGlobal(e.target.value);
+                      }}
+                      className="px-2.5 py-1.5 text-xs font-medium bg-slate-50 border border-slate-200 rounded-lg focus:ring-2 focus:ring-blue-600 focus:bg-white focus:outline-none text-slate-800 disabled:opacity-50"
+                    />
                   </div>
+                </div>
+
+                <div className="flex flex-wrap items-center justify-end gap-2">
+                  <button
+                    type="button"
+                    onClick={handleExportBatchExcel}
+                    disabled={extractedDocs.length === 0 || isSubmitting}
+                    className="px-3.5 py-2 text-xs font-semibold text-slate-700 bg-white border border-slate-200 hover:bg-slate-100 disabled:opacity-50 rounded-xl inline-flex items-center gap-1.5 transition-colors cursor-pointer"
+                  >
+                    <FileSpreadsheet className="w-4 h-4 text-emerald-600" />
+                    <span>Exportar Excel</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={handleRequestLaunch}
+                    disabled={selectedReadyDocs.length === 0 || isSubmitting}
+                    className="px-5 py-2 text-xs sm:text-sm font-semibold text-white bg-blue-600 hover:bg-blue-700 disabled:bg-blue-300 rounded-xl shadow-xs inline-flex items-center gap-2 transition-colors cursor-pointer disabled:cursor-not-allowed whitespace-nowrap"
+                  >
+                    {isSubmitting ? (
+                      <>
+                        <Loader2 className="w-4 h-4 animate-spin" />
+                        <span>
+                          Lançando ({submitProgress.done}/{submitProgress.total})...
+                        </span>
+                      </>
+                    ) : (
+                      <>
+                        <Send className="w-4 h-4" />
+                        <span>Lançar na Superlógica ({selectedReadyDocs.length})</span>
+                      </>
+                    )}
+                  </button>
                 </div>
               </div>
             </>

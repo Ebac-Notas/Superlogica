@@ -35,6 +35,7 @@ import { AccountCombobox } from './AccountCombobox';
 import { ListSelectButton } from './ListSelectButton';
 import { MaskedDateInput, MaskedDateInputHandle } from './MaskedDateInput';
 import { DespesasSemelhantesModal } from './DespesasSemelhantesModal';
+import { ViewExpenseModal } from './ViewExpenseModal';
 import { RecorrenteSemelhanteModal, CurrentLaunchSummary } from './RecorrenteSemelhanteModal';
 import { ComplementoInput } from './ComplementoInput';
 import { ConsumoMatriculaInput } from './ConsumoMatriculaInput';
@@ -261,6 +262,7 @@ export const ExpenseForm: React.FC<ExpenseFormProps> = ({
 
   // Duplicidade Modal State
   const [isDespesasSemelhantesOpen, setIsDespesasSemelhantesOpen] = useState<boolean>(false);
+  const [viewingDuplicateDespesa, setViewingDuplicateDespesa] = useState<DespesaItem | null>(null);
 
   // Detecção inteligente de despesa recorrente semelhante ao salvar
   const [similarRecurrentMatches, setSimilarRecurrentMatches] = useState<SimilarRecurrentMatch[]>([]);
@@ -321,8 +323,24 @@ export const ExpenseForm: React.FC<ExpenseFormProps> = ({
   const [isFavorecidosModalOpen, setIsFavorecidosModalOpen] = useState<boolean>(false);
   const [favorecidosModalInitialOpenForm, setFavorecidosModalInitialOpenForm] = useState<boolean>(false);
   const [favorecidosModalInitialCpfCnpj, setFavorecidosModalInitialCpfCnpj] = useState<string>('');
+  const [favorecidosModalTarget, setFavorecidosModalTarget] = useState<'fornecedor' | 'favorecido'>('fornecedor');
   const [isFavorecidoDropdownOpen, setIsFavorecidoDropdownOpen] = useState<boolean>(false);
   const [highlightedFavorecidoIndex, setHighlightedFavorecidoIndex] = useState<number>(0);
+
+  // Reembolso: permite diferenciar o Favorecido do Fornecedor
+  const [isReembolso, setIsReembolso] = useState<boolean>(false);
+  const [selectedRecebedor, setSelectedRecebedor] = useState<FavorecidoItem | null>(null);
+  const [loadingRecebedores, setLoadingRecebedores] = useState<boolean>(false);
+  const [isRecebedorDropdownOpen, setIsRecebedorDropdownOpen] = useState<boolean>(false);
+  const [highlightedRecebedorIndex, setHighlightedRecebedorIndex] = useState<number>(0);
+  const recebedorDropdownRef = useRef<HTMLDivElement>(null);
+  const favorecidoInputRef = useRef<HTMLInputElement>(null);
+  const recebedorSearchTimeoutRef = useRef<NodeJS.Timeout | null>(null);
+  const recebedorSearchSeqRef = useRef<number>(0);
+  const lastAutoOpenedRecebedorDocRef = useRef<string>('');
+  const selectedRecebedorRef = useRef<FavorecidoItem | null>(null);
+  selectedRecebedorRef.current = selectedRecebedor;
+
   const [condominioHighlightedIndex, setCondominioHighlightedIndex] = useState<number>(0);
   const [globalDespesas, setGlobalDespesas] = useState<DespesaItem[]>([]);
   const [submitting, setSubmitting] = useState<boolean>(false);
@@ -1266,16 +1284,25 @@ export const ExpenseForm: React.FC<ExpenseFormProps> = ({
     };
   }, [sessionToken]);
 
-  const openFavorecidosModalDirect = useCallback((openFormDirect: boolean, prefillDoc: string = '') => {
-    setFavorecidosModalInitialOpenForm(openFormDirect);
-    setFavorecidosModalInitialCpfCnpj(prefillDoc);
-    setIsFavorecidosModalOpen(true);
-  }, []);
+  const openFavorecidosModalDirect = useCallback(
+    (
+      openFormDirect: boolean,
+      prefillDoc: string = '',
+      target: 'fornecedor' | 'favorecido' = 'fornecedor'
+    ) => {
+      setFavorecidosModalTarget(target);
+      setFavorecidosModalInitialOpenForm(openFormDirect);
+      setFavorecidosModalInitialCpfCnpj(prefillDoc);
+      setIsFavorecidosModalOpen(true);
+    },
+    []
+  );
 
   const closeFavorecidosModal = useCallback(() => {
     setIsFavorecidosModalOpen(false);
     setFavorecidosModalInitialOpenForm(false);
     setFavorecidosModalInitialCpfCnpj('');
+    setFavorecidosModalTarget('fornecedor');
   }, []);
 
   // Supplier live search across Superlógica API
@@ -1434,7 +1461,9 @@ export const ExpenseForm: React.FC<ExpenseFormProps> = ({
   const handleSelectFavorecido = (fav: FavorecidoItem) => {
     setSelectedFavorecido(fav);
     setFornecedor(fav.nome);
-    setFavorecidoNome(fav.nome + (fav.cpfCnpj ? ` (${fav.cpfCnpj})` : ''));
+    if (!isReembolso) {
+      setFavorecidoNome(fav.nome + (fav.cpfCnpj ? ` (${fav.cpfCnpj})` : ''));
+    }
     setIsFavorecidoDropdownOpen(false);
 
     if (fav.formaPagamentoId) {
@@ -1446,11 +1475,185 @@ export const ExpenseForm: React.FC<ExpenseFormProps> = ({
     }, 20);
   };
 
-  // Close Favorecido dropdown on outside click
+  // Busca ao vivo na Superlógica para o campo Favorecido (quando "É reembolso" está marcado)
+  const handleLiveRecebedorSearch = useCallback((term: string) => {
+    if (!sessionToken || !term.trim() || term.trim().length < 2) return;
+    const trimmed = term.trim();
+
+    if (selectedRecebedorRef.current && selectedRecebedorRef.current.nome === trimmed) {
+      return;
+    }
+
+    const completeDoc = extractCompleteCpfCnpj(trimmed);
+    const digitsOnly = trimmed.replace(/\D/g, '');
+    const isNumericPartial = /^[\d.\-\/\s]+$/.test(trimmed) && digitsOnly.length >= 2;
+
+    if (completeDoc) {
+      const cachedCatalog = getCachedFavorecidosCatalog();
+      const matchInLocal = favorecidosRef.current.find(
+        (f) => f.cpfCnpj && f.cpfCnpj.replace(/\D/g, '') === completeDoc.digits
+      );
+      const matchInCatalog =
+        matchInLocal ||
+        cachedCatalog.find(
+          (f) => f.cpfCnpj && f.cpfCnpj.replace(/\D/g, '') === completeDoc.digits
+        );
+      if (matchInCatalog) {
+        if (!matchInLocal) {
+          setFavorecidos((prev) => [matchInCatalog, ...prev]);
+        }
+        return;
+      }
+    }
+
+    const searchParam = completeDoc ? completeDoc.digits : isNumericPartial ? digitsOnly : trimmed;
+    const seq = ++recebedorSearchSeqRef.current;
+
+    setLoadingRecebedores(true);
+    fetchFavorecidos(sessionToken, undefined, { search: searchParam, itensPorPagina: 50, forceRefresh: true })
+      .then((res) => {
+        if (seq !== recebedorSearchSeqRef.current) return;
+
+        const fetchedList = res.favorecidos || [];
+        if (fetchedList.length > 0) {
+          setFavorecidos((prev) => {
+            const map = new Map<string, FavorecidoItem>();
+            prev.forEach((f) => {
+              const key = f.id && !(Number(f.id) >= 1_000_000_000_000)
+                ? f.id
+                : `doc:${(f.cpfCnpj || '').replace(/\D/g, '') || normalizeSearchText(f.nome)}`;
+              map.set(key, f);
+            });
+            fetchedList.forEach((f) => {
+              const key = f.id && !(Number(f.id) >= 1_000_000_000_000)
+                ? f.id
+                : `doc:${(f.cpfCnpj || '').replace(/\D/g, '') || normalizeSearchText(f.nome)}`;
+              map.set(key, f);
+            });
+            return Array.from(map.values());
+          });
+        }
+
+        if (
+          completeDoc &&
+          !selectedRecebedorRef.current &&
+          lastAutoOpenedRecebedorDocRef.current !== completeDoc.digits
+        ) {
+          const existsInFetched = fetchedList.some(
+            (f) => f.cpfCnpj && f.cpfCnpj.replace(/\D/g, '') === completeDoc.digits
+          );
+          const existsInLocal = favorecidosRef.current.some(
+            (f) => f.cpfCnpj && f.cpfCnpj.replace(/\D/g, '') === completeDoc.digits
+          );
+          const existsInCatalog = getCachedFavorecidosCatalog().some(
+            (f) => f.cpfCnpj && f.cpfCnpj.replace(/\D/g, '') === completeDoc.digits
+          );
+          if (!existsInFetched && !existsInLocal && !existsInCatalog) {
+            lastAutoOpenedRecebedorDocRef.current = completeDoc.digits;
+            setIsRecebedorDropdownOpen(false);
+            openFavorecidosModalDirect(true, completeDoc.formatted, 'favorecido');
+          }
+        }
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (seq === recebedorSearchSeqRef.current) {
+          setLoadingRecebedores(false);
+        }
+      });
+  }, [sessionToken, openFavorecidosModalDirect]);
+
+  useEffect(() => {
+    if (!isReembolso) return;
+    const trimmed = favorecidoNome.trim();
+    if (trimmed.length >= 2) {
+      if (selectedRecebedor && selectedRecebedor.nome === trimmed) {
+        return;
+      }
+      if (recebedorSearchTimeoutRef.current) clearTimeout(recebedorSearchTimeoutRef.current);
+      const digitsOnly = favorecidoNome.replace(/\D/g, '');
+      const maybeTypingCnpjFromCpfLength = digitsOnly.length === 11 && !favorecidoNome.includes('/');
+      const delay = maybeTypingCnpjFromCpfLength ? 600 : 250;
+      recebedorSearchTimeoutRef.current = setTimeout(() => {
+        handleLiveRecebedorSearch(favorecidoNome);
+      }, delay);
+    }
+    return () => {
+      if (recebedorSearchTimeoutRef.current) clearTimeout(recebedorSearchTimeoutRef.current);
+    };
+  }, [isReembolso, favorecidoNome, selectedRecebedor, handleLiveRecebedorSearch]);
+
+  const matchingRecebedores = useMemo(() => {
+    if (!isReembolso) return [];
+    if (!favorecidoNome.trim()) return favorecidos.slice(0, 20);
+    const q = normalizeSearchText(favorecidoNome);
+    const qNum = favorecidoNome.replace(/\D/g, '');
+    const filtered = favorecidos.filter((f) => {
+      const nomeMatch = q !== '' && normalizeSearchText(f.nome).includes(q);
+      const cnpjMatch = qNum.length > 0 && f.cpfCnpj ? f.cpfCnpj.replace(/\D/g, '').includes(qNum) : false;
+      const fantasiaMatch = q !== '' && f.fantasia ? normalizeSearchText(f.fantasia).includes(q) : false;
+      const pixMatch =
+        qNum.length > 0 && f.chavePix ? f.chavePix.replace(/\D/g, '').includes(qNum) : false;
+      return nomeMatch || cnpjMatch || fantasiaMatch || pixMatch;
+    });
+
+    if (qNum.length > 0) {
+      filtered.sort((a, b) => {
+        const aDoc = (a.cpfCnpj || '').replace(/\D/g, '');
+        const bDoc = (b.cpfCnpj || '').replace(/\D/g, '');
+        const aRank = aDoc.startsWith(qNum) ? 0 : aDoc.includes(qNum) ? 1 : 2;
+        const bRank = bDoc.startsWith(qNum) ? 0 : bDoc.includes(qNum) ? 1 : 2;
+        if (aRank !== bRank) return aRank - bRank;
+        return a.nome.localeCompare(b.nome);
+      });
+    }
+
+    return filtered.slice(0, 20);
+  }, [isReembolso, favorecidos, favorecidoNome]);
+
+  useEffect(() => {
+    setHighlightedRecebedorIndex(0);
+  }, [matchingRecebedores]);
+
+  const handleSelectRecebedor = (fav: FavorecidoItem) => {
+    setSelectedRecebedor(fav);
+    setFavorecidoNome(fav.nome);
+    setIsRecebedorDropdownOpen(false);
+  };
+
+  const handleToggleReembolso = (checked: boolean) => {
+    setIsReembolso(checked);
+    lastAutoOpenedRecebedorDocRef.current = '';
+    if (checked) {
+      setSelectedRecebedor(null);
+      setFavorecidoNome('');
+      if (installmentMode && installmentStep === 2) {
+        setInstallmentStep(1);
+      }
+      window.setTimeout(() => {
+        recebedorDropdownRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        favorecidoInputRef.current?.focus();
+        setIsRecebedorDropdownOpen(true);
+      }, 60);
+    } else {
+      setSelectedRecebedor(null);
+      setIsRecebedorDropdownOpen(false);
+      setFavorecidoNome(
+        selectedFavorecido
+          ? selectedFavorecido.nome + (selectedFavorecido.cpfCnpj ? ` (${selectedFavorecido.cpfCnpj})` : '')
+          : fornecedor
+      );
+    }
+  };
+
+  // Close Fornecedor & Favorecido dropdowns on outside click
   useEffect(() => {
     const handleClickOutside = (e: MouseEvent) => {
       if (dropdownRef.current && !dropdownRef.current.contains(e.target as Node)) {
         setIsFavorecidoDropdownOpen(false);
+      }
+      if (recebedorDropdownRef.current && !recebedorDropdownRef.current.contains(e.target as Node)) {
+        setIsRecebedorDropdownOpen(false);
       }
     };
     document.addEventListener('mousedown', handleClickOutside);
@@ -1657,6 +1860,16 @@ export const ExpenseForm: React.FC<ExpenseFormProps> = ({
         type: 'erro',
         message: 'Por favor, informe o fornecedor ou favorecido da despesa.',
       });
+      return;
+    }
+
+    if (isReembolso && !favorecidoNome.trim()) {
+      setSubmitResult({
+        type: 'erro',
+        message: 'Por favor, informe o favorecido para este reembolso.',
+      });
+      recebedorDropdownRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      favorecidoInputRef.current?.focus();
       return;
     }
 
@@ -1880,6 +2093,12 @@ export const ExpenseForm: React.FC<ExpenseFormProps> = ({
       selectedFavorecido?.cpfCnpj ||
       (isSameAsPrefillSupplier ? prefillData?.cpfCnpjFornecedor : undefined);
 
+    const resolvedSubmitRecebedorId = isReembolso
+      ? selectedRecebedor?.id && /^\d+$/.test(String(selectedRecebedor.id))
+        ? String(selectedRecebedor.id)
+        : undefined
+      : resolvedSubmitContactId;
+
     const res = await submitDespesa(sessionToken, {
       ID_CONDOMINIO_COND: activeCondominioId,
       ID_PLANODECONTAS_PLC: firstConta,
@@ -1889,9 +2108,11 @@ export const ExpenseForm: React.FC<ExpenseFormProps> = ({
       ST_DESCRICAO_DES: apropriacoes[0]?.complemento || '',
       ST_NOME_CON: fornecedor.trim(),
       ID_CONTATO_CON: resolvedSubmitContactId,
-      ID_FAVORECIDO_CON: resolvedSubmitContactId,
+      ID_FAVORECIDO_CON: resolvedSubmitRecebedorId,
       ST_CPF_CON: resolvedSubmitCpfCnpj || undefined,
-      ST_NOMERECEBEDOR_FAV: favorecidoNome.trim() || selectedFavorecido?.nome || fornecedor.trim(),
+      ST_NOMERECEBEDOR_FAV: isReembolso
+        ? selectedRecebedor?.nome || favorecidoNome.trim() || fornecedor.trim()
+        : favorecidoNome.trim() || selectedFavorecido?.nome || fornecedor.trim(),
       VL_VALOR_DES: finalValor.toFixed(2),
       DT_VENCIMENTO_DES: parcelasPayload?.[0]?.vencimento || vencimento,
       DT_DESPESA_DES: dataDocumento || vencimento,
@@ -1997,6 +2218,10 @@ export const ExpenseForm: React.FC<ExpenseFormProps> = ({
       setFornecedor('');
       setSelectedFavorecido(null);
       setFavorecidoNome('');
+      setIsReembolso(false);
+      setSelectedRecebedor(null);
+      setIsRecebedorDropdownOpen(false);
+      lastAutoOpenedRecebedorDocRef.current = '';
       setNumeroDocumento('');
       setSerieNota('');
       setTipoDocumento('1');
@@ -2061,6 +2286,16 @@ export const ExpenseForm: React.FC<ExpenseFormProps> = ({
         type: 'erro',
         message: 'Por favor, informe o fornecedor ou favorecido da despesa.',
       });
+      return;
+    }
+
+    if (isReembolso && !favorecidoNome.trim()) {
+      setSubmitResult({
+        type: 'erro',
+        message: 'Por favor, informe o favorecido para este reembolso.',
+      });
+      recebedorDropdownRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      favorecidoInputRef.current?.focus();
       return;
     }
 
@@ -2222,6 +2457,7 @@ export const ExpenseForm: React.FC<ExpenseFormProps> = ({
         e.key === 'Escape' &&
         !isFavorecidosModalOpen &&
         !isDespesasSemelhantesOpen &&
+        !viewingDuplicateDespesa &&
         !isRecorrenteSemelhanteOpen &&
         !isCondominioDropdownOpen &&
         !submitting &&
@@ -2237,6 +2473,7 @@ export const ExpenseForm: React.FC<ExpenseFormProps> = ({
     onCloseModal,
     isFavorecidosModalOpen,
     isDespesasSemelhantesOpen,
+    viewingDuplicateDespesa,
     isRecorrenteSemelhanteOpen,
     isCondominioDropdownOpen,
     submitting,
@@ -3142,25 +3379,176 @@ export const ExpenseForm: React.FC<ExpenseFormProps> = ({
               )}
             </div>
 
-            {/* Row 3: Favorecido (Item 4: Read-Only e tabIndex -1) */}
-            <div>
-              <label className="flex items-center gap-1 text-xs font-semibold text-slate-700 mb-1">
-                <span>Favorecido</span>
-                <HelpCircle className="w-3.5 h-3.5 text-slate-400" />
-              </label>
+            {/* Row 3: Favorecido (bloqueado por padrão; liberado para pesquisa/cadastro quando "É reembolso" estiver marcado) */}
+            <div ref={recebedorDropdownRef} className="relative">
+              <div className="flex items-center justify-between gap-2 mb-1">
+                <label className="flex items-center gap-1.5 text-xs font-semibold text-slate-700">
+                  <span>Favorecido</span>
+                  {isReembolso ? (
+                    <span className="text-[10px] font-semibold text-amber-700 bg-amber-50 border border-amber-200 px-1.5 py-0.5 rounded">
+                      Reembolso
+                    </span>
+                  ) : (
+                    <HelpCircle className="w-3.5 h-3.5 text-slate-400" />
+                  )}
+                </label>
+                {isReembolso && selectedRecebedor?.cpfCnpj && (
+                  <span
+                    className="text-[11px] font-medium text-blue-700 bg-blue-50 border border-blue-200 px-1.5 py-0.5 rounded truncate max-w-[200px]"
+                    title={`Favorecido vinculado (ID ${selectedRecebedor.id}) — CPF/CNPJ: ${selectedRecebedor.cpfCnpj}`}
+                  >
+                    {selectedRecebedor.cpfCnpj}
+                  </span>
+                )}
+              </div>
               <div className="relative flex items-center">
                 <input
+                  ref={favorecidoInputRef}
                   type="text"
-                  readOnly
-                  tabIndex={-1}
+                  readOnly={!isReembolso}
+                  tabIndex={isReembolso ? 0 : -1}
                   value={favorecidoNome}
-                  placeholder="Nome do recebedor/favorecido (preenchido automaticamente)"
-                  className="w-full px-3 py-2 pr-10 text-xs sm:text-sm border border-slate-300 rounded-lg bg-slate-50/80 text-slate-700 cursor-default select-none focus:outline-none"
+                  onChange={(e) => {
+                    if (!isReembolso) return;
+                    const nextVal = e.target.value;
+                    setFavorecidoNome(nextVal);
+                    const detectedDoc = extractCompleteCpfCnpj(nextVal);
+                    if (!detectedDoc || detectedDoc.digits !== lastAutoOpenedRecebedorDocRef.current) {
+                      lastAutoOpenedRecebedorDocRef.current = '';
+                    }
+                    if (selectedRecebedor && nextVal.trim() !== selectedRecebedor.nome) {
+                      setSelectedRecebedor(null);
+                    }
+                    setIsRecebedorDropdownOpen(true);
+                  }}
+                  onFocus={() => {
+                    if (isReembolso) {
+                      setIsRecebedorDropdownOpen(true);
+                    }
+                  }}
+                  onClick={() => {
+                    if (isReembolso) {
+                      setIsRecebedorDropdownOpen(true);
+                    }
+                  }}
+                  onKeyDown={(e) => {
+                    if (!isReembolso) return;
+                    if (e.key === 'ArrowDown' && isRecebedorDropdownOpen && matchingRecebedores.length > 0) {
+                      e.preventDefault();
+                      setHighlightedRecebedorIndex((prev) => (prev + 1) % matchingRecebedores.length);
+                    } else if (e.key === 'ArrowUp' && isRecebedorDropdownOpen && matchingRecebedores.length > 0) {
+                      e.preventDefault();
+                      setHighlightedRecebedorIndex((prev) => (prev - 1 + matchingRecebedores.length) % matchingRecebedores.length);
+                    } else if (e.key === 'Enter' || (e.key === 'Tab' && !e.shiftKey)) {
+                      if (isRecebedorDropdownOpen && matchingRecebedores.length > 0) {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        const chosen = matchingRecebedores[highlightedRecebedorIndex] || matchingRecebedores[0];
+                        if (chosen) handleSelectRecebedor(chosen);
+                      } else if (e.key === 'Enter') {
+                        e.preventDefault();
+                        setIsRecebedorDropdownOpen(false);
+                      }
+                    } else if (e.key === 'Escape') {
+                      setIsRecebedorDropdownOpen(false);
+                    }
+                  }}
+                  placeholder={
+                    isReembolso
+                      ? 'Digite o nome, CPF ou CNPJ do favorecido do reembolso...'
+                      : 'Nome do recebedor/favorecido (preenchido automaticamente)'
+                  }
+                  className={
+                    isReembolso
+                      ? 'w-full px-3 py-2 pr-16 text-xs sm:text-sm border border-amber-400 rounded-lg bg-white text-slate-800 focus:outline-none focus:ring-2 focus:ring-blue-500 transition-all'
+                      : 'w-full px-3 py-2 pr-10 text-xs sm:text-sm border border-slate-300 rounded-lg bg-slate-50/80 text-slate-700 cursor-default select-none focus:outline-none'
+                  }
                 />
-                <div className="absolute right-2 text-slate-400 p-1 pointer-events-none">
-                  <UserCheck className="w-4 h-4" />
-                </div>
+                {isReembolso ? (
+                  <div className="absolute right-2 flex items-center gap-1">
+                    {loadingRecebedores && (
+                      <Loader2 className="w-4 h-4 text-blue-500 animate-spin" />
+                    )}
+                    <button
+                      type="button"
+                      tabIndex={-1}
+                      onClick={() => {
+                        const detectedDoc = extractCompleteCpfCnpj(favorecidoNome);
+                        if (detectedDoc && !selectedRecebedor && matchingRecebedores.length === 0) {
+                          openFavorecidosModalDirect(true, detectedDoc.formatted, 'favorecido');
+                        } else {
+                          openFavorecidosModalDirect(false, '', 'favorecido');
+                        }
+                      }}
+                      className="p-1.5 text-slate-400 hover:text-blue-600 hover:bg-slate-100 rounded-md transition-colors cursor-pointer"
+                      title="Pesquisar ou cadastrar favorecido"
+                    >
+                      <Users className="w-4 h-4" />
+                    </button>
+                  </div>
+                ) : (
+                  <div className="absolute right-2 text-slate-400 p-1 pointer-events-none">
+                    <UserCheck className="w-4 h-4" />
+                  </div>
+                )}
               </div>
+
+              {/* Favorecido Auto-suggest list (apenas quando "É reembolso" está marcado) */}
+              {isReembolso && isRecebedorDropdownOpen && (
+                <div className="absolute z-40 w-full mt-1 bg-white border border-slate-200 rounded-xl shadow-xl max-h-60 overflow-y-auto py-1">
+                  {matchingRecebedores.length > 0 ? (
+                    matchingRecebedores.map((fav, index) => {
+                      const isHighlighted = index === highlightedRecebedorIndex;
+                      return (
+                        <button
+                          key={fav.id || fav.cpfCnpj || fav.nome}
+                          type="button"
+                          onClick={() => handleSelectRecebedor(fav)}
+                          onMouseEnter={() => setHighlightedRecebedorIndex(index)}
+                          className={`w-full px-3.5 py-2 text-left transition-colors flex items-center justify-between text-xs border-b border-slate-50 last:border-0 cursor-pointer ${
+                            isHighlighted ? 'bg-blue-50 text-blue-900 font-medium' : 'hover:bg-slate-50 text-slate-800'
+                          }`}
+                        >
+                          <div className="min-w-0 pr-2">
+                            <p className="font-semibold break-words">{fav.nome}</p>
+                            {fav.cpfCnpj && (
+                              <p className="text-[11px] text-slate-400">{fav.cpfCnpj}</p>
+                            )}
+                          </div>
+                          {selectedRecebedor?.id === fav.id && (
+                            <Check className="w-4 h-4 text-blue-600 shrink-0" />
+                          )}
+                        </button>
+                      );
+                    })
+                  ) : loadingRecebedores ? (
+                    <div className="p-3 text-center text-xs text-slate-500 flex items-center justify-center gap-2">
+                      <Loader2 className="w-3.5 h-3.5 animate-spin text-blue-600" />
+                      <span>Buscando favorecido na Superlógica...</span>
+                    </div>
+                  ) : favorecidoNome.trim().length >= 2 ? (
+                    <div className="p-3 text-center text-xs text-slate-500 space-y-2">
+                      <p>Nenhum favorecido encontrado para &quot;{favorecidoNome}&quot;.</p>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const detectedDoc = extractCompleteCpfCnpj(favorecidoNome);
+                          setIsRecebedorDropdownOpen(false);
+                          openFavorecidosModalDirect(
+                            true,
+                            detectedDoc ? detectedDoc.formatted : '',
+                            'favorecido'
+                          );
+                        }}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-blue-600 hover:bg-blue-700 rounded-lg transition-colors cursor-pointer"
+                      >
+                        <Plus className="w-3.5 h-3.5" />
+                        <span>Cadastrar novo favorecido</span>
+                      </button>
+                    </div>
+                  ) : null}
+                </div>
+              )}
             </div>
 
             {/* Row 4 (Apenas Despesa Parcelada): Nº Parcelas, Parcela inicial, Vencimento 1ª parcela, Forma de pagamento */}
@@ -3315,7 +3703,13 @@ export const ExpenseForm: React.FC<ExpenseFormProps> = ({
                 </div>
                 <button
                   type="button"
-                  onClick={() => setIsDespesasSemelhantesOpen(true)}
+                  onClick={() => {
+                    if (matchingDespesasDuplicadas.length === 1) {
+                      setViewingDuplicateDespesa(matchingDespesasDuplicadas[0]);
+                    } else {
+                      setIsDespesasSemelhantesOpen(true);
+                    }
+                  }}
                   className="text-rose-700 hover:text-rose-900 underline font-bold cursor-pointer shrink-0"
                 >
                   Clique aqui para visualizar este lançamento.
@@ -4040,7 +4434,7 @@ export const ExpenseForm: React.FC<ExpenseFormProps> = ({
                     onChange={(e) => setTipoRecorrencia(e.target.value as TipoRecorrencia)}
                     className="w-full px-3 py-2 text-xs sm:text-sm border border-slate-300 rounded-lg bg-white text-slate-800 focus:outline-none focus:ring-2 focus:ring-blue-500 cursor-pointer"
                   >
-                    <option value="extraordinaria">Extraordinária</option>
+                    <option value="extraordinaria">Não Recorrente</option>
                     <option value="recorrente_fixa">Recorrente com valor fixo</option>
                     <option value="recorrente_variavel">Recorrente com valor variável</option>
                     <option value="avulsa">Automática</option>
@@ -4061,29 +4455,12 @@ export const ExpenseForm: React.FC<ExpenseFormProps> = ({
                   />
                 </div>
 
-                {/* Anexos */}
-                <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">
-                    Anexar arquivos (NF, boleto, comprovante)
-                  </label>
-                  <div className="flex items-center gap-3">
-                    <label className="px-3 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-lg text-xs font-semibold flex items-center gap-1.5 cursor-pointer transition-colors border border-slate-200">
-                      <Paperclip className="w-4 h-4 text-slate-500" />
-                      <span>Selecionar arquivos</span>
-                      <input
-                        type="file"
-                        multiple
-                        onChange={handleFileAttachment}
-                        className="sr-only"
-                      />
-                    </label>
-                    {attachedFiles.length > 0 && (
-                      <span className="text-xs text-slate-600">
-                        {attachedFiles.length} {attachedFiles.length === 1 ? 'arquivo selecionado' : 'arquivos selecionados'}
-                      </span>
-                    )}
-                  </div>
-                </div>
+                {/*
+                  DESATIVADO ATÉ SEGUNDA ORDEM:
+                  Botão "Selecionar arquivos" (anexos) ocultado intencionalmente a pedido do usuário.
+                  O estado `attachedFiles` e o handler `handleFileAttachment` permanecem preservados no código
+                  para reativação futura quando solicitado — NÃO reincluir este botão sem pedido explícito.
+                */}
               </div>
             )}
           </div>
@@ -4108,7 +4485,7 @@ export const ExpenseForm: React.FC<ExpenseFormProps> = ({
                 )}
               </div>
 
-              <div className="flex items-center gap-3 w-full sm:w-auto justify-end">
+              <div className="flex flex-wrap items-center gap-3 w-full sm:w-auto justify-end">
                 {onNavigateToList && (
                   <button
                     type="button"
@@ -4118,6 +4495,16 @@ export const ExpenseForm: React.FC<ExpenseFormProps> = ({
                     Ver listagem
                   </button>
                 )}
+
+                <label className="inline-flex items-center gap-2 text-xs font-medium text-slate-700 cursor-pointer select-none px-2 py-1.5 rounded-lg hover:bg-slate-100 transition-colors">
+                  <span>É reembolso:</span>
+                  <input
+                    type="checkbox"
+                    checked={isReembolso}
+                    onChange={(e) => handleToggleReembolso(e.target.checked)}
+                    className="w-4 h-4 rounded border-slate-300 text-blue-600 focus:ring-blue-500 cursor-pointer"
+                  />
+                </label>
 
                 <button
                   type="submit"
@@ -4175,7 +4562,17 @@ export const ExpenseForm: React.FC<ExpenseFormProps> = ({
             )}
           </div>
 
-          <div className="flex items-center justify-end gap-2 shrink-0">
+          <div className="flex flex-wrap items-center justify-end gap-2 shrink-0">
+            <label className="inline-flex items-center gap-2 text-xs font-medium text-slate-700 cursor-pointer select-none px-2 py-1.5 rounded-lg hover:bg-slate-200/60 transition-colors whitespace-nowrap">
+              <span>É reembolso:</span>
+              <input
+                type="checkbox"
+                checked={isReembolso}
+                onChange={(e) => handleToggleReembolso(e.target.checked)}
+                className="w-4 h-4 rounded border-slate-300 text-blue-600 focus:ring-blue-500 cursor-pointer"
+              />
+            </label>
+
             {installmentMode && installmentStep === 1 ? (
               <button
                 type="button"
@@ -4267,13 +4664,18 @@ export const ExpenseForm: React.FC<ExpenseFormProps> = ({
             }
             return next;
           });
-          lastAutoOpenedDocRef.current = '';
-          handleSelectFavorecido(fav);
+          if (favorecidosModalTarget === 'favorecido') {
+            lastAutoOpenedRecebedorDocRef.current = '';
+            handleSelectRecebedor(fav);
+          } else {
+            lastAutoOpenedDocRef.current = '';
+            handleSelectFavorecido(fav);
+          }
           closeFavorecidosModal();
         }}
       />
 
-      {/* Modal de Despesas Semelhantes (Item 6 - Imagem 6) */}
+      {/* Modal de Despesas Semelhantes (quando há múltiplos lançamentos com o mesmo documento) */}
       <DespesasSemelhantesModal
         isOpen={isDespesasSemelhantesOpen}
         onClose={() => setIsDespesasSemelhantesOpen(false)}
@@ -4281,7 +4683,26 @@ export const ExpenseForm: React.FC<ExpenseFormProps> = ({
         fornecedorCpfCnpj={selectedFavorecido?.cpfCnpj}
         numeroDocumento={numeroDocumento}
         despesasSemelhantes={matchingDespesasDuplicadas}
+        onSelectDespesa={(desp) => {
+          setIsDespesasSemelhantesOpen(false);
+          setViewingDuplicateDespesa(desp);
+        }}
       />
+
+      {/* Modal de Detalhes da Despesa já lançada */}
+      {viewingDuplicateDespesa && (
+        <ViewExpenseModal
+          despesa={viewingDuplicateDespesa}
+          condominioNome={
+            condominios.find((c) => String(c.id) === String(viewingDuplicateDespesa.idCondominio))?.nome ||
+            viewingDuplicateDespesa.condominioNome ||
+            activeCondominioNome
+          }
+          accessToken={sessionToken}
+          todasDespesas={allDespesasParaDuplicidade}
+          onClose={() => setViewingDuplicateDespesa(null)}
+        />
+      )}
 
       {/* Modal de Confirmação de Despesa Recorrente Semelhante */}
       <RecorrenteSemelhanteModal

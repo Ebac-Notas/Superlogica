@@ -14,3 +14,35 @@
     -moz-osx-font-smoothing: grayscale;
   }
 }
+
+@keyframes bell-ring {
+  0%, 55%, 100% {
+    transform: rotate(0deg);
+  }
+  60% {
+    transform: rotate(15deg);
+  }
+  66% {
+    transform: rotate(-14deg);
+  }
+  72% {
+    transform: rotate(10deg);
+  }
+  78% {
+    transform: rotate(-8deg);
+  }
+  84% {
+    transform: rotate(4deg);
+  }
+}
+
+.animate-bell-ring {
+  transform-origin: top center;
+  animation: bell-ring 2.6s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-bell-ring {
+    animation: none;
+  }
+}

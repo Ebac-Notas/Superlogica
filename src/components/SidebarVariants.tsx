@@ -18,6 +18,8 @@ import {
   Repeat,
   CalendarCheck2,
   FileUp,
+  Bell,
+  Zap,
 } from 'lucide-react';
 import { AppView } from './Navbar';
 import { CondominioItem } from '../types';
@@ -32,6 +34,7 @@ export interface SidebarVariantProps {
   selectedCondominioId: string;
   onSelectCondominio: (id: string) => void;
   onOpenFavorecidos?: () => void;
+  urgentLembretesCount?: number;
   onClose?: () => void;
 }
 
@@ -209,6 +212,9 @@ const CondominioInlinePicker: React.FC<CondominioInlinePickerProps> = ({
 type SubmenuPillarId = 'rotina' | 'relatorios' | 'cadastros';
 
 const getSubmenuPillarFromView = (view: AppView): SubmenuPillarId => {
+  if (view === 'inscricoes_consumo') {
+    return 'cadastros';
+  }
   if (
     view === 'relatorios' ||
     view === 'relatorio_taxa_extra' ||
@@ -230,6 +236,7 @@ export const SidebarOption3TwoTier: React.FC<SidebarVariantProps> = ({
   selectedCondominioId,
   onSelectCondominio,
   onOpenFavorecidos,
+  urgentLembretesCount = 0,
   onClose,
 }) => {
   const [activeSubmenu, setActiveSubmenu] = useState<SubmenuPillarId>(() =>
@@ -427,6 +434,36 @@ export const SidebarOption3TwoTier: React.FC<SidebarVariantProps> = ({
               </button>
               <button
                 type="button"
+                onClick={() => navigate('lembretes')}
+                className={subRowClass(activeView === 'lembretes')}
+              >
+                <span className="flex items-center gap-2 min-w-0">
+                  <Bell
+                    className={`w-4 h-4 shrink-0 ${
+                      urgentLembretesCount > 0
+                        ? 'text-rose-600 animate-bell-ring'
+                        : 'text-slate-400'
+                    }`}
+                  />
+                  <span
+                    className={`truncate ${
+                      urgentLembretesCount > 0 ? 'text-rose-700 font-semibold' : ''
+                    }`}
+                  >
+                    Lembretes
+                  </span>
+                </span>
+                {urgentLembretesCount > 0 && (
+                  <span
+                    className="min-w-[20px] h-5 px-1.5 rounded-md bg-rose-100 text-rose-700 text-[11px] font-mono font-bold tabular-nums inline-flex items-center justify-center shrink-0"
+                    title={`${urgentLembretesCount} lembrete${urgentLembretesCount === 1 ? '' : 's'} vencendo hoje ou vencido${urgentLembretesCount === 1 ? '' : 's'}`}
+                  >
+                    {urgentLembretesCount}
+                  </span>
+                )}
+              </button>
+              <button
+                type="button"
                 onClick={() => navigate('whatsapp_reminders')}
                 className={subRowClass(activeView === 'whatsapp_reminders')}
               >
@@ -483,20 +520,34 @@ export const SidebarOption3TwoTier: React.FC<SidebarVariantProps> = ({
             </>
           )}
 
-          {activeSubmenu === 'cadastros' && onOpenFavorecidos && (
-            <button
-              type="button"
-              onClick={() => {
-                onOpenFavorecidos();
-                onClose?.();
-              }}
-              className={subRowClass(false)}
-            >
-              <span className="flex items-center gap-2 min-w-0">
-                <Users className="w-4 h-4 shrink-0 text-slate-400" />
-                <span className="truncate">Favorecidos & Fornecedores</span>
-              </span>
-            </button>
+          {activeSubmenu === 'cadastros' && (
+            <>
+              {onOpenFavorecidos && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    onOpenFavorecidos();
+                    onClose?.();
+                  }}
+                  className={subRowClass(false)}
+                >
+                  <span className="flex items-center gap-2 min-w-0">
+                    <Users className="w-4 h-4 shrink-0 text-slate-400" />
+                    <span className="truncate">Favorecidos & Fornecedores</span>
+                  </span>
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => navigate('inscricoes_consumo')}
+                className={subRowClass(activeView === 'inscricoes_consumo')}
+              >
+                <span className="flex items-center gap-2 min-w-0">
+                  <Zap className="w-4 h-4 shrink-0 text-slate-400" />
+                  <span className="truncate">Inscrições Neoenergia & CAESB</span>
+                </span>
+              </button>
+            </>
           )}
         </div>
 

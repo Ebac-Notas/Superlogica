@@ -76,7 +76,7 @@ const getRecorrenciaLabel = (recorrente?: string) => {
     case 'recorrente_variavel':
       return 'Recorrente Variável (Consumo)';
     case 'extraordinaria':
-      return 'Extraordinária';
+      return 'Não Recorrente';
     case 'sindico':
       return 'Síndico / Isenção';
     default:

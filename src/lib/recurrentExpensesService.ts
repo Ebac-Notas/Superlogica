@@ -862,6 +862,9 @@ export function findPreviousLaunchForRecurrent(
     cpfCnpjFornecedor?: string;
     contaContabil?: string;
     consumoMatricula?: string;
+    expectedIdDespesa?: string;
+    expectedValor?: number;
+    expectedComplemento?: string;
     targetCompetencia?: string; // YYYY-MM
     targetDateIso?: string; // YYYY-MM-DD
   }
@@ -874,6 +877,48 @@ export function findPreviousLaunchForRecurrent(
   const targetCnpjDigits = String(params.cpfCnpjFornecedor || '').replace(/\D/g, '');
   if (!targetCond || (!targetForn && !targetIdContato && !targetCnpjDigits)) return undefined;
 
+  const getDespesaMatriculaNorm = (d: DespesaItem): string => {
+    const r = d.raw || {};
+    return normalizeKey(
+      d.consumoMatricula ||
+        r.st_consumomatricula_des ||
+        r.ST_CONSUMOMATRICULA_DES ||
+        r.st_matricula_des ||
+        r.ST_MATRICULA_DES ||
+        r.st_matricula_con ||
+        r.ST_MATRICULA_CON ||
+        r.consumomatricula ||
+        ''
+    );
+  };
+
+  const targetMat = normalizeKey(params.consumoMatricula || '');
+  const expectedId = String(params.expectedIdDespesa || '')
+    .replace(/^[pd]_/, '')
+    .trim();
+  const expectedValor =
+    typeof params.expectedValor === 'number' && Number.isFinite(params.expectedValor) && params.expectedValor > 0
+      ? params.expectedValor
+      : 0;
+  const expectedComplNorm = normalizeKey(params.expectedComplemento || '');
+
+  // Prioridade absoluta: match exato pelo ID da despesa de origem do registro recorrente
+  if (expectedId) {
+    const exactById = despesasPool.find((d) => {
+      if (!d || String(d.idCondominio) !== targetCond) return false;
+      const dId = String(d.idDespesa || d.id || '')
+        .replace(/^[pd]_/, '')
+        .trim();
+      if (dId !== expectedId) return false;
+      if (targetMat) {
+        const dMat = getDespesaMatriculaNorm(d);
+        if (dMat && dMat !== targetMat) return false;
+      }
+      return true;
+    });
+    if (exactById) return exactById;
+  }
+
   const targetComp =
     params.targetCompetencia && /^\d{4}-\d{2}$/.test(params.targetCompetencia)
       ? params.targetCompetencia
@@ -882,9 +927,19 @@ export function findPreviousLaunchForRecurrent(
   const targetConta = isValidAnalyticalAccountCode(params.contaContabil)
     ? params.contaContabil!.trim()
     : '';
-  const targetMat = normalizeKey(params.consumoMatricula || '');
 
-  const candidates = despesasPool.filter((d) => {
+  const isValueCloseToExpected = (d: DespesaItem): boolean => {
+    if (expectedValor <= 0) return false;
+    const tol = 0.05;
+    const principal = d.valorOriginal && d.valorOriginal > 0 ? d.valorOriginal : d.valor || 0;
+    return (
+      Math.abs((d.valor || 0) - expectedValor) <= tol ||
+      Math.abs(principal - expectedValor) <= tol ||
+      Boolean(d.valorTotalNf && Math.abs(d.valorTotalNf - expectedValor) <= tol)
+    );
+  };
+
+  let candidates = despesasPool.filter((d) => {
     if (!d) return false;
     if (String(d.idCondominio) !== targetCond) return false;
 
@@ -899,6 +954,12 @@ export function findPreviousLaunchForRecurrent(
     const fornMatches = !!f && !!targetForn && (f === targetForn || f.includes(targetForn) || targetForn.includes(f));
     if (!idMatches && !cnpjMatches && !fornMatches) return false;
 
+    // Nunca cruzar matrículas de consumo diferentes do mesmo fornecedor (ex: várias contas Neoenergia/CAESB)
+    if (targetMat) {
+      const dMat = getDespesaMatriculaNorm(d);
+      if (dMat && dMat !== targetMat) return false;
+    }
+
     // Excluir lançamentos do próprio mês-alvo ou futuros (queremos o último lançamento anterior)
     const dDate = (d.vencimento || d.dataDespesa || '').trim();
     if (dDate && dDate.slice(0, 7) >= targetComp) return false;
@@ -907,10 +968,44 @@ export function findPreviousLaunchForRecurrent(
 
   if (candidates.length === 0) return undefined;
 
+  // Quando há matrícula alvo, isolar estritamente lançamentos da mesma matrícula;
+  // se o endpoint de listagem não trouxe matrícula em nenhum candidato, exigir compatibilidade de valor
+  // (quando conhecido) para evitar puxar outra conta/medidor do mesmo fornecedor.
+  if (targetMat) {
+    const exactMatCandidates = candidates.filter((d) => getDespesaMatriculaNorm(d) === targetMat);
+    if (exactMatCandidates.length > 0) {
+      candidates = exactMatCandidates;
+    } else if (expectedValor > 0) {
+      const valueCompatibleCandidates = candidates.filter((d) => isValueCloseToExpected(d));
+      if (valueCompatibleCandidates.length > 0) {
+        candidates = valueCompatibleCandidates;
+      } else {
+        return undefined;
+      }
+    }
+  }
+
   const scoreCandidate = (d: DespesaItem): number => {
     let score = 0;
     const dDate = (d.vencimento || d.dataDespesa || '').trim();
     const dComp = dDate.slice(0, 7);
+
+    // Match exato de matrícula de consumo tem prioridade absoluta sobre o mês (evita puxar outro medidor do mês anterior)
+    if (targetMat) {
+      const dMat = getDespesaMatriculaNorm(d);
+      if (dMat && dMat === targetMat) score += 500;
+    }
+
+    // Match exato do valor esperado do último lançamento
+    if (isValueCloseToExpected(d)) {
+      score += 250;
+    }
+
+    // Match de complemento esperado
+    const realCompl = extractRealComplementFromDespesa(d);
+    if (expectedComplNorm && realCompl && normalizeKey(realCompl) === expectedComplNorm) {
+      score += 120;
+    }
 
     // Forte prioridade para o mês imediatamente anterior
     if (dComp === prevComp) score += 100;
@@ -927,12 +1022,6 @@ export function findPreviousLaunchForRecurrent(
       score += 90;
     }
 
-    // Match exato de matrícula de consumo (essencial quando o mesmo fornecedor tem várias contas de água/energia)
-    if (targetMat) {
-      const dMat = normalizeKey(d.consumoMatricula || '');
-      if (dMat && dMat === targetMat) score += 80;
-    }
-
     // Match de conta contábil
     if (targetConta && d.contaContabil && d.contaContabil.trim() === targetConta) {
       score += 50;
@@ -944,7 +1033,7 @@ export function findPreviousLaunchForRecurrent(
     }
 
     // Possui complemento real (não igual à conta categoria)
-    if (extractRealComplementFromDespesa(d)) {
+    if (realCompl) {
       score += 30;
     }
 

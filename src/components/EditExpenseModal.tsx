@@ -1661,7 +1661,7 @@ export const EditExpenseModal: React.FC<EditExpenseModalProps> = ({
                     }}
                     className="w-full px-3 py-2 text-sm border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-600 bg-white"
                   >
-                    <option value="extraordinaria">Extraordinária / Avulsa (Não recorrente)</option>
+                    <option value="extraordinaria">Não Recorrente / Avulsa</option>
                     <option value="recorrente_fixa">Recorrente Fixa (Contratos)</option>
                     <option value="recorrente_variavel">Recorrente Variável (Consumo)</option>
                     <option value="sindico">Recorrente Síndico</option>

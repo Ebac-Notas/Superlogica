@@ -9,6 +9,7 @@ import {
   FORMAS_PAGAMENTO,
   getFormaPagamentoNome,
   resolveTipoDocumentoId,
+  resolveGrupoSaldo,
 } from '../types';
 import {
   deleteDespesa,
@@ -20,6 +21,7 @@ import {
   fetchRetencoesVinculadas,
   getCachedFavorecidosCatalog,
   subscribeFavorecidosCatalog,
+  updateDespesa,
   updateDespesaRecorrenciaTipo,
   FetchDespesasOptions,
   normalizeSuperlogicaDateToIso,
@@ -30,6 +32,7 @@ import {
   checkDateAgainstClosingPeriod,
   getNextOpenDateIso,
 } from '../lib/closingDateGuard';
+import { sortCondominiosByClientCode } from '../lib/stringUtils';
 import { EditExpenseModal } from './EditExpenseModal';
 import { ViewExpenseModal } from './ViewExpenseModal';
 import { LiquidarDespesaModal } from './LiquidarDespesaModal';
@@ -71,6 +74,8 @@ import {
   Check,
   Building2,
   Copy,
+  Landmark,
+  Tag,
 } from 'lucide-react';
 
 interface ExpenseListViewProps {
@@ -256,6 +261,7 @@ export const ExpenseListView: React.FC<ExpenseListViewProps> = ({
   const [selectedFormasPag, setSelectedFormasPag] = useState<Set<string>>(
     () => new Set(FORMAS_PAGAMENTO.map((f) => f.id))
   );
+  const [origemFilter, setOrigemFilter] = useState<'todos' | '1' | '3' | '2'>('todos');
   const [showDiagnostics, setShowDiagnostics] = useState<boolean>(false);
 
   // Modal de Filtros (clicando na data no topo, estilo Superlógica)
@@ -271,6 +277,7 @@ export const ExpenseListView: React.FC<ExpenseListViewProps> = ({
   const [draftSelectedFormasPag, setDraftSelectedFormasPag] = useState<Set<string>>(
     () => new Set(FORMAS_PAGAMENTO.map((f) => f.id))
   );
+  const [draftOrigemFilter, setDraftOrigemFilter] = useState<'todos' | '1' | '3' | '2'>('todos');
   const [isDraftFormaPagExpanded, setIsDraftFormaPagExpanded] = useState<boolean>(false);
 
   const openFilterModal = () => {
@@ -283,6 +290,7 @@ export const ExpenseListView: React.FC<ExpenseListViewProps> = ({
     setDraftApiStatus(apiStatusFilter);
     setDraftDateType(filtrarPorDateType);
     setDraftSelectedFormasPag(new Set(selectedFormasPag));
+    setDraftOrigemFilter(origemFilter);
     setIsDraftFormaPagExpanded(false);
     setIsFilterModalOpen(true);
   };
@@ -438,6 +446,226 @@ export const ExpenseListView: React.FC<ExpenseListViewProps> = ({
         ...prev,
         loading: false,
         error: err?.message || 'Falha ao atualizar tipo de recorrência.',
+      }));
+    }
+  };
+
+  const getDespesaOrigemGrupo = (desp: DespesaItem) => {
+    const normalAproWithGrupo = desp.apropriacoes?.find(
+      (ap) => !ap.especial && (ap.idGrupoSaldo || ap.grupoSaldo)
+    );
+    const rawGrupoOrigem =
+      desp.idGrupoSaldo ||
+      desp.grupoSaldo ||
+      normalAproWithGrupo?.idGrupoSaldo ||
+      normalAproWithGrupo?.grupoSaldo ||
+      desp.apropriacoes?.[0]?.idGrupoSaldo ||
+      desp.apropriacoes?.[0]?.grupoSaldo ||
+      desp.raw?.id_gruposaldo_gs ||
+      desp.raw?.ID_GRUPOSALDO_GS ||
+      desp.raw?.st_nomegruposaldo_gs ||
+      desp.raw?.ST_NOMEGRUPOSALDO_GS;
+    return resolveGrupoSaldo(rawGrupoOrigem);
+  };
+
+  const getOrigemDisplayMeta = (grupoId: string) => {
+    if (grupoId === '2') {
+      return {
+        label: 'Taxa Extra',
+        variant: 'danger' as const,
+      };
+    }
+    if (grupoId === '3') {
+      return {
+        label: 'Fundo de Reserva',
+        variant: 'purple' as const,
+      };
+    }
+    return {
+      label: 'Ordinário',
+      variant: 'neutral' as const,
+    };
+  };
+
+  const [origemModal, setOrigemModal] = useState<{
+    isOpen: boolean;
+    despesa: DespesaItem | null;
+    origemAtualId: string;
+    novaOrigemId: string;
+    loading: boolean;
+    error: string | null;
+    successMessage: string | null;
+  }>({
+    isOpen: false,
+    despesa: null,
+    origemAtualId: '1',
+    novaOrigemId: '1',
+    loading: false,
+    error: null,
+    successMessage: null,
+  });
+
+  const handleOpenOrigemModal = (desp: DespesaItem) => {
+    const isDespLiquidada = Boolean(
+      desp.liquidada || (desp.dataLiquidacao && desp.dataLiquidacao !== '0000-00-00')
+    );
+    if (isDespLiquidada) return;
+
+    const editBlock = getDespesaClosedPeriodBlockReason(
+      desp,
+      getExpenseClosingDateIso(desp),
+      'editar'
+    );
+    if (editBlock) {
+      setActionFeedback({ type: 'error', message: editBlock });
+      setTimeout(() => setActionFeedback(null), 5000);
+      return;
+    }
+
+    const atual = getDespesaOrigemGrupo(desp);
+    setOrigemModal({
+      isOpen: true,
+      despesa: desp,
+      origemAtualId: atual.id,
+      novaOrigemId: atual.id,
+      loading: false,
+      error: null,
+      successMessage: null,
+    });
+  };
+
+  const handleConfirmChangeOrigem = async () => {
+    const target = origemModal.despesa;
+    if (!target || origemModal.loading) return;
+    if (origemModal.novaOrigemId === origemModal.origemAtualId) return;
+
+    setOrigemModal((prev) => ({
+      ...prev,
+      loading: true,
+      error: null,
+      successMessage: null,
+    }));
+
+    try {
+      const targetCondoId = String(target.idCondominio || condominioId).trim();
+      const targetDespId = String(target.idDespesa || target.id).trim();
+      const detRes = await fetchDespesaDetalhe(
+        accessToken,
+        targetCondoId,
+        targetDespId,
+        target.idParcela
+      );
+
+      const liveDesp = detRes.despesa;
+      if (
+        liveDesp &&
+        (liveDesp.liquidada || (liveDesp.dataLiquidacao && liveDesp.dataLiquidacao !== '0000-00-00'))
+      ) {
+        setOrigemModal((prev) => ({
+          ...prev,
+          loading: false,
+          error: 'Esta despesa já foi liquidada na Superlógica e não permite alteração da origem.',
+        }));
+        return;
+      }
+
+      const baseDespesa: DespesaItem = liveDesp
+        ? {
+            ...target,
+            ...liveDesp,
+            idCondominio: liveDesp.idCondominio || targetCondoId,
+          }
+        : {
+            ...target,
+            idCondominio: targetCondoId,
+          };
+
+      const resolvedGs = resolveGrupoSaldo(origemModal.novaOrigemId);
+      const updatedApropriacoes =
+        baseDespesa.apropriacoes && baseDespesa.apropriacoes.length > 0
+          ? baseDespesa.apropriacoes.map((ap) =>
+              ap.especial
+                ? ap
+                : {
+                    ...ap,
+                    idGrupoSaldo: resolvedGs.id,
+                    grupoSaldo: resolvedGs.nome,
+                  }
+            )
+          : baseDespesa.apropriacoes;
+
+      const updatedItem: DespesaItem = {
+        ...baseDespesa,
+        idGrupoSaldo: resolvedGs.id,
+        grupoSaldo: resolvedGs.nome,
+        apropriacoes: updatedApropriacoes,
+        retencoes: undefined,
+      };
+
+      const res = await updateDespesa(accessToken, updatedItem, {
+        syncRecorrencia: false,
+        syncLinkedRetencoesGrupo: !updatedItem.idOrigemRetencao,
+      });
+
+      if (!res.success) {
+        setOrigemModal((prev) => ({
+          ...prev,
+          loading: false,
+          error: res.error || 'Não foi possível alterar a origem do recurso na Superlógica.',
+        }));
+        return;
+      }
+
+      if (onExpenseUpdatedOptimistic) {
+        onExpenseUpdatedOptimistic(updatedItem);
+      }
+      allCondoExpensesCacheRef.current.delete(condominioId);
+      setSearchAllRawExpenses((prev) =>
+        prev.map((item) =>
+          item.id === target.id ||
+          (target.idParcela && item.idParcela === target.idParcela) ||
+          (target.idDespesa && item.idDespesa === target.idDespesa)
+            ? {
+                ...item,
+                idGrupoSaldo: resolvedGs.id,
+                grupoSaldo: resolvedGs.nome,
+                apropriacoes:
+                  item.apropriacoes && item.apropriacoes.length > 0
+                    ? item.apropriacoes.map((ap) =>
+                        ap.especial
+                          ? ap
+                          : { ...ap, idGrupoSaldo: resolvedGs.id, grupoSaldo: resolvedGs.nome }
+                      )
+                    : item.apropriacoes,
+              }
+            : item
+        )
+      );
+
+      setOrigemModal((prev) => ({
+        ...prev,
+        loading: false,
+        successMessage: `Origem alterada para ${getOrigemDisplayMeta(resolvedGs.id).label} com sucesso na Superlógica!`,
+      }));
+      syncWithApi();
+      invalidateAllPeriodCacheAndRefreshIfActive();
+
+      setTimeout(() => {
+        setOrigemModal({
+          isOpen: false,
+          despesa: null,
+          origemAtualId: '1',
+          novaOrigemId: '1',
+          loading: false,
+          error: null,
+          successMessage: null,
+        });
+      }, 950);
+    } catch (err: any) {
+      setOrigemModal((prev) => ({
+        ...prev,
+        loading: false,
+        error: err?.message || 'Falha ao atualizar a origem do recurso.',
       }));
     }
   };
@@ -948,6 +1176,7 @@ export const ExpenseListView: React.FC<ExpenseListViewProps> = ({
     setApiStatusFilter(draftApiStatus);
     setFiltrarPorDateType(draftDateType);
     setSelectedFormasPag(new Set(draftSelectedFormasPag));
+    setOrigemFilter(draftOrigemFilter);
     setStatusFilter('todos');
     setIsFilterModalOpen(false);
 
@@ -1035,7 +1264,6 @@ export const ExpenseListView: React.FC<ExpenseListViewProps> = ({
     });
     const valorComma = valorNum.toFixed(2).replace('.', ',');
     const valorDot = valorNum.toFixed(2);
-    const itemCondoNome = condominiosNameMap.get(String(d.idCondominio || '').trim()) || '';
 
     const rawDocValues = [
       d.cpfCnpjFornecedor,
@@ -1071,8 +1299,6 @@ export const ExpenseListView: React.FC<ExpenseListViewProps> = ({
 
     const haystack = normalizeSearchText(
       [
-        itemCondoNome,
-        d.idCondominio || '',
         d.fornecedor || '',
         ...rawDocValues,
         docDigitsJoined,
@@ -1156,6 +1382,14 @@ export const ExpenseListView: React.FC<ExpenseListViewProps> = ({
         }
       }
 
+      // 1b. Origem (Grupo de Saldo: Ordinário = 1, Taxa Extra = 2, Fundo de Reserva = 3)
+      if (origemFilter !== 'todos') {
+        const itemOrigemId = getDespesaOrigemGrupo(d).id;
+        if (itemOrigemId !== origemFilter) {
+          return false;
+        }
+      }
+
       // 2. Date Filter (ignorado no modo "Buscar em tudo" e no filtro por "competencia", onde a API já filtra)
       if (
         !searchAllMode &&
@@ -1180,12 +1414,21 @@ export const ExpenseListView: React.FC<ExpenseListViewProps> = ({
       return matchesExpenseSearch(d, effectiveSearchTerm);
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [tabFiltered, effectiveSearchTerm, selectedFormasPag, startDate, endDate, filtrarPorDateType, searchAllMode, favorecidoDocLookup]);
+  }, [tabFiltered, effectiveSearchTerm, selectedFormasPag, origemFilter, startDate, endDate, filtrarPorDateType, searchAllMode, favorecidoDocLookup]);
 
-  // Lista final aplicada ao statusFilter selecionado
+  const condominioSortOrderMap = useMemo(() => {
+    const sorted = sortCondominiosByClientCode(condominios || []);
+    const map = new Map<string, number>();
+    sorted.forEach((c, idx) => {
+      map.set(String(c.id).trim(), idx);
+    });
+    return map;
+  }, [condominios]);
+
+  // Lista final aplicada ao statusFilter selecionado (em "Todos os Condomínios", ordena por Condomínio -> Vencimento)
   const displayedExpenses = useMemo(() => {
     const todayStart = new Date().setHours(0, 0, 0, 0);
-    return baseFilteredExpenses.filter((d) => {
+    const filtered = baseFilteredExpenses.filter((d) => {
       const vTime = parseSafeDate(d.vencimento);
       const isOverdue = !d.liquidada && vTime !== null && vTime < todayStart;
       if (statusFilter === 'pendentes' && (d.liquidada || isOverdue)) return false;
@@ -1193,7 +1436,37 @@ export const ExpenseListView: React.FC<ExpenseListViewProps> = ({
       if (statusFilter === 'vencidas' && (!isOverdue || d.liquidada)) return false;
       return true;
     });
-  }, [baseFilteredExpenses, statusFilter]);
+
+    if (condominioId === '-1' || condominioId === '0') {
+      return [...filtered].sort((a, b) => {
+        const idA = String(a.idCondominio || '').trim();
+        const idB = String(b.idCondominio || '').trim();
+        const rankA = condominioSortOrderMap.has(idA)
+          ? condominioSortOrderMap.get(idA)!
+          : Number.MAX_SAFE_INTEGER;
+        const rankB = condominioSortOrderMap.has(idB)
+          ? condominioSortOrderMap.get(idB)!
+          : Number.MAX_SAFE_INTEGER;
+        if (rankA !== rankB) return rankA - rankB;
+
+        if (idA !== idB) {
+          const nameA = getExpenseCondominioNome(a);
+          const nameB = getExpenseCondominioNome(b);
+          const nameCmp = nameA.localeCompare(nameB, 'pt-BR', { numeric: true, sensitivity: 'base' });
+          if (nameCmp !== 0) return nameCmp;
+        }
+
+        const vencA = normalizeSuperlogicaDateToIso(a.vencimento) || '9999-99-99';
+        const vencB = normalizeSuperlogicaDateToIso(b.vencimento) || '9999-99-99';
+        if (vencA !== vencB) return vencA.localeCompare(vencB);
+
+        return (a.fornecedor || '').localeCompare(b.fornecedor || '', 'pt-BR', { sensitivity: 'base' });
+      });
+    }
+
+    return filtered;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [baseFilteredExpenses, statusFilter, condominioId, condominioSortOrderMap]);
 
   // Paginação configurável (10 / 25 / 50 / 100 por página) e seleção de linhas
   const listCardRef = useRef<HTMLDivElement>(null);
@@ -1212,6 +1485,7 @@ export const ExpenseListView: React.FC<ExpenseListViewProps> = ({
     activeTab,
     statusFilter,
     selectedFormasPag,
+    origemFilter,
     effectiveSearchTerm,
     searchAllMode,
     startDate,
@@ -1810,6 +2084,14 @@ export const ExpenseListView: React.FC<ExpenseListViewProps> = ({
                       : selectedFormasPag.size === 1
                       ? `Forma: ${getFormaPagamentoNome(Array.from<string>(selectedFormasPag)[0] || '')}`
                       : `Formas: ${selectedFormasPag.size} de ${FORMAS_PAGAMENTO.length}`}
+                  </span>
+                </>
+              )}
+              {origemFilter !== 'todos' && (
+                <>
+                  <span aria-hidden="true">·</span>
+                  <span className="font-medium text-blue-700">
+                    Origem: {getOrigemDisplayMeta(origemFilter).label}
                   </span>
                 </>
               )}
@@ -2414,7 +2696,8 @@ export const ExpenseListView: React.FC<ExpenseListViewProps> = ({
                       activeTab !== 'todas' ||
                       startDate ||
                       endDate ||
-                      selectedFormasPag.size < FORMAS_PAGAMENTO.length
+                      selectedFormasPag.size < FORMAS_PAGAMENTO.length ||
+                      origemFilter !== 'todos'
                     ? 'Nenhum lançamento corresponde aos filtros ativos no momento. Tente buscar em todos os meses ou redefinir os filtros.'
                     : 'Nenhuma despesa registrada para este condomínio no período.'
               }
@@ -2444,6 +2727,7 @@ export const ExpenseListView: React.FC<ExpenseListViewProps> = ({
                       setActiveTab('todas');
                       setStatusFilter('todos');
                       setSelectedFormasPag(new Set(FORMAS_PAGAMENTO.map((f) => f.id)));
+                      setOrigemFilter('todos');
                       setApiStatusFilter('todas');
                       setFiltrarPorDateType('vencimento');
                       setDateMode('mes');
@@ -2491,7 +2775,7 @@ export const ExpenseListView: React.FC<ExpenseListViewProps> = ({
                     <th className="py-3.5 px-2.5 text-right whitespace-nowrap">Valor</th>
                     <th className="py-3.5 px-2.5 whitespace-nowrap">Documento</th>
                     <th className="py-3.5 px-2.5 whitespace-nowrap">Vencimento</th>
-                    <th className="py-3.5 px-2.5 whitespace-nowrap">Forma & Conta</th>
+                    <th className="py-3.5 px-2.5 whitespace-nowrap">Forma, Conta & Origem</th>
                     <th className="py-3.5 pl-2 pr-4 text-right whitespace-nowrap">Ações</th>
                   </tr>
                 </thead>
@@ -2534,7 +2818,7 @@ export const ExpenseListView: React.FC<ExpenseListViewProps> = ({
                       recLabel = 'Recorrente Síndico';
                       recVariant = 'purple';
                     } else if (rec === 'extraordinaria') {
-                      recLabel = 'Extraordinária';
+                      recLabel = 'Não Recorrente';
                       recVariant = 'warning';
                     }
 
@@ -2555,6 +2839,19 @@ export const ExpenseListView: React.FC<ExpenseListViewProps> = ({
                     const formaContaFull = despesa.descricaoContaBancaria
                       ? `${cleanForma} · ${despesa.descricaoContaBancaria}`
                       : cleanForma;
+
+                    const origemGrupo = getDespesaOrigemGrupo(despesa);
+                    const { label: origemLabel, variant: origemVariant } = getOrigemDisplayMeta(
+                      origemGrupo.id
+                    );
+                    const isDespesaEmAberto = !despesa.liquidada && !(despesa.dataLiquidacao && despesa.dataLiquidacao !== '0000-00-00');
+                    const rowClosingIso = getExpenseClosingDateIso(despesa);
+                    const rowEditBlockedMsg = getDespesaClosedPeriodBlockReason(
+                      despesa,
+                      rowClosingIso,
+                      'editar'
+                    );
+                    const canChangeOrigem = isDespesaEmAberto && !rowEditBlockedMsg;
 
                     return (
                       <tr
@@ -2731,17 +3028,65 @@ export const ExpenseListView: React.FC<ExpenseListViewProps> = ({
                           </span>
                         </td>
 
-                        {/* Coluna 7: Forma & Conta */}
-                        <td
-                          className="py-4 px-2.5 align-middle text-xs text-slate-500 max-w-[175px] truncate"
-                          title={formaContaFull}
-                        >
-                          <span>{cleanForma}</span>
-                          {despesa.descricaoContaBancaria && (
-                            <span className="text-slate-400">
-                              {' '}· {despesa.descricaoContaBancaria}
-                            </span>
-                          )}
+                        {/* Coluna 7: Forma, Conta & Origem */}
+                        <td className="py-4 px-2.5 align-middle text-xs max-w-[210px]">
+                          <div className="truncate" title={formaContaFull}>
+                            <span className="font-medium text-slate-700">{cleanForma}</span>
+                            {despesa.descricaoContaBancaria && (
+                              <span className="text-slate-400">
+                                {' '}· {despesa.descricaoContaBancaria}
+                              </span>
+                            )}
+                          </div>
+                          <div className="mt-1">
+                            {canChangeOrigem ? (
+                              <button
+                                type="button"
+                                onClick={() => handleOpenOrigemModal(despesa)}
+                                title={`Origem do recurso: ${origemGrupo.label} — clique para alterar`}
+                                className="cursor-pointer transition-opacity hover:opacity-80"
+                              >
+                                <SoftBadge
+                                  variant={origemVariant}
+                                  shape="rounded"
+                                  icon={
+                                    origemGrupo.id === '3' ? (
+                                      <Landmark className="w-3 h-3" />
+                                    ) : origemGrupo.id === '2' ? (
+                                      <Tag className="w-3 h-3" />
+                                    ) : (
+                                      <Wallet className="w-3 h-3" />
+                                    )
+                                  }
+                                  className="text-[11px] px-2 py-0.5"
+                                >
+                                  {origemLabel}
+                                </SoftBadge>
+                              </button>
+                            ) : (
+                              <SoftBadge
+                                variant={origemVariant}
+                                shape="rounded"
+                                icon={
+                                  origemGrupo.id === '3' ? (
+                                    <Landmark className="w-3 h-3" />
+                                  ) : origemGrupo.id === '2' ? (
+                                    <Tag className="w-3 h-3" />
+                                  ) : (
+                                    <Wallet className="w-3 h-3" />
+                                  )
+                                }
+                                title={
+                                  !isDespesaEmAberto
+                                    ? `Origem do recurso: ${origemGrupo.label} (despesa liquidada não permite alteração)`
+                                    : `Origem do recurso: ${origemGrupo.label} (${rowEditBlockedMsg})`
+                                }
+                                className="text-[11px] px-2 py-0.5"
+                              >
+                                {origemLabel}
+                              </SoftBadge>
+                            )}
+                          </div>
                         </td>
 
                         {/* Coluna 8: Ações (totalmente visíveis sem corte lateral) */}
@@ -3017,7 +3362,7 @@ export const ExpenseListView: React.FC<ExpenseListViewProps> = ({
                 </div>
                 <div>
                   <h3 className="text-sm font-bold text-slate-900">Personalizar filtros</h3>
-                  <p className="text-[11px] text-slate-500">Período, condomínio, situação e forma de pagamento</p>
+                  <p className="text-[11px] text-slate-500">Período, condomínio, situação, origem e forma de pagamento</p>
                 </div>
               </div>
               <button
@@ -3308,6 +3653,23 @@ export const ExpenseListView: React.FC<ExpenseListViewProps> = ({
                   )}
                 </div>
               </div>
+
+              {/* 6. Origem (Grupo de Saldo) */}
+              <div className="space-y-1.5">
+                <label className="block text-xs font-semibold text-slate-700">
+                  Origem
+                </label>
+                <select
+                  value={draftOrigemFilter}
+                  onChange={(e) => setDraftOrigemFilter(e.target.value as 'todos' | '1' | '3' | '2')}
+                  className="w-full px-3 py-2 text-xs bg-slate-50 border border-slate-200 rounded-xl focus:ring-2 focus:ring-blue-600 focus:bg-white focus:outline-none text-slate-800 cursor-pointer"
+                >
+                  <option value="todos">Todos</option>
+                  <option value="1">Ordinário</option>
+                  <option value="3">Fundo de Reserva</option>
+                  <option value="2">Taxa Extra</option>
+                </select>
+              </div>
             </div>
 
             {/* Footer */}
@@ -3471,7 +3833,7 @@ export const ExpenseListView: React.FC<ExpenseListViewProps> = ({
                         : recorrenciaModal.despesa.recorrente === 'sindico'
                         ? 'Síndico'
                         : recorrenciaModal.despesa.recorrente === 'extraordinaria'
-                        ? 'Extraordinária'
+                        ? 'Não Recorrente'
                         : 'Avulsa'}
                     </span>
                   </div>
@@ -3540,8 +3902,8 @@ export const ExpenseListView: React.FC<ExpenseListViewProps> = ({
                         : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
                     }`}
                   >
-                    <div className="font-bold text-xs">Extraordinária / Avulsa</div>
-                    <div className="text-[10px] opacity-75 mt-0.5">Não recorrente (pontual)</div>
+                    <div className="font-bold text-xs">Não Recorrente / Avulsa</div>
+                    <div className="text-[10px] opacity-75 mt-0.5">Despesa pontual (sem recorrência)</div>
                   </button>
                 </div>
               </div>
@@ -3587,6 +3949,203 @@ export const ExpenseListView: React.FC<ExpenseListViewProps> = ({
                 className="px-4 py-2 text-xs font-bold bg-purple-600 hover:bg-purple-700 text-white rounded-xl transition-colors shadow-2xs cursor-pointer flex items-center gap-2 disabled:opacity-50"
               >
                 {recorrenciaModal.loading ? (
+                  <>
+                    <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                    <span>Salvando...</span>
+                  </>
+                ) : (
+                  <>
+                    <Check className="w-4 h-4" />
+                    <span>Confirmar Alteração</span>
+                  </>
+                )}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Modal Alterar Origem do Recurso (Grupo de Saldo) */}
+      {origemModal.isOpen && origemModal.despesa && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/50 backdrop-blur-xs animate-in fade-in duration-150"
+          onClick={() => {
+            if (!origemModal.loading) {
+              setOrigemModal((prev) => ({ ...prev, isOpen: false }));
+            }
+          }}
+        >
+          <div
+            className="bg-white rounded-2xl shadow-2xl border border-slate-200 max-w-md w-full overflow-hidden animate-in zoom-in-95 duration-150"
+            onClick={(e) => e.stopPropagation()}
+          >
+            {/* Header */}
+            <div className="p-5 border-b border-slate-100 flex items-center justify-between">
+              <div className="flex items-center gap-3">
+                <div className="w-10 h-10 rounded-xl bg-slate-100 text-slate-700 flex items-center justify-center shrink-0">
+                  <Landmark className="w-5 h-5" />
+                </div>
+                <div>
+                  <h3 className="text-base font-bold text-slate-900">
+                    Alterar Origem do Recurso
+                  </h3>
+                  <p className="text-xs text-slate-500">
+                    Confirmar alteração do grupo de saldo na Superlógica
+                  </p>
+                </div>
+              </div>
+
+              <button
+                type="button"
+                onClick={() =>
+                  !origemModal.loading &&
+                  setOrigemModal((prev) => ({ ...prev, isOpen: false }))
+                }
+                disabled={origemModal.loading}
+                className="text-slate-400 hover:text-slate-600 p-1.5 rounded-lg hover:bg-slate-100 cursor-pointer disabled:opacity-50"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            {/* Body */}
+            <div className="p-5 space-y-4">
+              {/* Despesa Selecionada */}
+              <div>
+                <label className="block text-[11px] font-bold text-slate-500 uppercase tracking-wider mb-1.5">
+                  Despesa em Aberto:
+                </label>
+                <div className="bg-slate-50 p-2.5 rounded-xl border border-slate-200">
+                  <div className="text-xs text-slate-800 flex items-center justify-between gap-2 py-0.5">
+                    <div className="truncate min-w-0">
+                      <strong className="text-slate-900 font-semibold">
+                        {origemModal.despesa.fornecedor}
+                      </strong>
+                      <span className="text-slate-500 ml-1.5 text-[11px] truncate">
+                        ({formatCurrency(origemModal.despesa.valor)} • Venc. {formatDate(origemModal.despesa.vencimento)})
+                      </span>
+                    </div>
+                    <SoftBadge
+                      variant={getOrigemDisplayMeta(origemModal.origemAtualId).variant}
+                      shape="rounded"
+                      className="text-[10px] px-1.5 py-0.5 shrink-0"
+                    >
+                      {getOrigemDisplayMeta(origemModal.origemAtualId).label}
+                    </SoftBadge>
+                  </div>
+                </div>
+              </div>
+
+              {/* Seletor da Nova Origem */}
+              <div>
+                <label className="block text-xs font-bold text-slate-800 mb-2">
+                  Selecione a Nova Origem do Recurso:
+                </label>
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                  <button
+                    type="button"
+                    disabled={origemModal.loading}
+                    onClick={() =>
+                      setOrigemModal((prev) => ({ ...prev, novaOrigemId: '1', error: null }))
+                    }
+                    className={`p-3 rounded-xl border text-left transition-all cursor-pointer disabled:opacity-50 ${
+                      origemModal.novaOrigemId === '1'
+                        ? 'border-slate-600 bg-slate-100 text-slate-900 ring-2 ring-slate-400/50'
+                        : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+                    }`}
+                  >
+                    <div className="flex items-center gap-1.5 font-bold text-xs">
+                      <Wallet className="w-3.5 h-3.5 shrink-0" />
+                      <span>Ordinário</span>
+                    </div>
+                    <div className="text-[10px] opacity-75 mt-1">Saldo ordinário</div>
+                  </button>
+
+                  <button
+                    type="button"
+                    disabled={origemModal.loading}
+                    onClick={() =>
+                      setOrigemModal((prev) => ({ ...prev, novaOrigemId: '2', error: null }))
+                    }
+                    className={`p-3 rounded-xl border text-left transition-all cursor-pointer disabled:opacity-50 ${
+                      origemModal.novaOrigemId === '2'
+                        ? 'border-rose-500 bg-[#FEF2F2] text-[#B91C1C] ring-2 ring-rose-300/60'
+                        : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+                    }`}
+                  >
+                    <div className="flex items-center gap-1.5 font-bold text-xs">
+                      <Tag className="w-3.5 h-3.5 shrink-0" />
+                      <span>Taxa Extra</span>
+                    </div>
+                    <div className="text-[10px] opacity-75 mt-1">Extraordinário / obras</div>
+                  </button>
+
+                  <button
+                    type="button"
+                    disabled={origemModal.loading}
+                    onClick={() =>
+                      setOrigemModal((prev) => ({ ...prev, novaOrigemId: '3', error: null }))
+                    }
+                    className={`p-3 rounded-xl border text-left transition-all cursor-pointer disabled:opacity-50 ${
+                      origemModal.novaOrigemId === '3'
+                        ? 'border-purple-500 bg-purple-50 text-purple-800 ring-2 ring-purple-300/60'
+                        : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+                    }`}
+                  >
+                    <div className="flex items-center gap-1.5 font-bold text-xs">
+                      <Landmark className="w-3.5 h-3.5 shrink-0" />
+                      <span>Fundo de Reserva</span>
+                    </div>
+                    <div className="text-[10px] opacity-75 mt-1">Reserva do condomínio</div>
+                  </button>
+                </div>
+              </div>
+
+              {/* Mensagem de confirmação */}
+              <div className="p-3 bg-amber-50 border border-amber-200 rounded-xl flex items-start gap-2.5 text-xs text-amber-900">
+                <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+                <span>
+                  Esta alteração atualizará a origem do recurso (grupo de saldo) desta despesa em aberto diretamente na Superlógica.
+                </span>
+              </div>
+
+              {/* Feedback de Erro ou Sucesso */}
+              {origemModal.error && (
+                <div className="p-3 bg-rose-50 border border-rose-200 rounded-xl text-xs font-bold text-rose-700">
+                  {origemModal.error}
+                </div>
+              )}
+
+              {origemModal.successMessage && (
+                <div className="p-3 bg-emerald-50 border border-emerald-200 rounded-xl text-xs font-bold text-emerald-800 flex items-center gap-2">
+                  <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+                  <span>{origemModal.successMessage}</span>
+                </div>
+              )}
+            </div>
+
+            {/* Footer Buttons */}
+            <div className="p-4 bg-slate-50 border-t border-slate-100 flex items-center justify-end gap-2.5">
+              <button
+                type="button"
+                onClick={() => setOrigemModal((prev) => ({ ...prev, isOpen: false }))}
+                disabled={origemModal.loading}
+                className="px-4 py-2 text-xs font-bold bg-slate-200 hover:bg-slate-300 text-slate-700 rounded-xl transition-colors cursor-pointer disabled:opacity-50"
+              >
+                Cancelar
+              </button>
+
+              <button
+                type="button"
+                onClick={handleConfirmChangeOrigem}
+                disabled={
+                  origemModal.loading ||
+                  !!origemModal.successMessage ||
+                  origemModal.novaOrigemId === origemModal.origemAtualId
+                }
+                className="px-4 py-2 text-xs font-bold bg-[#2563EB] hover:bg-blue-700 text-white rounded-xl transition-colors shadow-2xs cursor-pointer flex items-center gap-2 disabled:opacity-50 disabled:cursor-not-allowed"
+              >
+                {origemModal.loading ? (
                   <>
                     <RefreshCw className="w-3.5 h-3.5 animate-spin" />
                     <span>Salvando...</span>

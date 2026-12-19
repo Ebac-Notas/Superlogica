@@ -1052,7 +1052,7 @@ export const FavorecidosModal: React.FC<FavorecidosModalProps> = ({
                   className="px-5 py-2 text-xs font-semibold text-white bg-blue-600 hover:bg-blue-700 rounded-xl shadow-xs transition-all flex items-center gap-2 cursor-pointer disabled:opacity-50"
                 >
                   {saving && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
-                  <span>{editingFavorecido ? 'Salvar Alterações (PUT)' : 'Cadastrar Favorecido (POST)'}</span>
+                  <span>{editingFavorecido ? 'Salvar Alterações' : 'Cadastrar Favorecido'}</span>
                 </button>
               </div>
             </form>

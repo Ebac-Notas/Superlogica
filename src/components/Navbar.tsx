@@ -1,7 +1,7 @@
 import React from 'react';
 import { Building2, LogOut, PlusCircle, ListOrdered, Repeat, TestTube2, LayoutGrid } from 'lucide-react';
 
-export type AppView = 'form' | 'expenses_overview' | 'pending_recurrent' | 'daily_liquidation' | 'recurrence_control' | 'whatsapp_reminders' | 'batch_import' | 'pdf_launch' | 'folha_pagamento' | 'relatorio_taxa_extra' | 'relatorio_fundo_reserva' | 'relatorio_saldos_atuais' | 'relatorios' | 'despesas_mes_atual' | 'list_all' | 'list_avulsas' | 'list_recorrentes' | 'test_condominios' | 'debug_proxy';
+export type AppView = 'form' | 'expenses_overview' | 'pending_recurrent' | 'daily_liquidation' | 'recurrence_control' | 'lembretes' | 'inscricoes_consumo' | 'whatsapp_reminders' | 'batch_import' | 'pdf_launch' | 'folha_pagamento' | 'relatorio_taxa_extra' | 'relatorio_fundo_reserva' | 'relatorio_saldos_atuais' | 'relatorios' | 'despesas_mes_atual' | 'list_all' | 'list_avulsas' | 'list_recorrentes' | 'test_condominios' | 'debug_proxy';
 
 interface NavbarProps {
   userEmail: string;

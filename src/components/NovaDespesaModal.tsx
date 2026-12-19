@@ -66,7 +66,7 @@ export const NovaDespesaModal: React.FC<NovaDespesaModalProps> = ({
         }
       }}
     >
-      <div className="bg-white rounded-xl border border-slate-200 shadow-2xl w-full max-w-4xl h-[94vh] sm:h-[90vh] flex flex-col overflow-hidden animate-in zoom-in-95 fade-in duration-150">
+      <div className="bg-white rounded-xl border border-slate-200 shadow-2xl w-full max-w-4xl h-[94vh] sm:h-[90vh] flex flex-col overflow-clip animate-in zoom-in-95 fade-in duration-150">
         <ExpenseForm
           modalMode
           installmentMode={mode === 'installment'}

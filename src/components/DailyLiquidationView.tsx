@@ -18,6 +18,7 @@ import {
   SlidersHorizontal,
   Clock,
   ListChecks,
+  Trash2,
 } from 'lucide-react';
 import {
   CondominioItem,
@@ -30,6 +31,7 @@ import {
   resolveGrupoSaldo,
 } from '../types';
 import {
+  deleteDespesa,
   fetchContasBancarias,
   fetchDespesas,
   fetchDespesasPendentesLiquidacaoDiaria,
@@ -635,6 +637,20 @@ export const DailyLiquidationView: React.FC<DailyLiquidationViewProps> = ({
   // Modal individual (reaproveita LiquidarDespesaModal com data pré-preenchida e pré-verificação estrita)
   const [singleModalItem, setSingleModalItem] = useState<LiquidacaoDiariaItem | null>(null);
 
+  // Exclusão individual e em lote (com confirmação)
+  const [confirmDeleteItem, setConfirmDeleteItem] = useState<LiquidacaoDiariaItem | null>(null);
+  const [singleDeleting, setSingleDeleting] = useState<boolean>(false);
+  const [singleDeleteError, setSingleDeleteError] = useState<string | null>(null);
+
+  const [bulkDeleteModalOpen, setBulkDeleteModalOpen] = useState<boolean>(false);
+  const [bulkDeleting, setBulkDeleting] = useState<boolean>(false);
+  const [bulkDeleteProgress, setBulkDeleteProgress] = useState<{
+    done: number;
+    total: number;
+    currentLabel: string;
+  } | null>(null);
+  const [bulkDeleteErrors, setBulkDeleteErrors] = useState<string[]>([]);
+
   // Modal de Auditoria em Lote (3 fases)
   const [auditModal, setAuditModal] = useState<AuditLiquidationModalState>({
     isOpen: false,
@@ -937,6 +953,100 @@ export const DailyLiquidationView: React.FC<DailyLiquidationViewProps> = ({
     },
     [cacheKey, onDataMutated]
   );
+
+  // Exclusão individual confirmada na Superlógica
+  const handleConfirmSingleDelete = async () => {
+    if (!confirmDeleteItem || singleDeleting) return;
+    const target = confirmDeleteItem;
+    setSingleDeleting(true);
+    setSingleDeleteError(null);
+
+    try {
+      const res = await deleteDespesa(sessionToken, target.idDespesa, target.idParcela, {
+        idCondominio: target.idCondominio,
+        vencimento: target.vencimento,
+        dataDespesa: target.despesa?.dataDespesa,
+        liquidada: false,
+        raw: target.despesa?.raw,
+      });
+
+      if (!res.success) {
+        setSingleDeleteError(res.error || 'Não foi possível excluir a despesa na Superlógica.');
+        return;
+      }
+
+      setConfirmDeleteItem(null);
+      removeConfirmedItemsLocally(new Set([target.uid]), [target.idCondominio]);
+    } catch (err: any) {
+      setSingleDeleteError(err?.message || 'Erro inesperado ao excluir despesa.');
+    } finally {
+      setSingleDeleting(false);
+    }
+  };
+
+  // Exclusão em lote confirmada na Superlógica
+  const handleConfirmBulkDelete = async () => {
+    if (bulkDeleting || selectedItems.length === 0) return;
+    const targets = [...selectedItems];
+    setBulkDeleting(true);
+    setBulkDeleteErrors([]);
+    setBulkDeleteProgress({ done: 0, total: targets.length, currentLabel: targets[0]?.fornecedor || '' });
+
+    const confirmedUids = new Set<string>();
+    const affectedCondos = new Set<string>();
+    const errors: string[] = [];
+
+    for (let i = 0; i < targets.length; i++) {
+      const item = targets[i];
+      setBulkDeleteProgress({
+        done: i,
+        total: targets.length,
+        currentLabel: `${item.condominioNome} · ${item.fornecedor}`,
+      });
+      try {
+        const res = await deleteDespesa(sessionToken, item.idDespesa, item.idParcela, {
+          idCondominio: item.idCondominio,
+          vencimento: item.vencimento,
+          dataDespesa: item.despesa?.dataDespesa,
+          liquidada: false,
+          raw: item.despesa?.raw,
+        });
+        if (res.success) {
+          confirmedUids.add(item.uid);
+          affectedCondos.add(item.idCondominio);
+        } else {
+          errors.push(
+            `${item.condominioNome} — ${item.fornecedor} (${formatCurrency(item.valor)}): ${
+              res.error || 'Erro ao excluir.'
+            }`
+          );
+        }
+      } catch (err: any) {
+        errors.push(
+          `${item.condominioNome} — ${item.fornecedor} (${formatCurrency(item.valor)}): ${
+            err?.message || 'Erro inesperado.'
+          }`
+        );
+      }
+      setBulkDeleteProgress({
+        done: i + 1,
+        total: targets.length,
+        currentLabel: `${item.condominioNome} · ${item.fornecedor}`,
+      });
+    }
+
+    if (confirmedUids.size > 0) {
+      removeConfirmedItemsLocally(confirmedUids, Array.from(affectedCondos));
+    }
+
+    setBulkDeleting(false);
+    if (errors.length === 0) {
+      setBulkDeleteModalOpen(false);
+      setBulkDeleteProgress(null);
+    } else {
+      setBulkDeleteErrors(errors);
+    }
+  };
 
   const openBatchMarkModal = () => {
     setBatchMarkSummary(null);
@@ -2359,26 +2469,41 @@ export const DailyLiquidationView: React.FC<DailyLiquidationViewProps> = ({
                             </div>
                           </td>
 
-                          {/* Ação (Extrema Direita) */}
+                          {/* Ação (Extrema Direita): Liquidar + Excluir */}
                           <td className="py-3 pl-3 pr-4 align-middle text-right whitespace-nowrap">
-                            {item.canLiquidate ? (
+                            <div className="inline-flex items-center justify-end gap-1.5">
+                              {item.canLiquidate ? (
+                                <button
+                                  type="button"
+                                  onClick={() => setSingleModalItem(item)}
+                                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg bg-[#2563EB] hover:bg-blue-700 text-white shadow-2xs transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                                >
+                                  <CheckCircle2 className="w-3.5 h-3.5" />
+                                  <span>Liquidar</span>
+                                </button>
+                              ) : (
+                                <span
+                                  className="text-xs text-slate-400 inline-flex items-center gap-1"
+                                  title={item.blockedReason}
+                                >
+                                  <Lock className="w-3.5 h-3.5" />
+                                  <span>Bloqueado</span>
+                                </span>
+                              )}
+
                               <button
                                 type="button"
-                                onClick={() => setSingleModalItem(item)}
-                                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg bg-[#2563EB] hover:bg-blue-700 text-white shadow-2xs transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                                onClick={() => {
+                                  setSingleDeleteError(null);
+                                  setConfirmDeleteItem(item);
+                                }}
+                                title="Excluir despesa"
+                                aria-label={`Excluir despesa ${item.fornecedor}`}
+                                className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 transition-colors cursor-pointer shrink-0"
                               >
-                                <CheckCircle2 className="w-3.5 h-3.5" />
-                                <span>Liquidar</span>
+                                <Trash2 className="w-4 h-4" />
                               </button>
-                            ) : (
-                              <span
-                                className="text-xs text-slate-400 inline-flex items-center gap-1"
-                                title={item.blockedReason}
-                              >
-                                <Lock className="w-3.5 h-3.5" />
-                                <span>Bloqueado</span>
-                              </span>
-                            )}
+                            </div>
                           </td>
                         </tr>
                       );
@@ -2387,6 +2512,58 @@ export const DailyLiquidationView: React.FC<DailyLiquidationViewProps> = ({
                 ))}
               </tbody>
             </table>
+          </div>
+        )}
+
+        {/* Barra discreta de ações em lote no final da página (mesmo layout de Despesas) */}
+        {!loading && !apiError && displayedItems.length > 0 && selectedItems.length > 0 && (
+          <div className="px-4 sm:px-5 py-2.5 bg-slate-50/90 border-t border-slate-200 flex flex-wrap items-center justify-between gap-2.5 text-xs">
+            <div className="flex items-center gap-2 text-slate-600 tabular-nums">
+              <span>
+                <strong className="font-semibold text-slate-800">
+                  {selectedItems.length}
+                </strong>{' '}
+                {selectedItems.length === 1 ? 'selecionado' : 'selecionados'}
+              </span>
+              <span className="text-slate-300" aria-hidden="true">·</span>
+              <span className="font-medium text-slate-700">
+                {formatCurrency(selectedTotalValue)}
+              </span>
+              <button
+                type="button"
+                onClick={() => setSelectedUids(new Set())}
+                className="ml-1 text-slate-500 hover:text-slate-800 underline underline-offset-2 cursor-pointer"
+              >
+                Limpar
+              </button>
+            </div>
+
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => openBatchAuditModal(selectedItems)}
+                className="px-3 py-1.5 rounded-lg text-xs font-medium bg-white border border-slate-200 text-slate-700 hover:bg-emerald-50 hover:text-emerald-800 hover:border-emerald-200 inline-flex items-center gap-1.5 transition-colors cursor-pointer"
+              >
+                <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" />
+                <span>Liquidar selecionados</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setBulkDeleteErrors([]);
+                  setBulkDeleteProgress(null);
+                  setBulkDeleteModalOpen(true);
+                }}
+                title={`Excluir ${selectedItems.length} ${
+                  selectedItems.length === 1 ? 'item selecionado' : 'itens selecionados'
+                }`}
+                className="px-3 py-1.5 rounded-lg text-xs font-medium bg-white border border-slate-200 text-slate-700 hover:bg-rose-50 hover:text-rose-700 hover:border-rose-200 inline-flex items-center gap-1.5 transition-colors cursor-pointer"
+              >
+                <Trash2 className="w-3.5 h-3.5 text-rose-600" />
+                <span>Excluir selecionados</span>
+              </button>
+            </div>
           </div>
         )}
       </section>
@@ -3320,6 +3497,164 @@ export const DailyLiquidationView: React.FC<DailyLiquidationViewProps> = ({
                     Concluir
                   </button>
                 </>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Modal de Confirmação de Exclusão Individual */}
+      {confirmDeleteItem && (
+        <div
+          className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4"
+          onClick={() => {
+            if (!singleDeleting) {
+              setConfirmDeleteItem(null);
+              setSingleDeleteError(null);
+            }
+          }}
+        >
+          <div
+            className="bg-white rounded-2xl max-w-sm w-full p-5 shadow-2xl border border-slate-200 animate-in fade-in zoom-in-95 duration-150"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex flex-col items-center text-center space-y-2.5">
+              <div className="w-12 h-12 bg-rose-100 rounded-full flex items-center justify-center mb-1">
+                <Trash2 className="w-6 h-6 text-rose-600" />
+              </div>
+              <h3 className="text-base font-bold text-slate-900">Excluir Despesa</h3>
+              <p className="text-xs text-slate-600 leading-relaxed">
+                Tem certeza de que deseja excluir esta despesa na Superlógica? Esta ação não poderá ser desfeita.
+              </p>
+              <div className="w-full mt-1 px-3 py-2.5 rounded-xl bg-slate-50 border border-slate-200 text-left text-xs space-y-0.5">
+                <p className="font-semibold text-slate-900 truncate">{confirmDeleteItem.fornecedor}</p>
+                <p className="text-[11px] text-slate-500 truncate">{confirmDeleteItem.condominioNome}</p>
+                <p className="text-[11px] text-slate-600 tabular-nums">
+                  Venc. {formatIsoToBr(confirmDeleteItem.vencimento)} ·{' '}
+                  <strong className="text-slate-900">{formatCurrency(confirmDeleteItem.valor)}</strong>
+                </p>
+              </div>
+              {singleDeleteError && (
+                <div className="w-full px-3 py-2 rounded-lg bg-rose-50 border border-rose-200 text-xs text-rose-700 text-left">
+                  {singleDeleteError}
+                </div>
+              )}
+            </div>
+
+            <div className="flex gap-3 mt-5">
+              <button
+                type="button"
+                disabled={singleDeleting}
+                onClick={() => {
+                  setConfirmDeleteItem(null);
+                  setSingleDeleteError(null);
+                }}
+                className="flex-1 px-4 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-semibold rounded-xl transition-colors cursor-pointer disabled:opacity-50"
+              >
+                Cancelar
+              </button>
+              <button
+                type="button"
+                disabled={singleDeleting}
+                onClick={handleConfirmSingleDelete}
+                className="flex-1 px-4 py-2 bg-rose-600 hover:bg-rose-700 text-white text-xs font-semibold rounded-xl transition-colors inline-flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50"
+              >
+                {singleDeleting ? (
+                  <>
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    <span>Excluindo...</span>
+                  </>
+                ) : (
+                  <span>Excluir</span>
+                )}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Modal de Confirmação de Exclusão em Lote */}
+      {bulkDeleteModalOpen && (
+        <div
+          className="fixed inset-0 z-50 bg-black/50 backdrop-blur-xs flex items-center justify-center p-4"
+          onClick={() => {
+            if (!bulkDeleting) setBulkDeleteModalOpen(false);
+          }}
+        >
+          <div
+            className="bg-white rounded-2xl max-w-md w-full p-5 shadow-2xl border border-slate-200 animate-in fade-in zoom-in-95 duration-150"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-start gap-3">
+              <div className="w-10 h-10 bg-rose-50 border border-rose-100 rounded-xl flex items-center justify-center shrink-0">
+                <Trash2 className="w-5 h-5 text-rose-600" />
+              </div>
+              <div className="min-w-0">
+                <h3 className="text-base font-semibold text-slate-900">
+                  Excluir despesas selecionadas
+                </h3>
+                <p className="text-xs text-slate-600 mt-1 leading-relaxed">
+                  Confirma a exclusão de{' '}
+                  <strong className="text-slate-900">
+                    {selectedItems.length}{' '}
+                    {selectedItems.length === 1 ? 'despesa' : 'despesas'}
+                  </strong>{' '}
+                  ({formatCurrency(selectedTotalValue)}) em {selectedCondosCount}{' '}
+                  {selectedCondosCount === 1 ? 'condomínio' : 'condomínios'} na Superlógica? Esta
+                  ação não poderá ser desfeita.
+                </p>
+              </div>
+            </div>
+
+            {bulkDeleteProgress && (
+              <div className="mt-3.5 text-xs text-slate-600 flex items-center gap-2 tabular-nums">
+                {bulkDeleting && <Loader2 className="w-3.5 h-3.5 animate-spin text-rose-600 shrink-0" />}
+                <span className="truncate">
+                  Excluindo {bulkDeleteProgress.done} de {bulkDeleteProgress.total}
+                  {bulkDeleteProgress.currentLabel ? ` — ${bulkDeleteProgress.currentLabel}` : ''}...
+                </span>
+              </div>
+            )}
+
+            {bulkDeleteErrors.length > 0 && (
+              <div className="mt-3.5 max-h-36 overflow-y-auto px-3 py-2.5 rounded-xl bg-rose-50 border border-rose-200 text-xs text-rose-800 space-y-1">
+                <p className="font-semibold">Não foi possível excluir alguns itens:</p>
+                {bulkDeleteErrors.map((errMsg, idx) => (
+                  <p key={idx} className="text-[11px] leading-snug">
+                    • {errMsg}
+                  </p>
+                ))}
+              </div>
+            )}
+
+            <div className="flex items-center justify-end gap-2.5 mt-5">
+              <button
+                type="button"
+                disabled={bulkDeleting}
+                onClick={() => setBulkDeleteModalOpen(false)}
+                className="px-4 py-2 text-xs font-semibold text-slate-600 hover:bg-slate-100 rounded-xl transition-colors cursor-pointer disabled:opacity-50"
+              >
+                {bulkDeleteErrors.length > 0 ? 'Fechar' : 'Cancelar'}
+              </button>
+              {selectedItems.length > 0 && (
+                <button
+                  type="button"
+                  disabled={bulkDeleting}
+                  onClick={handleConfirmBulkDelete}
+                  className="px-4 py-2 text-xs font-semibold bg-rose-600 hover:bg-rose-700 text-white rounded-xl transition-colors inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                >
+                  {bulkDeleting ? (
+                    <>
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      <span>Excluindo...</span>
+                    </>
+                  ) : (
+                    <>
+                      <Trash2 className="w-3.5 h-3.5" />
+                      <span>Confirmar Exclusão ({selectedItems.length})</span>
+                    </>
+                  )}
+                </button>
               )}
             </div>
           </div>

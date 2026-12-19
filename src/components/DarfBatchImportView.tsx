@@ -50,6 +50,7 @@ import {
   PersonaSqlRelatorio,
   formatMoedaBr,
   normalizarPeriodoApuracao,
+  isReferenciaDecimoTerceiro,
   detectarDuplicidadesCondominio,
 } from '../lib/darfParser';
 import {
@@ -78,6 +79,9 @@ const normalizeDateToIso = (raw?: string): string => {
 };
 
 const round2 = (v: number) => Math.round(v * 100) / 100;
+
+const getComplementoDarf = (periodoApuracao?: string): string =>
+  isReferenciaDecimoTerceiro(periodoApuracao) ? '13º Salário' : '';
 
 export interface ApropriacaoCalculada {
   codigoConta: string;
@@ -492,6 +496,8 @@ export const DarfBatchImportView: React.FC<DarfBatchImportViewProps> = ({
   };
 
   const handleSaveEditDoc = (docId: string) => {
+    const periodoEditado = editPeriodo.trim();
+    const periodoNormalizado = periodoEditado ? normalizarPeriodoApuracao(periodoEditado) : '';
     setDarfs((prev) =>
       prev.map((d) =>
         d.id === docId
@@ -499,7 +505,7 @@ export const DarfBatchImportView: React.FC<DarfBatchImportViewProps> = ({
               ...d,
               dataVencimento: editVencimento.trim() || d.dataVencimento,
               dataEmissao: editEmissao.trim() || d.dataEmissao,
-              periodoApuracao: editPeriodo.trim() || d.periodoApuracao,
+              periodoApuracao: periodoNormalizado || d.periodoApuracao,
             }
           : d
       )
@@ -761,13 +767,14 @@ export const DarfBatchImportView: React.FC<DarfBatchImportViewProps> = ({
       }));
 
       try {
+        const complementoDarf = getComplementoDarf(doc.periodoApuracao);
         const apropriacoesCalc = calcularApropriacoesDarf(doc);
         const apropriacoesPayload: ApropriacaoInputItem[] = apropriacoesCalc
           .filter((a) => a.valor > 0)
           .map((a) => ({
             conta: a.codigoConta,
             descricao: a.nomeConta,
-            complemento: '',
+            complemento: complementoDarf,
             valor: round2(a.valor),
             idGrupoSaldo: '1',
             grupoSaldo: 'Ordinário',
@@ -808,7 +815,7 @@ export const DarfBatchImportView: React.FC<DarfBatchImportViewProps> = ({
           ID_PLANODECONTAS_PLC: primaryAp.conta,
           ST_CONTA_CONT: primaryAp.conta,
           ST_DESCRICAO_CONT: primaryAp.descricao || primaryAp.conta,
-          ST_DESCRICAO_DES: '',
+          ST_DESCRICAO_DES: complementoDarf,
           ID_GRUPOSALDO_GS: '1',
           ST_NOMEGRUPOSALDO_GS: 'Ordinário',
           ST_NOME_CON: fornecedorFinal,
@@ -947,6 +954,8 @@ export const DarfBatchImportView: React.FC<DarfBatchImportViewProps> = ({
       );
       const shouldLiquidar = cadastrarComLiquidacao && (!isListaNegra || liquidarListaNegra);
 
+      const complementoDarf = getComplementoDarf(doc.periodoApuracao);
+
       apropriacoes.forEach((aprop) => {
         const rowObj: Record<string, any> = {
           'Condomínio *': condFormatado,
@@ -956,9 +965,9 @@ export const DarfBatchImportView: React.FC<DarfBatchImportViewProps> = ({
           Favorecido: fornecedorFinal,
           'Conta_Categoria *': aprop.codigoConta,
           'Valor *': aprop.valor,
-          Complemento: '',
+          Complemento: complementoDarf,
           Tipo_de_Documento: 'Outros',
-          Numero_Documento: doc.periodoApuracao || '09/2026',
+          Numero_Documento: doc.periodoApuracao || '',
           Forma_de_Pagamento: formaPagNome,
           Agrupador_Despesa: grupoDespesaNome,
         };
@@ -2031,6 +2040,11 @@ export const DarfBatchImportView: React.FC<DarfBatchImportViewProps> = ({
                               )}
                               {doc.periodoApuracao && (
                                 <span>Ref/PA: <strong>{doc.periodoApuracao}</strong></span>
+                              )}
+                              {isReferenciaDecimoTerceiro(doc.periodoApuracao) && (
+                                <span className="text-indigo-700 font-medium">
+                                  Complemento: <strong>13º Salário</strong>
+                                </span>
                               )}
                               {doc.dataEmissao && (
                                 <span>Emissão: <strong>{doc.dataEmissao}</strong></span>

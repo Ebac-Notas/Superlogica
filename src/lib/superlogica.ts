@@ -1,4 +1,5 @@
 import { getEdgeFunctionUrl, DEFAULT_SUPABASE_ANON_KEY } from './supabase';
+import { queuedSuperlogicaFetch as fetch } from './superlogicaQueue';
 
 function getSuperlogicaHeaders(accessToken?: string) {
   const headers: Record<string, string> = {
@@ -1610,10 +1611,13 @@ export async function submitDespesa(
   const flRec = payload.FL_RECORRENTE_DES !== undefined ? String(payload.FL_RECORRENTE_DES) : '-1';
   const flRecManual = flRec === '1' || flRec === '2' ? '1' : '0';
 
-  let idContato = String(payload.ID_CONTATO_CON || payload.ID_FAVORECIDO_CON || '').trim();
-  let idFavorecido = String(payload.ID_FAVORECIDO_CON || payload.ID_CONTATO_CON || '').trim();
+  let idContato = String(payload.ID_CONTATO_CON || '').trim();
+  let idFavorecido = String(payload.ID_FAVORECIDO_CON || '').trim();
   const cpfCnpjFornecedor = String(payload.ST_CPF_CON || payload.ST_CNPJ_CON || '').trim();
   const nomeRecebedor = String(payload.ST_NOMERECEBEDOR_FAV || fornecedor).trim();
+  const isDistinctRecebedor =
+    Boolean(nomeRecebedor) &&
+    nomeRecebedor.trim().toLowerCase() !== fornecedor.trim().toLowerCase();
   const parcelasList = Array.isArray(payload.parcelas) && payload.parcelas.length > 0 ? payload.parcelas : null;
   const numParcelas = parcelasList
     ? String(parcelasList.length)
@@ -1636,11 +1640,31 @@ export async function submitDespesa(
       );
       if (resolvedId && !isTempLocalFavorecidoId(resolvedId)) {
         idContato = resolvedId;
-        idFavorecido = resolvedId;
       }
     } catch (favErr) {
-      console.warn('[submitDespesa] Auto-resolução do favorecido:', favErr);
+      console.warn('[submitDespesa] Auto-resolução do fornecedor:', favErr);
     }
+  }
+
+  // Se for reembolso (favorecido diferente do fornecedor) sem ID_FAVORECIDO_CON explícito, tenta resolver o ID do recebedor
+  if ((!idFavorecido || isTempLocalFavorecidoId(idFavorecido)) && isDistinctRecebedor) {
+    try {
+      const resolvedFavId = await resolveOrCreateFavorecidoId(
+        accessToken,
+        String(payload.ID_CONDOMINIO_COND).trim(),
+        nomeRecebedor,
+        formaPag
+      );
+      if (resolvedFavId && !isTempLocalFavorecidoId(resolvedFavId)) {
+        idFavorecido = resolvedFavId;
+      }
+    } catch (favErr) {
+      console.warn('[submitDespesa] Auto-resolução do favorecido (reembolso):', favErr);
+    }
+  }
+
+  if (!idFavorecido || isTempLocalFavorecidoId(idFavorecido)) {
+    idFavorecido = idContato;
   }
 
   const firstParcelaVencSource = parcelasList?.[0]?.vencimento || payload.DT_VENCIMENTO_DES;
@@ -2461,6 +2485,21 @@ export async function submitDespesa(
         }
       }
     }
+
+    // Reconciliação automática (em segundo plano e agrupada) dos lembretes deste condomínio no Supabase
+    const vencIsoForReminder =
+      normalizeSuperlogicaDateToIso(payload.DT_VENCIMENTO_DES) ||
+      normalizeSuperlogicaDateToIso(payload.DT_DESPESA_DES);
+    const compForReminder = vencIsoForReminder ? vencIsoForReminder.slice(0, 7) : undefined;
+    void import('./lembretesService')
+      .then((mod) =>
+        mod.scheduleCondominioLembretesReconcile(
+          accessToken,
+          String(payload.ID_CONDOMINIO_COND).trim(),
+          compForReminder
+        )
+      )
+      .catch(() => {});
 
     return { success: true, data };
   } catch (err: any) {
@@ -3921,6 +3960,8 @@ export interface FetchDespesasOptions {
   signal?: AbortSignal;
   condominiosList?: CondominioItem[];
   onProgress?: (processed: number, total: number) => void;
+  onPartialData?: (despesas: DespesaItem[]) => void;
+  skipLiquidatedFallback?: boolean;
 }
 
 export async function fetchDespesas(
@@ -3936,8 +3977,9 @@ export async function fetchDespesas(
     cleanCondoParam === '0' ||
     cleanCondoParam.toLowerCase() === 'todos';
 
-  // Modo "Todos os Condomínios": a API /despesas/index da Superlógica exige idCondominio específico
-  // para retornar a listagem completa; portanto consultamos todos os condomínios válidos em lotes controlados.
+  // Modo "Todos os Condomínios": usa processamento em lote server-side na Edge Function
+  // (POST ?acao=despesas_lote, 8 condomínios por requisição) com fallback automático para Worker Pool contínuo,
+  // envio progressivo à UI (onPartialData) e ordenação estrita por Condomínio -> Vencimento.
   if (isAllCondominios) {
     let targetCondos = (opts.condominiosList || []).filter((c) => isPositiveNumericId(c.id));
     if (targetCondos.length === 0) {
@@ -3953,7 +3995,16 @@ export async function fetchDespesas(
       return { despesas: [], totalFound: 0, error: 'Nenhum condomínio válido encontrado para consulta geral.' };
     }
 
-    const totalCondos = targetCondos.length;
+    const sortedCondos = sortCondominiosByClientCode(targetCondos);
+    const totalCondos = sortedCondos.length;
+    const condoOrderIndex = new Map<string, number>();
+    const condoNameById = new Map<string, string>();
+    sortedCondos.forEach((c, idx) => {
+      const cid = String(c.id).trim();
+      condoOrderIndex.set(cid, idx);
+      condoNameById.set(cid, (c.nome || `Condomínio #${cid}`).trim());
+    });
+
     let processed = 0;
     opts.onProgress?.(0, totalCondos);
 
@@ -3961,59 +4012,262 @@ export async function fetchDespesas(
     const aggregated: DespesaItem[] = [];
     let lastError: string | undefined;
 
+    const requestedSomentePendentes = opts.somentePendentes !== undefined ? String(opts.somentePendentes) : '0';
+    const requestedComStatus = opts.comStatus || (requestedSomentePendentes === '1' ? 'pendentes' : 'todas');
+    const requestedFiltrarPor = opts.filtrarpor || 'vencimento';
+    const dtInicioApi = formatToSuperlogicaApiDate(opts.dtInicio);
+    const dtFimApi = formatToSuperlogicaApiDate(opts.dtFim);
+    const baseUrl = getEdgeFunctionUrl();
+
+    const sortAggregatedByCondoAndDueDate = (list: DespesaItem[]) => {
+      list.sort((a, b) => {
+        const idA = String(a.idCondominio || '').trim();
+        const idB = String(b.idCondominio || '').trim();
+        const rankA = condoOrderIndex.has(idA) ? condoOrderIndex.get(idA)! : Number.MAX_SAFE_INTEGER;
+        const rankB = condoOrderIndex.has(idB) ? condoOrderIndex.get(idB)! : Number.MAX_SAFE_INTEGER;
+        if (rankA !== rankB) return rankA - rankB;
+
+        if (idA !== idB) {
+          const nameA = condoNameById.get(idA) || idA;
+          const nameB = condoNameById.get(idB) || idB;
+          const nameCmp = nameA.localeCompare(nameB, 'pt-BR', { numeric: true, sensitivity: 'base' });
+          if (nameCmp !== 0) return nameCmp;
+        }
+
+        const vencA = normalizeSuperlogicaDateToIso(a.vencimento) || '9999-99-99';
+        const vencB = normalizeSuperlogicaDateToIso(b.vencimento) || '9999-99-99';
+        if (vencA !== vencB) return vencA.localeCompare(vencB);
+
+        return (a.fornecedor || '').localeCompare(b.fornecedor || '', 'pt-BR', { sensitivity: 'base' });
+      });
+    };
+
+    const appendDespesasForCondo = (condoId: string, list: DespesaItem[]) => {
+      for (const item of list) {
+        const resolvedCondoId = isPositiveNumericId(item.idCondominio)
+          ? String(item.idCondominio).trim()
+          : condoId;
+        const uniqueKey = `${resolvedCondoId}::${item.idParcela || item.idDespesa || item.id}`;
+        if (!seen.has(uniqueKey)) {
+          seen.add(uniqueKey);
+          aggregated.push({
+            ...item,
+            idCondominio: resolvedCondoId,
+          });
+        }
+      }
+    };
+
+    const emitPartialSnapshot = () => {
+      if (opts.signal?.aborted || !opts.onPartialData) return;
+      sortAggregatedByCondoAndDueDate(aggregated);
+      opts.onPartialData([...aggregated]);
+    };
+
     const singleCondoOpts: FetchDespesasOptions = {
       ...opts,
       condominiosList: undefined,
       onProgress: undefined,
+      onPartialData: undefined,
+      skipLiquidatedFallback: true,
     };
 
-    const CONCURRENCY = 4;
-    for (let i = 0; i < targetCondos.length; i += CONCURRENCY) {
-      if (opts.signal?.aborted) break;
-      const chunk = targetCondos.slice(i, i + CONCURRENCY);
-      const batchResults = await Promise.all(
-        chunk.map(async (condo) => {
-          const condoId = String(condo.id).trim();
-          try {
-            const res = await fetchDespesas(accessToken, condoId, singleCondoOpts);
-            return { condoId, res };
-          } catch (err: any) {
-            return {
-              condoId,
-              res: { despesas: [] as DespesaItem[], error: err?.message || 'Erro ao consultar condomínio.' },
-            };
-          } finally {
-            processed += 1;
-            if (!opts.signal?.aborted) {
-              opts.onProgress?.(processed, totalCondos);
-            }
-          }
-        })
-      );
-
-      if (opts.signal?.aborted) break;
-
-      for (const { condoId, res } of batchResults) {
+    const processCondoClient = async (condo: CondominioItem) => {
+      if (opts.signal?.aborted) return;
+      const condoId = String(condo.id).trim();
+      try {
+        const res = await fetchDespesas(accessToken, condoId, singleCondoOpts);
         if (res.error && (!res.despesas || res.despesas.length === 0)) {
           lastError = res.error;
         }
-        for (const item of res.despesas || []) {
-          const resolvedCondoId = isPositiveNumericId(item.idCondominio)
-            ? String(item.idCondominio).trim()
-            : condoId;
-          const uniqueKey = `${resolvedCondoId}::${item.idParcela || item.idDespesa || item.id}`;
-          if (!seen.has(uniqueKey)) {
-            seen.add(uniqueKey);
-            aggregated.push({
-              ...item,
-              idCondominio: resolvedCondoId,
-            });
+        appendDespesasForCondo(condoId, res.despesas || []);
+      } catch (err: any) {
+        if (err?.name !== 'AbortError') {
+          lastError = err?.message || 'Erro ao consultar condomínio.';
+        }
+      } finally {
+        processed += 1;
+        if (!opts.signal?.aborted) {
+          opts.onProgress?.(processed, totalCondos);
+        }
+      }
+    };
+
+    const callDespesasEdgeBatch = async (
+      batch: CondominioItem[]
+    ): Promise<{
+      supported: boolean;
+      items?: Array<{ idCondominio: string; condominioNome: string; rawItems: any[]; erro?: string }>;
+    }> => {
+      const res = await fetch(`${baseUrl}?acao=despesas_lote`, {
+        method: 'POST',
+        signal: opts.signal,
+        headers: getSuperlogicaHeaders(accessToken),
+        body: JSON.stringify({
+          acao: 'despesas_lote',
+          condominios: batch.map((c) => ({
+            id: String(c.id).trim(),
+            nome: (c.nome || `Condomínio #${c.id}`).trim(),
+          })),
+          ranges: [{ dtInicio: dtInicioApi, dtFim: dtFimApi }],
+          comStatus: requestedComStatus,
+          filtrarpor: requestedFiltrarPor,
+          comParcelas: '1',
+          ...(opts.pesquisa && opts.pesquisa.trim() ? { pesquisa: opts.pesquisa.trim() } : {}),
+        }),
+      });
+
+      const txt = await res.text();
+      let parsed: any = null;
+      try {
+        parsed = JSON.parse(txt);
+      } catch {
+        parsed = null;
+      }
+
+      if (
+        res.status === 404 ||
+        (res.status === 400 &&
+          (parsed?.code === 'INVALID_ACTION' || /não permitida/i.test(String(parsed?.error || ''))))
+      ) {
+        return { supported: false };
+      }
+      if (!res.ok || !parsed?.success || !Array.isArray(parsed?.items)) {
+        return { supported: true };
+      }
+      return { supported: true, items: parsed.items };
+    };
+
+    const ingestEdgeBatchResults = (
+      batch: CondominioItem[],
+      edgeItems: Array<{ idCondominio: string; condominioNome: string; rawItems: any[]; erro?: string }>
+    ) => {
+      const handledIds = new Set<string>();
+      for (const entry of edgeItems) {
+        const condoId = String(entry.idCondominio || '').trim();
+        handledIds.add(condoId);
+        if (entry.erro && (!entry.rawItems || entry.rawItems.length === 0)) {
+          lastError = entry.erro;
+        }
+        const rawArr = Array.isArray(entry.rawItems) ? entry.rawItems : [];
+        if (rawArr.length > 0) {
+          const parsedList: DespesaItem[] = [];
+          rawArr.forEach((raw: any, idx: number) => {
+            parsedList.push(...parseApiDespesaRaw(raw, condoId, idx));
+          });
+          const localSeen = new Set<string>();
+          const deduped: DespesaItem[] = [];
+          for (const item of parsedList) {
+            const k = `${String(item.idCondominio || condoId).trim()}::${item.idParcela || item.idDespesa || item.id}`;
+            if (!localSeen.has(k)) {
+              localSeen.add(k);
+              deduped.push(item);
+            }
+          }
+          enrichSiblingParcelas(deduped);
+          appendDespesasForCondo(condoId, deduped);
+        }
+        processed += 1;
+        if (!opts.signal?.aborted) {
+          opts.onProgress?.(processed, totalCondos);
+        }
+      }
+
+      // Garante contagem consistente se a Edge Function omitir algum condomínio vazio do array
+      for (const c of batch) {
+        const cid = String(c.id).trim();
+        if (!handledIds.has(cid)) {
+          processed += 1;
+          if (!opts.signal?.aborted) {
+            opts.onProgress?.(processed, totalCondos);
           }
         }
       }
+
+      emitPartialSnapshot();
+    };
+
+    let remainingCondos = [...sortedCondos];
+
+    // 1. Tenta lote server-side na Edge Function (POST ?acao=despesas_lote) quando há múltiplos condomínios e período definido
+    if (remainingCondos.length > 1 && dtInicioApi && dtFimApi && !opts.signal?.aborted) {
+      const EDGE_BATCH_SIZE = 8;
+      const firstBatch = remainingCondos.slice(0, EDGE_BATCH_SIZE);
+      try {
+        const probe = await callDespesasEdgeBatch(firstBatch);
+        if (opts.signal?.aborted) {
+          return { despesas: [], totalFound: 0 };
+        }
+        if (probe.supported && probe.items) {
+          ingestEdgeBatchResults(firstBatch, probe.items);
+          remainingCondos = remainingCondos.slice(EDGE_BATCH_SIZE);
+
+          const chunks: CondominioItem[][] = [];
+          for (let i = 0; i < remainingCondos.length; i += EDGE_BATCH_SIZE) {
+            chunks.push(remainingCondos.slice(i, i + EDGE_BATCH_SIZE));
+          }
+
+          let chunkCursor = 0;
+          const batchWorkers = Math.min(3, chunks.length);
+          const batchWorker = async () => {
+            while (!opts.signal?.aborted) {
+              const idx = chunkCursor++;
+              if (idx >= chunks.length) break;
+              const batch = chunks[idx];
+              try {
+                const res = await callDespesasEdgeBatch(batch);
+                if (opts.signal?.aborted) break;
+                if (res.items) {
+                  ingestEdgeBatchResults(batch, res.items);
+                } else {
+                  for (const c of batch) {
+                    if (opts.signal?.aborted) break;
+                    await processCondoClient(c);
+                  }
+                  emitPartialSnapshot();
+                }
+              } catch (err: any) {
+                if (err?.name === 'AbortError' || opts.signal?.aborted) break;
+                for (const c of batch) {
+                  if (opts.signal?.aborted) break;
+                  await processCondoClient(c);
+                }
+                emitPartialSnapshot();
+              }
+            }
+          };
+          await Promise.all(Array.from({ length: batchWorkers }, () => batchWorker()));
+          remainingCondos = [];
+        }
+      } catch (err: any) {
+        if (err?.name === 'AbortError' || opts.signal?.aborted) {
+          return { despesas: [], totalFound: 0 };
+        }
+        // Fallback transparente para Worker Pool contínuo no cliente
+      }
     }
 
-    aggregated.sort((a, b) => new Date(b.vencimento).getTime() - new Date(a.vencimento).getTime());
+    // 2. Fallback automático: Worker Pool contínuo sem barreira de lotes fixos (controlado pela fila global)
+    if (remainingCondos.length > 0 && !opts.signal?.aborted) {
+      const workerCount = Math.max(1, Math.min(6, remainingCondos.length));
+      let cursor = 0;
+      let completedSinceEmit = 0;
+      const worker = async () => {
+        while (!opts.signal?.aborted) {
+          const idx = cursor++;
+          if (idx >= remainingCondos.length) break;
+          await processCondoClient(remainingCondos[idx]);
+          completedSinceEmit += 1;
+          if (completedSinceEmit >= 4) {
+            completedSinceEmit = 0;
+            emitPartialSnapshot();
+          }
+        }
+      };
+      await Promise.all(Array.from({ length: workerCount }, () => worker()));
+    }
+
+    sortAggregatedByCondoAndDueDate(aggregated);
     console.log(
       `[Superlógica Despesas] Consulta consolidada concluída (${processed}/${totalCondos} condomínios): ${aggregated.length} despesas carregadas.`
     );
@@ -4162,7 +4416,7 @@ export async function fetchDespesas(
     if (primaryResult.error) fetchError = primaryResult.error;
 
     // 2. If user requested 'todas', also fetch 'liquidadas' to ensure complete coverage in case API requires explicit flag
-    if (comStatus === 'todas' && !opts.signal?.aborted) {
+    if (comStatus === 'todas' && !opts.skipLiquidatedFallback && !opts.signal?.aborted) {
       const parsedSoFar: DespesaItem[] = [];
       allApiItems.forEach((raw: any, idx: number) => {
         parsedSoFar.push(...parseApiDespesaRaw(raw, idCondominio, idx));
@@ -4506,6 +4760,8 @@ function suppliersMatchStrictly(expected?: string, actual?: string): boolean {
  * - Após escrita sem erro, reconsulta fetchDespesaDetalhe para confirmar que fl_recorrente_des
  *   realmente mudou no banco da Superlógica.
  */
+let preferredRecorrenciaWriteAction: 'despesas/postrecorrente' | 'despesas/putrecorrente' | null = null;
+
 async function applyDespesaRecorrenciaOnApi(
   accessToken: string,
   idCondominio: string,
@@ -4607,7 +4863,7 @@ async function applyDespesaRecorrenciaOnApi(
   }
 
   const validParc = isPositiveNumericId(cleanParc) ? cleanParc : '';
-  const attempts: Array<{ acao: string; body: Record<string, any> }> = [
+  const allAttempts: Array<{ acao: 'despesas/postrecorrente' | 'despesas/putrecorrente'; body: Record<string, any> }> = [
     {
       acao: 'despesas/postrecorrente',
       body: {
@@ -4631,6 +4887,10 @@ async function applyDespesaRecorrenciaOnApi(
       },
     },
   ];
+  const attempts =
+    preferredRecorrenciaWriteAction === 'despesas/putrecorrente'
+      ? [allAttempts[1], allAttempts[0]]
+      : allAttempts;
 
   let lastError: string | undefined;
   let lastVerified: string | undefined = initialFlRec;
@@ -4668,6 +4928,7 @@ async function applyDespesaRecorrenciaOnApi(
       const afterFlRec = afterCheck.flRec;
       lastVerified = afterFlRec;
       if (afterFlRec !== undefined && afterFlRec === targetFlRec) {
+        preferredRecorrenciaWriteAction = attempt.acao;
         return {
           applied: true,
           verifiedFlRec: afterFlRec,
@@ -5264,6 +5525,18 @@ export async function deleteDespesa(
 
     if (data?.status && (String(data.status).startsWith('4') || String(data.status).startsWith('5'))) {
        return { success: false, error: data.msg || data.error || data.description || 'Erro desconhecido da Superlógica' };
+    }
+
+    if (cleanCondoId && cleanCondoId !== '-1' && cleanCondoId !== '0') {
+      const delIsoForReminder =
+        parseClosingOrApiDateToIso(context?.vencimento) ||
+        parseClosingOrApiDateToIso(context?.dataDespesa);
+      const compForReminder = delIsoForReminder ? delIsoForReminder.slice(0, 7) : undefined;
+      void import('./lembretesService')
+        .then((mod) =>
+          mod.scheduleCondominioLembretesReconcile(accessToken, cleanCondoId, compForReminder)
+        )
+        .catch(() => {});
     }
 
     return { success: true };
@@ -6015,7 +6288,13 @@ export interface FetchDespesasRecorrentesOptions {
   contasMap?: Map<string, ContaAnalitica>;
   pastDespesas?: DespesaItem[];
   forceRefresh?: boolean;
+  signal?: AbortSignal;
+  onProgress?: (processed: number, total: number, currentCondominioNome: string) => void;
+  onPartialData?: (items: DespesaRecorrentePendente[]) => void;
 }
+
+let preferredRecorrenciaReadAction: 'despesas/despesasrecorrente' | 'despesasrecorrente' | null = null;
+let edgeRecorrentesBatchSupported: boolean | null = null;
 
 export function formatSuperlogicaDateParam(dateStr?: string): string {
   if (!dateStr) return '';
@@ -6063,15 +6342,20 @@ export async function fetchDespesasRecorrentesNaoLancadas(
     let hasMore = true;
     const maxPages = 10;
 
-    const actionCandidates = [
+    const baseCandidates: Array<'despesas/despesasrecorrente' | 'despesasrecorrente'> = [
       'despesas/despesasrecorrente',
       'despesasrecorrente',
     ];
+    const actionCandidates =
+      preferredRecorrenciaReadAction === 'despesasrecorrente'
+        ? [baseCandidates[1], baseCandidates[0]]
+        : baseCandidates;
 
-    while (hasMore && page <= maxPages) {
+    while (hasMore && page <= maxPages && !options.signal?.aborted) {
       let pageFetched = false;
 
       for (const action of actionCandidates) {
+        if (options.signal?.aborted) break;
         try {
           const queryParams = new URLSearchParams();
           queryParams.set('acao', action);
@@ -6088,6 +6372,7 @@ export async function fetchDespesasRecorrentesNaoLancadas(
             method: 'GET',
             cache: 'no-store',
             headers: getSuperlogicaHeaders(accessToken),
+            signal: options.signal,
           });
 
           if (!response.ok) continue;
@@ -6117,6 +6402,7 @@ export async function fetchDespesasRecorrentesNaoLancadas(
           }
 
           if (pageItems.length > 0) {
+            preferredRecorrenciaReadAction = action;
             const currentPage = page;
             pageItems.forEach((item) => rawEntries.push({ raw: item, page: currentPage }));
             if (pageItems.length < 50) {
@@ -6127,6 +6413,7 @@ export async function fetchDespesasRecorrentesNaoLancadas(
             pageFetched = true;
             break;
           } else if (response.ok && data?.status !== '500') {
+            preferredRecorrenciaReadAction = action;
             hasMore = false;
             pageFetched = true;
             break;
@@ -6145,27 +6432,7 @@ export async function fetchDespesasRecorrentesNaoLancadas(
   };
 
   try {
-    let allRawEntries: Array<{ raw: any; page: number }> = [];
     const isSingleCondominio = options.idCondominio && options.idCondominio !== '-1' && options.idCondominio !== 'todos';
-
-    if (isSingleCondominio) {
-      allRawEntries = await fetchRecorrentesForCondominio(String(options.idCondominio));
-    } else {
-      // Modo Geral: buscar despesas recorrentes de todos os condomínios
-      const targetCondominios = condominiosList.length > 0
-        ? condominiosList
-        : [{ id: '-1', nome: 'Todos os Condomínios' }];
-
-      // Executa requisições em lotes paralelos de 5 condomínios para alta performance
-      const batchSize = 5;
-      for (let i = 0; i < targetCondominios.length; i += batchSize) {
-        const chunk = targetCondominios.slice(i, i + batchSize);
-        const results = await Promise.all(
-          chunk.map((c) => fetchRecorrentesForCondominio(String(c.id)))
-        );
-        results.forEach((res) => allRawEntries.push(...res));
-      }
-    }
 
     const pickNonEmptyStr = (...vals: any[]): string => {
       for (const v of vals) {
@@ -6187,22 +6454,27 @@ export async function fetchDespesasRecorrentesNaoLancadas(
       return '';
     };
 
-    // Parser dos registros retornados da API
+    // Parser incremental dos registros retornados da API (O(N) com streaming progressivo)
     const parsedList: DespesaRecorrentePendente[] = [];
     const seenCrossPageSignatures = new Map<string, number>();
     const usedItemIds = new Set<string>();
 
-    allRawEntries.forEach(({ raw, page }) => {
-      if (!raw || typeof raw !== 'object') return;
+    const appendRawEntries = (
+      entries: Array<{ raw: any; page: number }>,
+      fallbackCondId?: string
+    ) => {
+      entries.forEach(({ raw, page }) => {
+        if (!raw || typeof raw !== 'object') return;
 
-      const idCond =
-        pickNonEmptyStr(
-          raw.ID_CONDOMINIO_COND,
-          raw.id_condominio_cond,
-          raw.ID_COND,
-          raw.id_cond,
-          options.idCondominio
-        ) || '1';
+        const idCond =
+          pickNonEmptyStr(
+            raw.ID_CONDOMINIO_COND,
+            raw.id_condominio_cond,
+            raw.ID_COND,
+            raw.id_cond,
+            fallbackCondId,
+            options.idCondominio
+          ) || '1';
 
       const condNome = condMap.get(idCond) || pickNonEmptyStr(raw.st_nome_cond, raw.ST_NOME_COND) || `Condomínio #${idCond}`;
 
@@ -6446,6 +6718,29 @@ export async function fetchDespesasRecorrentesNaoLancadas(
         }
       }
 
+      // Extrair matrícula de consumo antecipadamente para evitar cruzamento entre medidores do mesmo fornecedor nos fallbacks
+      const consumoMatricula =
+        pickNonEmptyStr(
+          raw.ST_CONSUMOMATRICULA_DES,
+          raw.st_consumomatricula_des,
+          raw.ST_MATRICULA_DES,
+          raw.st_matricula_des
+        ) || undefined;
+      const normRecMatricula = normText(consumoMatricula || '');
+      const getPastDespMatriculaNorm = (d: DespesaItem): string => {
+        const dr = d.raw || {};
+        return normText(
+          d.consumoMatricula ||
+            dr.st_consumomatricula_des ||
+            dr.ST_CONSUMOMATRICULA_DES ||
+            dr.st_matricula_des ||
+            dr.ST_MATRICULA_DES ||
+            dr.st_matricula_con ||
+            dr.ST_MATRICULA_CON ||
+            ''
+        );
+      };
+
       // Se o endpoint de recorrentes não trouxe complemento real (ou trouxe apenas o nome da categoria),
       // puxa o complemento real do último lançamento anterior em pastDespesas
       if (!complemento && pastDespesas && pastDespesas.length > 0) {
@@ -6454,9 +6749,21 @@ export async function fetchDespesasRecorrentesNaoLancadas(
           .filter((d) => {
             if (!d || String(d.idCondominio) !== idCond) return false;
             const df = normText(d.fornecedor || '');
-            return !!df && !!normForn && (df === normForn || df.includes(normForn) || normForn.includes(df));
+            if (!df || !normForn || !(df === normForn || df.includes(normForn) || normForn.includes(df))) {
+              return false;
+            }
+            if (normRecMatricula) {
+              const dMat = getPastDespMatriculaNorm(d);
+              if (dMat && dMat !== normRecMatricula) return false;
+            }
+            return true;
           })
           .sort((a, b) => {
+            if (normRecMatricula) {
+              const aMatMatch = getPastDespMatriculaNorm(a) === normRecMatricula ? 1 : 0;
+              const bMatMatch = getPastDespMatriculaNorm(b) === normRecMatricula ? 1 : 0;
+              if (bMatMatch !== aMatMatch) return bMatMatch - aMatMatch;
+            }
             const aContaMatch = contaContabil && a.contaContabil === contaContabil ? 1 : 0;
             const bContaMatch = contaContabil && b.contaContabil === contaContabil ? 1 : 0;
             if (bContaMatch !== aContaMatch) return bContaMatch - aContaMatch;
@@ -6613,14 +6920,25 @@ export async function fetchDespesasRecorrentesNaoLancadas(
       ) || 0;
 
       // Se o endpoint retornou valor zerado (comum em contratos de valor variável ou sem parcela recente),
-      // busca o último valor real pago no histórico do sistema (despesas do condomínio)
+      // busca o último valor real pago no histórico do sistema (despesas do condomínio), respeitando a matrícula
       if (valorNum <= 0 && pastDespesas && pastDespesas.length > 0) {
         const normFornecedor = fornecedor.toLowerCase().trim();
-        const pastMatch = pastDespesas.find((d) => {
+        const pastCandidates = pastDespesas.filter((d) => {
           if (String(d.idCondominio) !== idCond) return false;
           const f = (d.fornecedor || '').toLowerCase().trim();
-          return f && (f === normFornecedor || f.includes(normFornecedor) || normFornecedor.includes(f));
+          if (!f || !(f === normFornecedor || f.includes(normFornecedor) || normFornecedor.includes(f))) {
+            return false;
+          }
+          if (normRecMatricula) {
+            const dMat = getPastDespMatriculaNorm(d);
+            if (dMat && dMat !== normRecMatricula) return false;
+          }
+          return true;
         });
+        const pastMatch =
+          (normRecMatricula
+            ? pastCandidates.find((d) => getPastDespMatriculaNorm(d) === normRecMatricula)
+            : undefined) || (!normRecMatricula ? pastCandidates[0] : undefined);
         if (pastMatch && pastMatch.valor > 0) {
           valorNum = pastMatch.valor;
         }
@@ -6663,14 +6981,7 @@ export async function fetchDespesasRecorrentesNaoLancadas(
         'Conta Principal'
       );
 
-      // Consumo
-      const consumoMatricula =
-        pickNonEmptyStr(
-          raw.ST_CONSUMOMATRICULA_DES,
-          raw.st_consumomatricula_des,
-          raw.ST_MATRICULA_DES,
-          raw.st_matricula_des
-        ) || undefined;
+      // Consumo (consumoMatricula já extraído acima)
       const totalConsumo = formatConsumoNumber(raw.NM_CONSUMOTOTAL_DES ?? raw.nm_consumototal_des ?? raw.VL_TOTALCONSUMO_DES ?? raw.vl_totalconsumo_des ?? raw.VL_CONSUMO_DES ?? raw.vl_consumo_des);
       const diasConsumo = cleanStr(raw.NM_CONSUMODIAS_DES ?? raw.nm_consumodias_des ?? raw.NU_DIASCONSUMO_DES ?? raw.nu_diasconsumo_des);
       const codigoInstalacao = cleanStr(raw.ST_CONSUMOCODIGOINSTALACAO_DES ?? raw.st_consumocodigoinstalacao_des ?? raw.ST_CODIGOINSTALACAO_DES ?? raw.st_codigoinstalacao_des);
@@ -6756,7 +7067,169 @@ export async function fetchDespesasRecorrentesNaoLancadas(
         status: 'nao_lancada',
         ultimaDespesaRaw: raw,
       });
-    });
+      });
+    };
+
+    const emitPartialSnapshot = () => {
+      if (options.signal?.aborted || !options.onPartialData) return;
+      const snapshot = [...parsedList].sort(
+        (a, b) => a.diaVencimentoPrevisto - b.diaVencimentoPrevisto
+      );
+      options.onPartialData(snapshot);
+    };
+
+    if (isSingleCondominio) {
+      const condIdStr = String(options.idCondominio);
+      const rawEntries = await fetchRecorrentesForCondominio(condIdStr);
+      if (options.signal?.aborted) {
+        return { items: [], total: 0 };
+      }
+      appendRawEntries(rawEntries, condIdStr);
+      options.onProgress?.(1, 1, condMap.get(condIdStr) || `Condomínio #${condIdStr}`);
+    } else {
+      // Modo Geral: buscar despesas recorrentes de todos os condomínios
+      const targetCondominios =
+        condominiosList.length > 0
+          ? sortCondominiosByClientCode(condominiosList)
+          : [{ id: '-1', nome: 'Todos os Condomínios' }];
+
+      const totalCondos = targetCondominios.length;
+      let processedCount = 0;
+      const remainingForFallback: CondominioItem[] = [];
+
+      // Fase 1: tenta server-side batching na Edge Function (8 condomínios/requisição, 3 lotes em paralelo)
+      if (totalCondos > 1 && edgeRecorrentesBatchSupported !== false && !options.signal?.aborted) {
+        const BATCH_SIZE = 8;
+        const batches: CondominioItem[][] = [];
+        for (let i = 0; i < targetCondominios.length; i += BATCH_SIZE) {
+          batches.push(targetCondominios.slice(i, i + BATCH_SIZE));
+        }
+
+        const batchUrl = `${baseUrl}?acao=despesas_recorrentes_lote`;
+        let batchCursor = 0;
+        let fallbackTriggered = false;
+
+        const runBatchWorker = async () => {
+          while (!options.signal?.aborted && !fallbackTriggered) {
+            const bIdx = batchCursor++;
+            if (bIdx >= batches.length) break;
+            const batch = batches[bIdx];
+
+            try {
+              const res = await fetch(batchUrl, {
+                method: 'POST',
+                headers: getSuperlogicaHeaders(accessToken),
+                signal: options.signal,
+                body: JSON.stringify({
+                  acao: 'despesas_recorrentes_lote',
+                  condominios: batch.map((c) => ({ id: String(c.id), nome: c.nome || `Condomínio #${c.id}` })),
+                  dtInicio,
+                  dtFim,
+                }),
+              });
+
+              if (options.signal?.aborted) break;
+
+              let data: any = null;
+              try {
+                data = await res.json();
+              } catch {
+                data = null;
+              }
+
+              if (res.ok && data?.source === 'supabase_edge_batch' && Array.isArray(data.items)) {
+                edgeRecorrentesBatchSupported = true;
+                for (const item of data.items) {
+                  const cid = String(item?.idCondominio || '').trim();
+                  const entries = Array.isArray(item?.rawEntries) ? item.rawEntries : [];
+                  if (entries.length > 0) {
+                    appendRawEntries(entries, cid);
+                  }
+                  processedCount += 1;
+                  options.onProgress?.(
+                    processedCount,
+                    totalCondos,
+                    item?.condominioNome || condMap.get(cid) || `Condomínio #${cid}`
+                  );
+                }
+                emitPartialSnapshot();
+              } else {
+                // Edge Function ainda sem rota despesas_recorrentes_lote -> aciona fallback contínuo
+                edgeRecorrentesBatchSupported = false;
+                fallbackTriggered = true;
+                remainingForFallback.push(...batch);
+                for (let k = batchCursor; k < batches.length; k++) {
+                  remainingForFallback.push(...batches[k]);
+                }
+                batchCursor = batches.length;
+                break;
+              }
+            } catch (err: any) {
+              if (options.signal?.aborted || err?.name === 'AbortError') break;
+              edgeRecorrentesBatchSupported = false;
+              fallbackTriggered = true;
+              remainingForFallback.push(...batch);
+              for (let k = batchCursor; k < batches.length; k++) {
+                remainingForFallback.push(...batches[k]);
+              }
+              batchCursor = batches.length;
+              break;
+            }
+          }
+        };
+
+        const batchWorkers = Math.max(1, Math.min(3, batches.length));
+        await Promise.all(Array.from({ length: batchWorkers }, () => runBatchWorker()));
+      } else {
+        remainingForFallback.push(...targetCondominios);
+      }
+
+      // Fase 2 (Fallback contínuo): Worker Pool sem barreira de lotes fixos, respeitando fila global 429
+      if (remainingForFallback.length > 0 && !options.signal?.aborted) {
+        const seenFallbackIds = new Set<string>();
+        const uniqueFallback = remainingForFallback.filter((c) => {
+          const cid = String(c.id).trim();
+          if (seenFallbackIds.has(cid)) return false;
+          seenFallbackIds.add(cid);
+          return true;
+        });
+
+        const workerCount = Math.max(1, Math.min(6, uniqueFallback.length));
+        let cursor = 0;
+        let completedSinceEmit = 0;
+
+        const worker = async () => {
+          while (!options.signal?.aborted) {
+            const idx = cursor++;
+            if (idx >= uniqueFallback.length) break;
+            const cond = uniqueFallback[idx];
+            const cid = String(cond.id).trim();
+            const rawEntries = await fetchRecorrentesForCondominio(cid);
+            if (options.signal?.aborted) break;
+            if (rawEntries.length > 0) {
+              appendRawEntries(rawEntries, cid);
+            }
+            processedCount += 1;
+            options.onProgress?.(
+              processedCount,
+              totalCondos,
+              cond.nome || `Condomínio #${cid}`
+            );
+            completedSinceEmit += 1;
+            if (totalCondos > 1 && completedSinceEmit >= 4) {
+              completedSinceEmit = 0;
+              emitPartialSnapshot();
+            }
+          }
+        };
+
+        await Promise.all(Array.from({ length: workerCount }, () => worker()));
+      }
+    }
+
+    if (options.signal?.aborted) {
+      return { items: [], total: 0 };
+    }
 
     // Ordenar estritamente por data de vencimento crescente (dia previsto)
     parsedList.sort((a, b) => a.diaVencimentoPrevisto - b.diaVencimentoPrevisto);
@@ -6766,6 +7239,9 @@ export async function fetchDespesasRecorrentesNaoLancadas(
       total: parsedList.length,
     };
   } catch (err: any) {
+    if (options.signal?.aborted || err?.name === 'AbortError') {
+      return { items: [], total: 0 };
+    }
     console.error('[Superlógica Despesas Recorrentes] Erro ao buscar da API oficial:', err);
     return {
       items: [],
@@ -6908,13 +7384,17 @@ export interface FetchRecorrenciasControleOptions {
   month: number; // 0-indexed (0 = Jan, 11 = Dez)
   condominios: CondominioItem[];
   targetCondominioId?: string;
+  signal?: AbortSignal;
   onProgress?: (processed: number, total: number, currentCondominioNome: string) => void;
+  onPartialData?: (items: RecorrenciaControleItem[]) => void;
 }
 
 /**
  * Consulta consolidada para o módulo "Controle de Recorrências":
- * - Combina projeções de despesas recorrentes (mês selecionado M, M+1 e M+2) com despesas
+ * - Combina projeções de despesas recorrentes (mês selecionado M e próximo mês M+1) com despesas
  *   já lançadas na janela [M-1 .. M+1] marcadas como Fixa (1) ou Variável (2).
+ * - Em modo "Todos os Condomínios", pré-carrega as despesas lançadas em lote via `despesas_lote`
+ *   na Edge Function e processa as projeções em Worker Pool contínuo com envio progressivo (onPartialData).
  * - Agrupa por contrato recorrente (Condomínio + Fornecedor + Categoria) mantendo TODOS os
  *   IDs de despesas ativos (`linkedDespesas`) que mantêm a recorrência viva na Superlógica.
  * - Exclui estritamente o tipo Síndico (3), Avulsa (-1), Extraordinária (0) e registros EBAC.
@@ -6927,7 +7407,7 @@ export async function fetchRecorrenciasParaControle(
   items: RecorrenciaControleItem[];
   error?: string;
 }> {
-  const { year, month, condominios, targetCondominioId, onProgress } = options;
+  const { year, month, condominios, targetCondominioId, signal, onProgress, onPartialData } = options;
 
   const buildMonthBounds = (baseYear: number, baseMonth: number, deltaMonths: number) => {
     const d = new Date(baseYear, baseMonth + deltaMonths, 1);
@@ -6945,10 +7425,9 @@ export async function fetchRecorrenciasParaControle(
   const mPrev = buildMonthBounds(year, month, -1);
   const mCurr = buildMonthBounds(year, month, 0);
   const mNext1 = buildMonthBounds(year, month, 1);
-  const mNext2 = buildMonthBounds(year, month, 2);
 
   const validCondos = (condominios || []).filter((c) => isPositiveNumericId(c.id));
-  let targetList: CondominioItem[] = validCondos;
+  let targetList: CondominioItem[] = sortCondominiosByClientCode(validCondos);
 
   if (targetCondominioId && isPositiveNumericId(targetCondominioId)) {
     const found = validCondos.find((c) => String(c.id).trim() === String(targetCondominioId).trim());
@@ -6979,38 +7458,82 @@ export async function fetchRecorrenciasParaControle(
     return normalizeSearchText(descricaoConta || '').replace(/\s+/g, ' ').trim();
   };
 
+  // Fase 1 (múltiplos condomínios): pré-busca TODAS as despesas lançadas na janela [M-1 .. M+1]
+  // usando o endpoint em lote da Edge Function (`despesas_lote`, 8 condomínios/requisição),
+  // reduzindo drasticamente o volume de chamadas HTTP antes da fase de projeções.
+  let prefetchedLaunchedByCondo: Map<string, DespesaItem[]> | null = null;
+  if (targetList.length > 1 && !signal?.aborted) {
+    onProgress?.(0, targetList.length, 'Carregando lançamentos em lote...');
+    const bulkLaunched = await fetchDespesas(accessToken, '-1', {
+      comStatus: 'todas',
+      dtInicio: mPrev.dtInicio,
+      dtFim: mNext1.dtFim,
+      filtrarpor: 'vencimento',
+      forceRefresh: true,
+      skipLiquidatedFallback: true,
+      condominiosList: targetList,
+      signal,
+      onProgress: (done, total) => {
+        if (!signal?.aborted) {
+          onProgress?.(0, total, `Lançamentos em lote (${done}/${total})...`);
+        }
+      },
+    }).catch(() => ({ despesas: [] as DespesaItem[], error: 'fallback' }));
+
+    if (signal?.aborted) {
+      return { items: [] };
+    }
+
+    if (!bulkLaunched.error || (bulkLaunched.despesas && bulkLaunched.despesas.length > 0)) {
+      prefetchedLaunchedByCondo = new Map<string, DespesaItem[]>();
+      for (const c of targetList) {
+        prefetchedLaunchedByCondo.set(String(c.id).trim(), []);
+      }
+      for (const d of bulkLaunched.despesas || []) {
+        const cid = String(d.idCondominio || '').trim();
+        if (!cid) continue;
+        const arr = prefetchedLaunchedByCondo.get(cid);
+        if (arr) arr.push(d);
+      }
+    }
+  }
+
   const fetchSingleCondominio = async (cond: CondominioItem): Promise<RecorrenciaControleItem[]> => {
+    if (signal?.aborted) return [];
     const condoId = String(cond.id).trim();
     const condoNome = cond.nome || `Condomínio #${condoId}`;
 
     // Consulta em paralelo:
-    // 1. Despesas lançadas na janela [M-1 .. M+1] (captura tanto mês anterior que pode ressuscitar quanto mês seguinte já lançado)
-    // 2. Projeções oficiais de recorrentes não lançadas para M, M+1 e M+2 (revela exatamente quais IDs mantêm a recorrência nos meses seguintes)
-    const [launchedRes, recCurrRes, recNext1Res, recNext2Res] = await Promise.all([
-      fetchDespesas(accessToken, condoId, {
-        comStatus: 'todas',
-        dtInicio: mPrev.dtInicio,
-        dtFim: mNext1.dtFim,
-        filtrarpor: 'vencimento',
-        forceRefresh: true,
-      }).catch(() => ({ despesas: [] as DespesaItem[] })),
+    // 1. Despesas lançadas na janela [M-1 .. M+1] (usa pré-carga em lote quando disponível)
+    // 2. Projeções oficiais de recorrentes não lançadas para M e M+1 (100% de cobertura mensal;
+    //    na remoção, syncRecorrenciaCompletaNaSuperlogica ainda revalida M, M+1 e M+2)
+    const launchedPromise: Promise<{ despesas: DespesaItem[] }> = prefetchedLaunchedByCondo
+      ? Promise.resolve({ despesas: prefetchedLaunchedByCondo.get(condoId) || [] })
+      : fetchDespesas(accessToken, condoId, {
+          comStatus: 'todas',
+          dtInicio: mPrev.dtInicio,
+          dtFim: mNext1.dtFim,
+          filtrarpor: 'vencimento',
+          forceRefresh: true,
+          skipLiquidatedFallback: true,
+          signal,
+        }).catch(() => ({ despesas: [] as DespesaItem[] }));
+
+    const [launchedRes, recCurrRes, recNext1Res] = await Promise.all([
+      launchedPromise,
       fetchDespesasRecorrentesNaoLancadas(accessToken, {
         idCondominio: condoId,
         dtInicio: mCurr.dtInicio,
         dtFim: mCurr.dtFim,
         condominiosList: [cond],
+        signal,
       }).catch(() => ({ items: [] as DespesaRecorrentePendente[], total: 0 })),
       fetchDespesasRecorrentesNaoLancadas(accessToken, {
         idCondominio: condoId,
         dtInicio: mNext1.dtInicio,
         dtFim: mNext1.dtFim,
         condominiosList: [cond],
-      }).catch(() => ({ items: [] as DespesaRecorrentePendente[], total: 0 })),
-      fetchDespesasRecorrentesNaoLancadas(accessToken, {
-        idCondominio: condoId,
-        dtInicio: mNext2.dtInicio,
-        dtFim: mNext2.dtFim,
-        condominiosList: [cond],
+        signal,
       }).catch(() => ({ items: [] as DespesaRecorrentePendente[], total: 0 })),
     ]);
 
@@ -7247,7 +7770,6 @@ export async function fetchRecorrenciasParaControle(
 
     processPendingBatch(recCurrRes.items || [], 'pendente', true);
     processPendingBatch(recNext1Res.items || [], 'projecao_futura', false);
-    processPendingBatch(recNext2Res.items || [], 'projecao_futura', false);
 
     // Converte contratos acumulados em RecorrenciaControleItem
     const results: RecorrenciaControleItem[] = [];
@@ -7296,30 +7818,56 @@ export async function fetchRecorrenciasParaControle(
 
   try {
     const allItems: RecorrenciaControleItem[] = [];
-    const batchSize = 4;
     let processed = 0;
 
-    for (let i = 0; i < targetList.length; i += batchSize) {
-      const chunk = targetList.slice(i, i + batchSize);
-      const batchResults = await Promise.all(
-        chunk.map(async (cond) => {
-          const list = await fetchSingleCondominio(cond);
-          processed += 1;
-          onProgress?.(processed, targetList.length, cond.nome || `Condomínio #${cond.id}`);
-          return list;
-        })
-      );
-      batchResults.forEach((arr) => allItems.push(...arr));
+    const sortControleItems = (list: RecorrenciaControleItem[]) => {
+      list.sort((a, b) => {
+        const fCmp = a.fornecedor.localeCompare(b.fornecedor, 'pt-BR', { sensitivity: 'base' });
+        if (fCmp !== 0) return fCmp;
+        const cCmp = a.condominioNome.localeCompare(b.condominioNome, 'pt-BR', { numeric: true, sensitivity: 'base' });
+        if (cCmp !== 0) return cCmp;
+        return a.diaVencimento - b.diaVencimento;
+      });
+    };
+
+    const emitPartial = () => {
+      if (signal?.aborted || !onPartialData) return;
+      sortControleItems(allItems);
+      onPartialData([...allItems]);
+    };
+
+    // Worker Pool contínuo (sem barreira de lotes fixos), respeitando AbortSignal e fila global
+    const workerCount = Math.max(1, Math.min(6, targetList.length));
+    let cursor = 0;
+    let completedSinceEmit = 0;
+
+    const worker = async () => {
+      while (!signal?.aborted) {
+        const idx = cursor++;
+        if (idx >= targetList.length) break;
+        const cond = targetList[idx];
+        const list = await fetchSingleCondominio(cond);
+        if (signal?.aborted) break;
+        if (list.length > 0) {
+          allItems.push(...list);
+        }
+        processed += 1;
+        onProgress?.(processed, targetList.length, cond.nome || `Condomínio #${cond.id}`);
+        completedSinceEmit += 1;
+        if (targetList.length > 1 && completedSinceEmit >= 4) {
+          completedSinceEmit = 0;
+          emitPartial();
+        }
+      }
+    };
+
+    await Promise.all(Array.from({ length: workerCount }, () => worker()));
+
+    if (signal?.aborted) {
+      return { items: [] };
     }
 
-    allItems.sort((a, b) => {
-      const fCmp = a.fornecedor.localeCompare(b.fornecedor, 'pt-BR', { sensitivity: 'base' });
-      if (fCmp !== 0) return fCmp;
-      const cCmp = a.condominioNome.localeCompare(b.condominioNome, 'pt-BR', { sensitivity: 'base' });
-      if (cCmp !== 0) return cCmp;
-      return a.diaVencimento - b.diaVencimento;
-    });
-
+    sortControleItems(allItems);
     return { items: allItems };
   } catch (err: any) {
     return {

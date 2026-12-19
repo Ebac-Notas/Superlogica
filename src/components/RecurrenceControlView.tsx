@@ -101,7 +101,7 @@ const getActionMeta = (action: RecorrenciaControleAcao) => {
       shortLabel: 'Não recorrente (0)',
       apiCode: 'FL_RECORRENTE_DES = 0',
       description:
-        'Classifica as despesas vinculadas como Extraordinária / Não recorrente e limpa a projeção dos meses seguintes na Superlógica.',
+        'Classifica as despesas vinculadas como Não Recorrente e limpa a projeção dos meses seguintes na Superlógica.',
       confirmLabel: 'Confirmar Remoção',
       isDestructive: true,
     };
@@ -295,6 +295,7 @@ export const RecurrenceControlView: React.FC<RecurrenceControlViewProps> = ({
   const allMonthCacheRef = useRef<Map<string, RecorrenciaControleItem[]>>(new Map());
   const singleCondoCacheRef = useRef<Map<string, RecorrenciaControleItem[]>>(new Map());
   const activeReqIdRef = useRef<number>(0);
+  const abortControllerRef = useRef<AbortController | null>(null);
 
   const [items, setItems] = useState<RecorrenciaControleItem[]>([]);
   const [loading, setLoading] = useState<boolean>(false);
@@ -338,6 +339,10 @@ export const RecurrenceControlView: React.FC<RecurrenceControlViewProps> = ({
       }
 
       const reqId = ++activeReqIdRef.current;
+      if (abortControllerRef.current) {
+        abortControllerRef.current.abort();
+        abortControllerRef.current = null;
+      }
       setApiError(null);
 
       // Verifica cache de memória quando não for forceRefresh
@@ -370,6 +375,10 @@ export const RecurrenceControlView: React.FC<RecurrenceControlViewProps> = ({
         }
       }
 
+      const controller = new AbortController();
+      abortControllerRef.current = controller;
+
+      setItems([]);
       setLoading(true);
       setLoadProgress(
         scopeMode === 'todos'
@@ -382,15 +391,20 @@ export const RecurrenceControlView: React.FC<RecurrenceControlViewProps> = ({
         month: monthRef.month,
         condominios: validCondominios,
         targetCondominioId: scopeMode === 'condominio' ? targetCondominioId : undefined,
+        signal: controller.signal,
         onProgress: (processed, total, currentName) => {
-          if (activeReqIdRef.current !== reqId) return;
+          if (activeReqIdRef.current !== reqId || controller.signal.aborted) return;
           if (scopeMode === 'todos') {
             setLoadProgress({ processed, total, currentName });
           }
         },
+        onPartialData: (partialItems) => {
+          if (activeReqIdRef.current !== reqId || controller.signal.aborted) return;
+          setItems(partialItems);
+        },
       });
 
-      if (activeReqIdRef.current !== reqId) return;
+      if (activeReqIdRef.current !== reqId || controller.signal.aborted) return;
 
       if (res.error) {
         setApiError(res.error);
@@ -418,6 +432,13 @@ export const RecurrenceControlView: React.FC<RecurrenceControlViewProps> = ({
     setExpandedSuppliers(new Set());
     loadData(false);
   }, [loadData]);
+
+  // Cancela qualquer consulta em andamento ao desmontar o componente
+  useEffect(() => {
+    return () => {
+      abortControllerRef.current?.abort();
+    };
+  }, []);
 
   // Itens visíveis após filtros (estritamente Fixa e Variável)
   const displayedItems = useMemo(() => {
@@ -670,7 +691,9 @@ export const RecurrenceControlView: React.FC<RecurrenceControlViewProps> = ({
     [monthKey]
   );
 
-  // Execução Cirúrgica Sequencial (1 contrato por vez, validando cada despesa vinculada na API)
+  // Execução Cirúrgica Segura: estritamente sequencial dentro de cada condomínio,
+  // processando até 2 condomínios independentes em paralelo (respeitando MAX_CONCURRENT_WRITES = 2)
+  // com validação individual completa antes e depois de cada gravação na Superlógica.
   const handleConfirmExecution = async () => {
     if (auditModal.status !== 'review') return;
 
@@ -691,42 +714,77 @@ export const RecurrenceControlView: React.FC<RecurrenceControlViewProps> = ({
     const blocked: ExecutionResultEntry[] = [];
     const failed: ExecutionResultEntry[] = [];
 
-    for (let i = 0; i < toProcess.length; i++) {
-      const item = toProcess[i];
+    // Agrupa por condomínio para garantir ordem sequencial estrita dentro do mesmo condomínio
+    const byCondoMap = new Map<string, RecorrenciaControleItem[]>();
+    for (const item of toProcess) {
+      const key = String(item.idCondominio || 'sem_condo');
+      const arr = byCondoMap.get(key);
+      if (arr) arr.push(item);
+      else byCondoMap.set(key, [item]);
+    }
+    const condoQueues = Array.from(byCondoMap.values());
+    let queueCursor = 0;
+    let completedCount = 0;
+
+    const updateProgressUI = (currentLabel: string) => {
       setAuditModal((prev) => ({
         ...prev,
         progress: {
-          current: i + 1,
+          current: completedCount,
           total: toProcess.length,
-          currentLabel: `${item.fornecedor} · Cond. #${item.idCondominio} (${item.condominioNome})`,
+          currentLabel,
         },
+        succeeded: [...succeeded],
+        blocked: [...blocked],
+        failed: [...failed],
       }));
+    };
 
-      // Trava local adicional antes de acionar a camada de API
-      const hasValidId =
-        Boolean(item.idDespesa) || (item.linkedDespesas && item.linkedDespesas.length > 0);
-      if (!item.canMutate || !item.idCondominio || !hasValidId) {
-        blocked.push({
-          item,
-          error: item.blockedReason || 'Identificadores inválidos para alteração segura.',
-        });
-        continue;
+    const runCondoWorker = async () => {
+      while (true) {
+        const qIdx = queueCursor++;
+        if (qIdx >= condoQueues.length) break;
+        const condoItems = condoQueues[qIdx];
+
+        for (const item of condoItems) {
+          const itemLabel = `${item.fornecedor} · Cond. #${item.idCondominio} (${item.condominioNome})`;
+          updateProgressUI(itemLabel);
+
+          // Trava local adicional antes de acionar a camada de API
+          const hasValidId =
+            Boolean(item.idDespesa) || (item.linkedDespesas && item.linkedDespesas.length > 0);
+          if (!item.canMutate || !item.idCondominio || !hasValidId) {
+            blocked.push({
+              item,
+              error: item.blockedReason || 'Identificadores inválidos para alteração segura.',
+            });
+            completedCount += 1;
+            updateProgressUI(itemLabel);
+            continue;
+          }
+
+          const res = await syncRecorrenciaCompletaNaSuperlogica(sessionToken, {
+            item,
+            novoTipo: action,
+            referenceMonth: monthRef,
+          });
+
+          if (res.success) {
+            succeeded.push({ item, updatedIds: res.updatedIds });
+          } else if (res.blocked) {
+            blocked.push({ item, error: res.error || 'Bloqueado pela pré-verificação de segurança.' });
+          } else {
+            failed.push({ item, error: res.error || 'A Superlógica não confirmou a alteração.' });
+          }
+
+          completedCount += 1;
+          updateProgressUI(itemLabel);
+        }
       }
+    };
 
-      const res = await syncRecorrenciaCompletaNaSuperlogica(sessionToken, {
-        item,
-        novoTipo: action,
-        referenceMonth: monthRef,
-      });
-
-      if (res.success) {
-        succeeded.push({ item, updatedIds: res.updatedIds });
-      } else if (res.blocked) {
-        blocked.push({ item, error: res.error || 'Bloqueado pela pré-verificação de segurança.' });
-      } else {
-        failed.push({ item, error: res.error || 'A Superlógica não confirmou a alteração.' });
-      }
-    }
+    const workerCount = Math.max(1, Math.min(2, condoQueues.length));
+    await Promise.all(Array.from({ length: workerCount }, () => runCondoWorker()));
 
     if (succeeded.length > 0) {
       const confirmedUids = new Set(succeeded.map((s) => s.item.uid));
@@ -745,6 +803,11 @@ export const RecurrenceControlView: React.FC<RecurrenceControlViewProps> = ({
     setAuditModal((prev) => ({
       ...prev,
       status: 'done',
+      progress: {
+        current: toProcess.length,
+        total: toProcess.length,
+        currentLabel: 'Concluído',
+      },
       succeeded,
       blocked,
       failed,
@@ -1216,23 +1279,25 @@ export const RecurrenceControlView: React.FC<RecurrenceControlViewProps> = ({
           </div>
         )}
 
-        {/* Estado de Carregamento com Progresso Real + Skeletons */}
+        {/* Estado de Carregamento com Progresso Real + Skeletons apenas enquanto vazio */}
         {loading && (
-          <div className="p-5 space-y-4">
-            {loadProgress && (
-              <div className="space-y-2 pb-3 border-b border-slate-100">
-                <div className="flex items-center justify-between text-xs">
+          <div className={items.length > 0 ? 'px-5 py-3 bg-blue-50/40 border-b border-slate-200' : 'p-5 space-y-4'}>
+            {loadProgress ? (
+              <div className={items.length > 0 ? 'space-y-1.5' : 'space-y-2 pb-3 border-b border-slate-100'}>
+                <div className="flex items-center justify-between text-xs gap-3">
                   <span className="font-semibold text-slate-800 inline-flex items-center gap-2">
-                    <Loader2 className="w-3.5 h-3.5 animate-spin text-blue-600" />
+                    <Loader2 className="w-3.5 h-3.5 animate-spin text-blue-600 shrink-0" />
                     <span>
-                      Consultando {loadProgress.processed} de {loadProgress.total} condomínios...
+                      {loadProgress.processed > 0
+                        ? `Consultando ${loadProgress.processed} de ${loadProgress.total} condomínios...`
+                        : `Preparando consulta de ${loadProgress.total} condomínios...`}
                     </span>
                   </span>
-                  <span className="text-slate-500 truncate max-w-[260px]">
+                  <span className="text-slate-500 truncate max-w-[280px]">
                     {loadProgress.currentName}
                   </span>
                 </div>
-                <div className="w-full h-1.5 bg-slate-100 rounded-full overflow-hidden">
+                <div className="w-full h-1.5 bg-slate-200/80 rounded-full overflow-hidden">
                   <div
                     className="h-full bg-blue-600 transition-all duration-150"
                     style={{
@@ -1246,21 +1311,28 @@ export const RecurrenceControlView: React.FC<RecurrenceControlViewProps> = ({
                   />
                 </div>
               </div>
-            )}
+            ) : items.length > 0 ? (
+              <div className="flex items-center gap-2 text-xs font-medium text-slate-700">
+                <Loader2 className="w-3.5 h-3.5 animate-spin text-blue-600 shrink-0" />
+                <span>Atualizando despesas recorrentes...</span>
+              </div>
+            ) : null}
 
-            <div className="space-y-2">
-              {Array.from({ length: 6 }).map((_, idx) => (
-                <div
-                  key={idx}
-                  className="h-11 rounded-lg bg-slate-100/80 animate-pulse flex items-center px-3 gap-4"
-                >
-                  <div className="w-4 h-4 rounded bg-slate-200" />
-                  <div className="h-3 bg-slate-200 rounded w-1/3" />
-                  <div className="h-3 bg-slate-200 rounded w-1/5 ml-auto" />
-                  <div className="h-3 bg-slate-200 rounded w-20" />
-                </div>
-              ))}
-            </div>
+            {items.length === 0 && (
+              <div className="space-y-2">
+                {Array.from({ length: 6 }).map((_, idx) => (
+                  <div
+                    key={idx}
+                    className="h-11 rounded-lg bg-slate-100/80 animate-pulse flex items-center px-3 gap-4"
+                  >
+                    <div className="w-4 h-4 rounded bg-slate-200" />
+                    <div className="h-3 bg-slate-200 rounded w-1/3" />
+                    <div className="h-3 bg-slate-200 rounded w-1/5 ml-auto" />
+                    <div className="h-3 bg-slate-200 rounded w-20" />
+                  </div>
+                ))}
+              </div>
+            )}
           </div>
         )}
 
@@ -1293,7 +1365,7 @@ export const RecurrenceControlView: React.FC<RecurrenceControlViewProps> = ({
         )}
 
         {/* VISÃO A: AGRUPADO POR FORNECEDOR (Todos os Condomínios) */}
-        {!loading && !apiError && displayedItems.length > 0 && scopeMode === 'todos' && globalLayout === 'agrupado' && (
+        {!apiError && displayedItems.length > 0 && scopeMode === 'todos' && globalLayout === 'agrupado' && (
           <div>
             {/* Cabeçalho de Seleção Geral */}
             <div className="px-4 py-2.5 bg-slate-50 border-b border-slate-200 flex items-center justify-between gap-3 text-xs text-slate-600">
@@ -1564,7 +1636,7 @@ export const RecurrenceControlView: React.FC<RecurrenceControlViewProps> = ({
                                           type="button"
                                           onClick={() => openAuditModal('extraordinaria', [item])}
                                           className="px-2 py-1 text-[11px] font-medium rounded-md border border-rose-200 bg-white text-rose-700 hover:bg-rose-50 inline-flex items-center gap-1 cursor-pointer"
-                                          title="Remover recorrência (Extraordinária / Não recorrente)"
+                                          title="Remover recorrência (Não Recorrente)"
                                         >
                                           <Trash2 className="w-3 h-3" />
                                           <span>Remover</span>
@@ -1591,8 +1663,7 @@ export const RecurrenceControlView: React.FC<RecurrenceControlViewProps> = ({
         )}
 
         {/* VISÃO B: GRADE PLANA (Por Condomínio OU Todos os Condomínios > Lista Plana) */}
-        {!loading &&
-          !apiError &&
+        {!apiError &&
           displayedItems.length > 0 &&
           (scopeMode === 'condominio' || globalLayout === 'lista') && (
             <div className="overflow-x-auto">
@@ -1730,7 +1801,7 @@ export const RecurrenceControlView: React.FC<RecurrenceControlViewProps> = ({
                                 type="button"
                                 onClick={() => openAuditModal('extraordinaria', [item])}
                                 className="px-2.5 py-1.5 text-[11px] font-medium rounded-md border border-rose-200 bg-white text-rose-700 hover:bg-rose-50 inline-flex items-center gap-1 transition-colors cursor-pointer"
-                                title="Remover recorrência (Extraordinária / Não recorrente)"
+                                title="Remover recorrência (Não Recorrente)"
                               >
                                 <Trash2 className="w-3 h-3" />
                                 <span>Remover</span>
@@ -1918,12 +1989,33 @@ export const RecurrenceControlView: React.FC<RecurrenceControlViewProps> = ({
                     />
                   </div>
 
+                  <div className="grid grid-cols-3 gap-2.5 text-center">
+                    <div className="rounded-lg border border-emerald-200 bg-emerald-50/70 py-2 px-2">
+                      <div className="text-sm font-bold text-emerald-700 tabular-nums">
+                        {auditModal.succeeded.length}
+                      </div>
+                      <div className="text-[10px] font-medium text-emerald-800">Confirmados</div>
+                    </div>
+                    <div className="rounded-lg border border-amber-200 bg-amber-50/70 py-2 px-2">
+                      <div className="text-sm font-bold text-amber-700 tabular-nums">
+                        {auditModal.blocked.length}
+                      </div>
+                      <div className="text-[10px] font-medium text-amber-800">Bloqueados</div>
+                    </div>
+                    <div className="rounded-lg border border-rose-200 bg-rose-50/70 py-2 px-2">
+                      <div className="text-sm font-bold text-rose-700 tabular-nums">
+                        {auditModal.failed.length}
+                      </div>
+                      <div className="text-[10px] font-medium text-rose-800">Falhas</div>
+                    </div>
+                  </div>
+
                   <p className="text-xs text-slate-600 truncate">
                     Validando e gravando: <strong>{auditModal.progress.currentLabel}</strong>
                   </p>
                   <p className="text-[11px] text-slate-400">
-                    Aguarde a conclusão. Cada despesa é validada e gravada individualmente para
-                    garantir total assertividade.
+                    Aguarde a conclusão. Cada despesa é pré-verificada e revalidada na Superlógica
+                    após a gravação, mantendo execução sequencial dentro de cada condomínio.
                   </p>
                 </div>
               )}
