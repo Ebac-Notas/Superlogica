@@ -21,7 +21,7 @@ import {
   fetchRetencoesVinculadas,
   getCachedFavorecidosCatalog,
   subscribeFavorecidosCatalog,
-  updateDespesa,
+  updateDespesaGrupoSaldo,
   updateDespesaRecorrenciaTipo,
   FetchDespesasOptions,
   normalizeSuperlogicaDateToIso,
@@ -581,31 +581,8 @@ export const ExpenseListView: React.FC<ExpenseListViewProps> = ({
           };
 
       const resolvedGs = resolveGrupoSaldo(origemModal.novaOrigemId);
-      const updatedApropriacoes =
-        baseDespesa.apropriacoes && baseDespesa.apropriacoes.length > 0
-          ? baseDespesa.apropriacoes.map((ap) =>
-              ap.especial
-                ? ap
-                : {
-                    ...ap,
-                    idGrupoSaldo: resolvedGs.id,
-                    grupoSaldo: resolvedGs.nome,
-                  }
-            )
-          : baseDespesa.apropriacoes;
-
-      const updatedItem: DespesaItem = {
-        ...baseDespesa,
-        idGrupoSaldo: resolvedGs.id,
-        grupoSaldo: resolvedGs.nome,
-        apropriacoes: updatedApropriacoes,
-        retencoes: undefined,
-      };
-
-      const res = await updateDespesa(accessToken, updatedItem, {
-        syncRecorrencia: false,
-        syncLinkedRetencoesGrupo: !updatedItem.idOrigemRetencao,
-      });
+      const res = await updateDespesaGrupoSaldo(accessToken, baseDespesa, resolvedGs);
+      const updatedItem = res.updatedItem;
 
       if (!res.success) {
         setOrigemModal((prev) => ({
@@ -2352,7 +2329,7 @@ export const ExpenseListView: React.FC<ExpenseListViewProps> = ({
                   e.preventDefault();
                   handleSearchLocal();
                 }}
-                className="flex-1 flex items-stretch rounded-xl overflow-hidden border border-slate-200 focus-within:border-blue-500 focus-within:ring-2 focus-within:ring-blue-500/15 bg-white shadow-2xs transition-all"
+                className="flex-1 max-w-md flex items-stretch rounded-xl overflow-hidden border border-slate-200 focus-within:border-blue-500 focus-within:ring-2 focus-within:ring-blue-500/15 bg-white shadow-2xs transition-all"
               >
                 <div className="relative flex-1 min-w-0">
                   <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />

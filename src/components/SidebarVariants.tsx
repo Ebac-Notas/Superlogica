@@ -29,6 +29,7 @@ export interface SidebarVariantProps {
   activeView: AppView;
   onSelectView: (view: AppView) => void;
   userEmail: string;
+  isAdmin?: boolean;
   onLogout: () => void;
   condominios: CondominioItem[];
   selectedCondominioId: string;
@@ -220,6 +221,7 @@ const getSubmenuPillarFromView = (view: AppView): SubmenuPillarId => {
     view === 'relatorio_taxa_extra' ||
     view === 'relatorio_fundo_reserva' ||
     view === 'relatorio_saldos_atuais' ||
+    view === 'relatorio_demonstrativo_acumulado' ||
     view === 'despesas_mes_atual'
   ) {
     return 'relatorios';
@@ -231,6 +233,7 @@ export const SidebarOption3TwoTier: React.FC<SidebarVariantProps> = ({
   activeView,
   onSelectView,
   userEmail,
+  isAdmin = false,
   onLogout,
   condominios,
   selectedCondominioId,
@@ -325,12 +328,28 @@ export const SidebarOption3TwoTier: React.FC<SidebarVariantProps> = ({
         </div>
 
         <div className="flex flex-col items-center gap-2">
-          <div
-            className="w-8 h-8 rounded-lg bg-slate-800 text-slate-200 text-[11px] font-semibold flex items-center justify-center"
-            title={userEmail}
-          >
-            {getUserInitials(userEmail)}
-          </div>
+          {isAdmin ? (
+            <button
+              type="button"
+              onClick={() => navigate('admin_privado')}
+              className={`w-8 h-8 rounded-lg text-[11px] font-semibold flex items-center justify-center transition-colors cursor-pointer ${
+                activeView === 'admin_privado'
+                  ? 'bg-blue-600 text-white ring-2 ring-blue-400/50'
+                  : 'bg-slate-800 text-slate-200 hover:bg-slate-700 hover:text-white'
+              }`}
+              title="Área Restrita"
+              aria-label="Abrir Área Restrita"
+            >
+              {getUserInitials(userEmail)}
+            </button>
+          ) : (
+            <div
+              className="w-8 h-8 rounded-lg bg-slate-800 text-slate-200 text-[11px] font-semibold flex items-center justify-center"
+              title={userEmail}
+            >
+              {getUserInitials(userEmail)}
+            </div>
+          )}
           <button
             type="button"
             onClick={onLogout}
@@ -508,6 +527,14 @@ export const SidebarOption3TwoTier: React.FC<SidebarVariantProps> = ({
               >
                 <span className="truncate">Saldos Atuais</span>
                 <span className="text-[11px] text-slate-400">PDF</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => navigate('relatorio_demonstrativo_acumulado')}
+                className={subRowClass(activeView === 'relatorio_demonstrativo_acumulado')}
+              >
+                <span className="truncate">Demonstrativo Acumulado</span>
+                <span className="text-[11px] text-slate-400">PDF/Excel</span>
               </button>
               <button
                 type="button"

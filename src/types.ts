@@ -595,6 +595,62 @@ export interface RelatorioFundoReservaItem {
   itensDetalhados?: any[];
 }
 
+export type TipoBuscaArrecadacao = 'data_pagamento' | 'referencia_emissao';
+
+export interface RelatorioArrecadacoesCompletasResultado {
+  idCondominio: string;
+  condominioNome: string;
+  cnpj?: string;
+  periodoLabel: string;
+  tipoBusca: TipoBuscaArrecadacao;
+  tipoBuscaLabel: string;
+  gruposSelecionados: GrupoSaldoRelatorio[];
+  secoesPorSaldo: RelatorioFundoReservaItem[];
+  totalReceitasGeral: number;
+  totalDespesasGeral: number;
+  totalSaldoGeral: number;
+}
+
+export interface DemonstrativoAcumuladoMes {
+  key: string; // YYYY-MM (ex: "2025-11")
+  label: string; // Ex: "NOV/2025"
+  inicioIso: string; // YYYY-MM-01
+  fimIso: string; // YYYY-MM-DD (último dia real do mês)
+}
+
+export type DemonstrativoAcumuladoSaldoBucket = GrupoSaldoRelatorio | 'outros';
+
+export interface DemonstrativoAcumuladoLinha {
+  conta: string; // Ex: "1.1.1" ou "2.1.1"
+  descricao: string; // Ex: "Cota Condominial"
+  tipo: 'receita' | 'despesa';
+  valoresPorMes: Record<string, number>; // key (YYYY-MM) -> valor no mês
+  valoresPorSaldo?: Partial<Record<DemonstrativoAcumuladoSaldoBucket, Record<string, number>>>;
+  acumulado: number;
+  media: number;
+}
+
+export interface DemonstrativoAcumuladoResultado {
+  idCondominio: string;
+  codigoCondominio?: string;
+  condominioNome: string;
+  cnpj?: string;
+  meses: DemonstrativoAcumuladoMes[];
+  periodoLabel: string; // Ex: "NOV/2025 a OUT/2026"
+  gruposSaldoSelecionados?: GrupoSaldoRelatorio[];
+  receitas: DemonstrativoAcumuladoLinha[];
+  despesas: DemonstrativoAcumuladoLinha[];
+  totaisReceitasPorMes: Record<string, number>;
+  totalReceitasAcumulado: number;
+  totalReceitasMedia: number;
+  totaisDespesasPorMes: Record<string, number>;
+  totalDespesasAcumulado: number;
+  totalDespesasMedia: number;
+  resultadoPorMes: Record<string, number>;
+  resultadoAcumulado: number;
+  resultadoMedia: number;
+}
+
 export type TaxaExtraMatchMotivo =
   | 'id_gruposaldo_2'
   | 'nome_grupo_extraordinario'

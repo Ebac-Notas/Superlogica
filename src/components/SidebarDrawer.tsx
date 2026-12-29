@@ -9,6 +9,7 @@ interface SidebarDrawerProps {
   activeView: AppView;
   onSelectView: (view: AppView) => void;
   userEmail: string;
+  isAdmin?: boolean;
   onLogout: () => void;
   condominios: CondominioItem[];
   selectedCondominioId: string;
@@ -23,6 +24,7 @@ export const SidebarDrawer: React.FC<SidebarDrawerProps> = ({
   activeView,
   onSelectView,
   userEmail,
+  isAdmin = false,
   onLogout,
   condominios = [],
   selectedCondominioId,
@@ -65,6 +67,7 @@ export const SidebarDrawer: React.FC<SidebarDrawerProps> = ({
           activeView={activeView}
           onSelectView={onSelectView}
           userEmail={userEmail}
+          isAdmin={isAdmin}
           onLogout={onLogout}
           condominios={safeCondominios}
           selectedCondominioId={selectedCondominioId}

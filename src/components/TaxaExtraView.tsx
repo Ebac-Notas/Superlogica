@@ -38,6 +38,7 @@ import { filterAndSortCondominios, isTestCondominio888 } from '../lib/stringUtil
 interface TaxaExtraViewProps {
   sessionToken: string;
   condominios: CondominioItem[];
+  activeCondominioId?: string;
 }
 
 type ResultTab = 'consolidado' | 'por_tipo' | 'outras_especiais' | 'alertas';
@@ -71,6 +72,7 @@ function getCiclo16a15(baseDate: Date, offsetMonths = 0): { inicio: string; fim:
 export const TaxaExtraView: React.FC<TaxaExtraViewProps> = ({
   sessionToken,
   condominios = [],
+  activeCondominioId,
 }) => {
   const initialCycle = getCiclo16a15(new Date(), 0);
 
@@ -80,10 +82,21 @@ export const TaxaExtraView: React.FC<TaxaExtraViewProps> = ({
     [condominios]
   );
 
+  const resolveValidGlobalCondo = (rawId: string | undefined, list: CondominioItem[]): string => {
+    const clean = String(rawId || '').trim();
+    if (!clean || clean === '-1' || clean === '0' || clean === 'all') return '';
+    return list.some((c) => String(c.id) === clean) ? clean : '';
+  };
+
+  const initialGlobalCondo = resolveValidGlobalCondo(activeCondominioId, condominiosOficiais);
+
   const [dataInicio, setDataInicio] = useState<string>(initialCycle.inicio);
   const [dataFim, setDataFim] = useState<string>(initialCycle.fim);
-  const [scopeMode, setScopeMode] = useState<'todos' | 'unico'>('todos');
-  const [selectedCondominioId, setSelectedCondominioId] = useState<string>('');
+  const [scopeMode, setScopeMode] = useState<'todos' | 'unico'>(() =>
+    initialGlobalCondo ? 'unico' : 'todos'
+  );
+  const [selectedCondominioId, setSelectedCondominioId] = useState<string>(initialGlobalCondo);
+  const lastSyncedGlobalCondoRef = useRef<string>(initialGlobalCondo);
   const [condoSearch, setCondoSearch] = useState<string>('');
   const [condoDropdownOpen, setCondoDropdownOpen] = useState<boolean>(false);
   const condoPickerRef = useRef<HTMLDivElement | null>(null);
@@ -91,6 +104,19 @@ export const TaxaExtraView: React.FC<TaxaExtraViewProps> = ({
 
   useEffect(() => {
     if (condominiosOficiais.length === 0) return;
+
+    const validGlobal = resolveValidGlobalCondo(activeCondominioId, condominiosOficiais);
+    if (validGlobal) {
+      if (validGlobal !== lastSyncedGlobalCondoRef.current) {
+        lastSyncedGlobalCondoRef.current = validGlobal;
+        setSelectedCondominioId(validGlobal);
+        setScopeMode('unico');
+        return;
+      }
+    } else {
+      lastSyncedGlobalCondoRef.current = '';
+    }
+
     if (
       selectedCondominioId &&
       condominiosOficiais.some((c) => String(c.id) === String(selectedCondominioId))
@@ -98,7 +124,7 @@ export const TaxaExtraView: React.FC<TaxaExtraViewProps> = ({
       return;
     }
     setSelectedCondominioId(String(condominiosOficiais[0].id));
-  }, [condominiosOficiais, selectedCondominioId]);
+  }, [condominiosOficiais, activeCondominioId, selectedCondominioId]);
 
   useEffect(() => {
     if (!condoDropdownOpen) return;

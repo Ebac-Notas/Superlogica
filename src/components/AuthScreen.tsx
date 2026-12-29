@@ -28,6 +28,8 @@ declare global {
 const TURNSTILE_SCRIPT_ID = 'cf-turnstile-api-script';
 const TURNSTILE_SCRIPT_SRC =
   'https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit';
+// Tokens do Cloudflare Turnstile expiram em 300s; renovamos proativamente após 210s
+const TURNSTILE_TOKEN_MAX_AGE_MS = 210_000;
 
 let turnstileLoadPromise: Promise<TurnstileApi | null> | null = null;
 
@@ -39,9 +41,12 @@ function loadTurnstileApi(): Promise<TurnstileApi | null> {
   turnstileLoadPromise = new Promise((resolve) => {
     const existing = document.getElementById(TURNSTILE_SCRIPT_ID) as HTMLScriptElement | null;
     if (existing) {
-      existing.addEventListener('load', () => resolve(window.turnstile || null), { once: true });
-      existing.addEventListener('error', () => resolve(null), { once: true });
-      return;
+      if (window.turnstile) {
+        resolve(window.turnstile);
+        return;
+      }
+      // Remove script antigo travado/falho para permitir novo carregamento sem F5
+      existing.remove();
     }
 
     const script = document.createElement('script');
@@ -49,12 +54,43 @@ function loadTurnstileApi(): Promise<TurnstileApi | null> {
     script.src = TURNSTILE_SCRIPT_SRC;
     script.async = true;
     script.defer = true;
-    script.onload = () => resolve(window.turnstile || null);
-    script.onerror = () => resolve(null);
+
+    const fail = () => {
+      turnstileLoadPromise = null;
+      script.remove();
+      resolve(null);
+    };
+
+    const loadTimeout = window.setTimeout(() => {
+      if (!window.turnstile) fail();
+    }, 10000);
+
+    script.onload = () => {
+      window.clearTimeout(loadTimeout);
+      if (window.turnstile) {
+        resolve(window.turnstile);
+      } else {
+        fail();
+      }
+    };
+    script.onerror = () => {
+      window.clearTimeout(loadTimeout);
+      fail();
+    };
     document.head.appendChild(script);
   });
 
   return turnstileLoadPromise;
+}
+
+function isCaptchaAuthError(message?: string): boolean {
+  const m = String(message || '').toLowerCase();
+  return (
+    m.includes('captcha') ||
+    m.includes('turnstile') ||
+    m.includes('timeout-or-duplicate') ||
+    m.includes('verification process failed')
+  );
 }
 
 interface AuthScreenProps {
@@ -103,7 +139,9 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
   const turnstileContainerRef = useRef<HTMLDivElement>(null);
   const turnstileWidgetIdRef = useRef<string | null>(null);
   const captchaTokenRef = useRef<string | null>(null);
+  const tokenIssuedAtRef = useRef<number>(0);
   const tokenWaitersRef = useRef<Array<(token: string | null) => void>>([]);
+  const isMountedRef = useRef<boolean>(true);
 
   useEffect(() => {
     setErrorMsg(initialError);
@@ -114,8 +152,14 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
     waiters.forEach((fn) => fn(token));
   }, []);
 
+  const hasFreshToken = useCallback((): boolean => {
+    if (!captchaTokenRef.current || !tokenIssuedAtRef.current) return false;
+    return Date.now() - tokenIssuedAtRef.current < TURNSTILE_TOKEN_MAX_AGE_MS;
+  }, []);
+
   const resetTurnstileWidget = useCallback(() => {
     captchaTokenRef.current = null;
+    tokenIssuedAtRef.current = 0;
     setCaptchaToken(null);
     if (window.turnstile && turnstileWidgetIdRef.current) {
       try {
@@ -125,6 +169,59 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
       }
     }
   }, []);
+
+  const ensureTurnstileRendered = useCallback(async (): Promise<boolean> => {
+    if (!isTurnstileEnabled) return false;
+    const api = await loadTurnstileApi();
+    if (!isMountedRef.current || !api || !turnstileContainerRef.current) return false;
+    if (turnstileWidgetIdRef.current) return true;
+
+    turnstileWidgetIdRef.current = api.render(turnstileContainerRef.current, {
+      sitekey: turnstileSiteKey,
+      appearance: 'interaction-only',
+      execution: 'render',
+      theme: 'light',
+      language: 'pt-br',
+      callback: (token: string) => {
+        if (!isMountedRef.current) return;
+        captchaTokenRef.current = token;
+        tokenIssuedAtRef.current = Date.now();
+        setCaptchaToken(token);
+        resolveTokenWaiters(token);
+      },
+      'expired-callback': () => {
+        if (!isMountedRef.current) return;
+        captchaTokenRef.current = null;
+        tokenIssuedAtRef.current = 0;
+        setCaptchaToken(null);
+        if (window.turnstile && turnstileWidgetIdRef.current) {
+          try {
+            window.turnstile.reset(turnstileWidgetIdRef.current);
+          } catch {
+            // ignore
+          }
+        }
+      },
+      'error-callback': () => {
+        if (!isMountedRef.current) return;
+        captchaTokenRef.current = null;
+        tokenIssuedAtRef.current = 0;
+        setCaptchaToken(null);
+        resolveTokenWaiters(null);
+        // Reagenda reset silencioso para se recuperar de falhas transitórias do navegador
+        window.setTimeout(() => {
+          if (isMountedRef.current && window.turnstile && turnstileWidgetIdRef.current) {
+            try {
+              window.turnstile.reset(turnstileWidgetIdRef.current);
+            } catch {
+              // ignore
+            }
+          }
+        }, 1200);
+      },
+    });
+    return Boolean(turnstileWidgetIdRef.current);
+  }, [isTurnstileEnabled, turnstileSiteKey, resolveTokenWaiters]);
 
   useEffect(() => {
     if (passwordSetupMode) {
@@ -138,48 +235,30 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
   }, [passwordSetupMode]);
 
   useEffect(() => {
+    isMountedRef.current = true;
     if (!isTurnstileEnabled) return;
-    let cancelled = false;
 
-    loadTurnstileApi().then((api) => {
-      if (cancelled || !api || !turnstileContainerRef.current) return;
-      if (turnstileWidgetIdRef.current) return;
+    void ensureTurnstileRendered();
 
-      turnstileWidgetIdRef.current = api.render(turnstileContainerRef.current, {
-        sitekey: turnstileSiteKey,
-        appearance: 'interaction-only',
-        execution: 'render',
-        theme: 'light',
-        language: 'pt-br',
-        callback: (token: string) => {
-          if (cancelled) return;
-          captchaTokenRef.current = token;
-          setCaptchaToken(token);
-          resolveTokenWaiters(token);
-        },
-        'expired-callback': () => {
-          if (cancelled) return;
-          captchaTokenRef.current = null;
-          setCaptchaToken(null);
-          if (window.turnstile && turnstileWidgetIdRef.current) {
-            try {
-              window.turnstile.reset(turnstileWidgetIdRef.current);
-            } catch {
-              // ignore
-            }
-          }
-        },
-        'error-callback': () => {
-          if (cancelled) return;
-          captchaTokenRef.current = null;
-          setCaptchaToken(null);
-          resolveTokenWaiters(null);
-        },
-      });
-    });
+    // Ao retornar para uma aba que ficou aberta/suspensa, renova proativamente tokens vencidos
+    const handleVisibilityOrFocus = () => {
+      if (document.visibilityState === 'hidden') return;
+      if (!hasFreshToken()) {
+        if (turnstileWidgetIdRef.current && window.turnstile) {
+          resetTurnstileWidget();
+        } else {
+          void ensureTurnstileRendered();
+        }
+      }
+    };
+
+    document.addEventListener('visibilitychange', handleVisibilityOrFocus);
+    window.addEventListener('focus', handleVisibilityOrFocus);
 
     return () => {
-      cancelled = true;
+      isMountedRef.current = false;
+      document.removeEventListener('visibilitychange', handleVisibilityOrFocus);
+      window.removeEventListener('focus', handleVisibilityOrFocus);
       resolveTokenWaiters(null);
       if (window.turnstile && turnstileWidgetIdRef.current) {
         try {
@@ -190,32 +269,39 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
         turnstileWidgetIdRef.current = null;
       }
     };
-  }, [isTurnstileEnabled, turnstileSiteKey, resolveTokenWaiters]);
+  }, [isTurnstileEnabled, ensureTurnstileRendered, hasFreshToken, resetTurnstileWidget, resolveTokenWaiters]);
 
-  const waitForTurnstileToken = useCallback(async (): Promise<string | null> => {
-    if (captchaTokenRef.current) return captchaTokenRef.current;
-
-    if (window.turnstile && turnstileWidgetIdRef.current) {
-      try {
-        window.turnstile.reset(turnstileWidgetIdRef.current);
-      } catch {
-        // ignore
+  const waitForTurnstileToken = useCallback(
+    async (forceRefresh: boolean = false): Promise<string | null> => {
+      if (!forceRefresh && hasFreshToken() && captchaTokenRef.current) {
+        return captchaTokenRef.current;
       }
-    }
 
-    return new Promise((resolve) => {
-      const timeoutId = window.setTimeout(() => {
-        tokenWaitersRef.current = tokenWaitersRef.current.filter((fn) => fn !== listener);
-        resolve(captchaTokenRef.current);
-      }, 6000);
+      const ready = await ensureTurnstileRendered();
+      if (!ready) return null;
 
-      const listener = (token: string | null) => {
-        window.clearTimeout(timeoutId);
-        resolve(token);
-      };
-      tokenWaitersRef.current.push(listener);
-    });
-  }, []);
+      // Se o token já chegou durante o ensureTurnstileRendered e não é refresh forçado, usa-o
+      if (!forceRefresh && hasFreshToken() && captchaTokenRef.current) {
+        return captchaTokenRef.current;
+      }
+
+      resetTurnstileWidget();
+
+      return new Promise((resolve) => {
+        const timeoutId = window.setTimeout(() => {
+          tokenWaitersRef.current = tokenWaitersRef.current.filter((fn) => fn !== listener);
+          resolve(hasFreshToken() ? captchaTokenRef.current : null);
+        }, 12000);
+
+        const listener = (token: string | null) => {
+          window.clearTimeout(timeoutId);
+          resolve(token);
+        };
+        tokenWaitersRef.current.push(listener);
+      });
+    },
+    [ensureTurnstileRendered, hasFreshToken, resetTurnstileWidget]
+  );
 
   const handleLogin = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -228,27 +314,47 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
     setErrorMsg(null);
 
     try {
-      let activeCaptchaToken: string | undefined;
-      if (isTurnstileEnabled) {
-        const token = captchaToken || (await waitForTurnstileToken());
-        if (!token) {
-          setErrorMsg(
-            'Não foi possível concluir a verificação de segurança automática. Aguarde um instante e tente novamente.'
-          );
-          setLoading(false);
-          return;
+      const attemptSignIn = async (forceFreshCaptcha: boolean) => {
+        let activeCaptchaToken: string | undefined;
+        if (isTurnstileEnabled) {
+          const token =
+            !forceFreshCaptcha && captchaToken && hasFreshToken()
+              ? captchaToken
+              : await waitForTurnstileToken(forceFreshCaptcha);
+          if (!token) {
+            return {
+              data: null,
+              error: {
+                message:
+                  'Não foi possível concluir a verificação de segurança automática. Tente clicar em Entrar novamente.',
+                isLocalCaptchaTimeout: true,
+              },
+            };
+          }
+          activeCaptchaToken = token;
         }
-        activeCaptchaToken = token;
-      }
 
-      const { data, error } = await supabase.auth.signInWithPassword({
-        email: email.trim(),
-        password,
-        options: activeCaptchaToken ? { captchaToken: activeCaptchaToken } : undefined,
-      });
+        const result = await supabase.auth.signInWithPassword({
+          email: email.trim(),
+          password,
+          options: activeCaptchaToken ? { captchaToken: activeCaptchaToken } : undefined,
+        });
 
-      if (isTurnstileEnabled) {
-        resetTurnstileWidget();
+        if (isTurnstileEnabled) {
+          resetTurnstileWidget();
+        }
+
+        return result;
+      };
+
+      let { data, error } = await attemptSignIn(false);
+
+      // Se o primeiro acesso falhou por token Turnstile expirado/recusado pelo navegador,
+      // renova o desafio e tenta automaticamente 1 vez sem exigir F5.
+      if (isTurnstileEnabled && error && isCaptchaAuthError(error.message)) {
+        const retryResult = await attemptSignIn(true);
+        data = retryResult.data;
+        error = retryResult.error;
       }
 
       if (error) {
@@ -257,7 +363,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
         return;
       }
 
-      if (data.session) {
+      if (data?.session) {
         try {
           localStorage.setItem('superlogica_saved_email', email.trim());
         } catch {

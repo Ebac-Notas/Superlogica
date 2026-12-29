@@ -100,18 +100,21 @@ export const DespesasMesAtualView: React.FC<DespesasMesAtualViewProps> = ({
   contas = [],
   selectedCondominioId,
 }) => {
+  const resolveValidGlobalCondo = (rawId: string | undefined, list: CondominioItem[]): string => {
+    const clean = String(rawId || '').trim();
+    if (!clean || clean === '-1' || clean === '0' || clean === 'all') return '';
+    return list.some((c) => String(c.id) === clean) ? clean : '';
+  };
+
+  const initialGlobalCondo = resolveValidGlobalCondo(selectedCondominioId, condominios);
   const initialCondoId = useMemo(() => {
-    if (
-      selectedCondominioId &&
-      selectedCondominioId !== 'all' &&
-      condominios.some((c) => String(c.id) === String(selectedCondominioId))
-    ) {
-      return String(selectedCondominioId);
-    }
+    const valid = resolveValidGlobalCondo(selectedCondominioId, condominios);
+    if (valid) return valid;
     return condominios[0]?.id ? String(condominios[0].id) : '';
   }, [selectedCondominioId, condominios]);
 
   const [condominioId, setCondominioId] = useState<string>(initialCondoId);
+  const lastSyncedGlobalCondoRef = useRef<string>(initialGlobalCondo);
   const [condoSearch, setCondoSearch] = useState<string>('');
   const [condoDropdownOpen, setCondoDropdownOpen] = useState<boolean>(false);
   const condoDropdownRef = useRef<HTMLDivElement>(null);
@@ -147,12 +150,25 @@ export const DespesasMesAtualView: React.FC<DespesasMesAtualViewProps> = ({
   const [openPrevistas, setOpenPrevistas] = useState<boolean>(true);
   const [openOpcionais, setOpenOpcionais] = useState<boolean>(false);
 
-  // Sincroniza o condomínio inicial quando a lista termina de carregar
+  // Sincroniza o condomínio quando o condomínio global muda ou quando a lista termina de carregar
   useEffect(() => {
+    if (condominios.length === 0) return;
+
+    const validGlobal = resolveValidGlobalCondo(selectedCondominioId, condominios);
+    if (validGlobal) {
+      if (validGlobal !== lastSyncedGlobalCondoRef.current) {
+        lastSyncedGlobalCondoRef.current = validGlobal;
+        setCondominioId(validGlobal);
+        return;
+      }
+    } else {
+      lastSyncedGlobalCondoRef.current = '';
+    }
+
     if (!condominioId && initialCondoId) {
       setCondominioId(initialCondoId);
     }
-  }, [condominioId, initialCondoId]);
+  }, [condominios, selectedCondominioId, condominioId, initialCondoId]);
 
   // Fecha dropdown de condomínios ao clicar fora
   useEffect(() => {

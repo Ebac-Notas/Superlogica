@@ -32,6 +32,7 @@ import { filterAndSortCondominios, isTestCondominio888 } from '../lib/stringUtil
 interface FundoReservaViewProps {
   sessionToken: string;
   condominios: CondominioItem[];
+  activeCondominioId?: string;
 }
 
 type ResultTab = 'consolidado' | 'por_vencimento';
@@ -67,6 +68,7 @@ function getFullMonthRange(baseDate: Date, offsetMonths = -1): { inicio: string;
 export const FundoReservaView: React.FC<FundoReservaViewProps> = ({
   sessionToken,
   condominios = [],
+  activeCondominioId,
 }) => {
   const initialPeriod = getFullMonthRange(new Date(), -1);
 
@@ -76,16 +78,40 @@ export const FundoReservaView: React.FC<FundoReservaViewProps> = ({
     [condominios]
   );
 
+  const resolveValidGlobalCondo = (rawId: string | undefined, list: CondominioItem[]): string => {
+    const clean = String(rawId || '').trim();
+    if (!clean || clean === '-1' || clean === '0' || clean === 'all') return '';
+    return list.some((c) => String(c.id) === clean) ? clean : '';
+  };
+
+  const initialGlobalCondo = resolveValidGlobalCondo(activeCondominioId, condominiosOficiais);
+
   const [dataInicio, setDataInicio] = useState<string>(initialPeriod.inicio);
   const [dataFim, setDataFim] = useState<string>(initialPeriod.fim);
-  const [scopeMode, setScopeMode] = useState<'todos' | 'unico'>('todos');
-  const [selectedCondominioId, setSelectedCondominioId] = useState<string>('');
+  const [scopeMode, setScopeMode] = useState<'todos' | 'unico'>(() =>
+    initialGlobalCondo ? 'unico' : 'todos'
+  );
+  const [selectedCondominioId, setSelectedCondominioId] = useState<string>(initialGlobalCondo);
+  const lastSyncedGlobalCondoRef = useRef<string>(initialGlobalCondo);
   const [condoSearch, setCondoSearch] = useState<string>('');
   const [condoDropdownOpen, setCondoDropdownOpen] = useState<boolean>(false);
   const condoPickerRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     if (condominiosOficiais.length === 0) return;
+
+    const validGlobal = resolveValidGlobalCondo(activeCondominioId, condominiosOficiais);
+    if (validGlobal) {
+      if (validGlobal !== lastSyncedGlobalCondoRef.current) {
+        lastSyncedGlobalCondoRef.current = validGlobal;
+        setSelectedCondominioId(validGlobal);
+        setScopeMode('unico');
+        return;
+      }
+    } else {
+      lastSyncedGlobalCondoRef.current = '';
+    }
+
     if (
       selectedCondominioId &&
       condominiosOficiais.some((c) => String(c.id) === String(selectedCondominioId))
@@ -93,7 +119,7 @@ export const FundoReservaView: React.FC<FundoReservaViewProps> = ({
       return;
     }
     setSelectedCondominioId(String(condominiosOficiais[0].id));
-  }, [condominiosOficiais, selectedCondominioId]);
+  }, [condominiosOficiais, activeCondominioId, selectedCondominioId]);
 
   const filteredCondominios = useMemo(
     () => filterAndSortCondominios(condominiosOficiais, condoSearch),

@@ -23,9 +23,11 @@ import { RelatoriosView } from './components/RelatoriosView';
 import { TaxaExtraView } from './components/TaxaExtraView';
 import { FundoReservaView } from './components/FundoReservaView';
 import { SaldosAtuaisView } from './components/SaldosAtuaisView';
+import { DemonstrativoAcumuladoView } from './components/DemonstrativoAcumuladoView';
 import { DespesasMesAtualView } from './components/DespesasMesAtualView';
 import { CondominiosApiTestView } from './components/CondominiosApiTestView';
 import { DebugPanel } from './components/DebugPanel';
+import { AdminPrivateView } from './components/AdminPrivateView';
 import { FavorecidosModal } from './components/FavorecidosModal';
 import { NovaDespesaModal } from './components/NovaDespesaModal';
 import { CheckCircle2, X } from 'lucide-react';
@@ -59,6 +61,7 @@ import {
   fetchLembretesUrgentCount,
   subscribeLembretesRealtime,
 } from './lib/lembretesService';
+import { fetchIsCurrentUserAdmin } from './lib/userProfileService';
 
 export default function App() {
   const [session, setSession] = useState<any>(null);
@@ -102,6 +105,7 @@ export default function App() {
   const [sharedSearchTerm, setSharedSearchTerm] = useState<string>('');
   const [officialPendingRecurrentCount, setOfficialPendingRecurrentCount] = useState<number | null>(null);
   const [urgentLembretesCount, setUrgentLembretesCount] = useState<number>(0);
+  const [isAdmin, setIsAdmin] = useState<boolean>(false);
 
   // Refs para sincronização sem race conditions (inicializa no mês atual)
   const despesasReqIdRef = useRef<number>(0);
@@ -128,6 +132,30 @@ export default function App() {
   const sessionTokenRef = useRef<string>(session?.access_token || '');
   sessionTokenRef.current = session?.access_token || '';
   const sessionUserId = !passwordSetupMode ? session?.user?.id || '' : '';
+
+  // Verifica permissão de administrador diretamente no Supabase (public.perfis_usuario com RLS)
+  useEffect(() => {
+    if (!sessionUserId) {
+      setIsAdmin(false);
+      return;
+    }
+    let cancelled = false;
+    fetchIsCurrentUserAdmin(sessionUserId).then((allowed) => {
+      if (!cancelled) {
+        setIsAdmin(allowed);
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [sessionUserId]);
+
+  // Garante que usuários sem permissão admin nunca permaneçam na aba privada
+  useEffect(() => {
+    if (!isAdmin && activeView === 'admin_privado') {
+      setActiveView('list_all');
+    }
+  }, [isAdmin, activeView]);
 
   // Carregar contagem leve de lembretes vencendo hoje / vencidos direto do Supabase (zero carga na Superlógica)
   // e manter sincronizada em tempo real entre todos os operadores via Supabase Realtime
@@ -789,6 +817,9 @@ export default function App() {
         onClose={() => setIsSidebarOpen(false)}
         activeView={activeView}
         onSelectView={(view) => {
+          if (view === 'admin_privado' && !isAdmin) {
+            return;
+          }
           if (view === 'form') {
             if (activeView === 'debug_proxy' || activeView === 'test_condominios') {
               setActiveView('list_all');
@@ -799,6 +830,7 @@ export default function App() {
           setActiveView(view);
         }}
         userEmail={session.user.email || 'Usuário'}
+        isAdmin={isAdmin}
         onLogout={handleLogout}
         condominios={condominios}
         selectedCondominioId={selectedCondominioId}
@@ -889,12 +921,17 @@ export default function App() {
       {/* Main Content Area */}
       <main
         className={`flex-1 w-full mx-auto py-5 sm:py-6 ${
-          activeView === 'pdf_launch'
+          activeView === 'pdf_launch' || activeView === 'relatorio_demonstrativo_acumulado'
             ? 'max-w-[1780px] px-3 sm:px-5'
             : 'max-w-[1480px] px-4 sm:px-6'
         }`}
       >
-        {activeView === 'debug_proxy' ? (
+        {activeView === 'admin_privado' && isAdmin ? (
+          <AdminPrivateView
+            sessionToken={session.access_token}
+            condominios={condominios}
+          />
+        ) : activeView === 'debug_proxy' ? (
           <DebugPanel />
         ) : activeView === 'test_condominios' ? (
           <CondominiosApiTestView
@@ -975,18 +1012,28 @@ export default function App() {
             key="relatorio_taxa_extra"
             sessionToken={session.access_token}
             condominios={condominios}
+            activeCondominioId={selectedCondominioId}
           />
         ) : activeView === 'relatorio_fundo_reserva' ? (
           <FundoReservaView
             key="relatorio_fundo_reserva"
             sessionToken={session.access_token}
             condominios={condominios}
+            activeCondominioId={selectedCondominioId}
           />
         ) : activeView === 'relatorio_saldos_atuais' ? (
           <SaldosAtuaisView
             key="relatorio_saldos_atuais"
             sessionToken={session.access_token}
             condominios={condominios}
+            activeCondominioId={selectedCondominioId}
+          />
+        ) : activeView === 'relatorio_demonstrativo_acumulado' ? (
+          <DemonstrativoAcumuladoView
+            key="relatorio_demonstrativo_acumulado"
+            sessionToken={session.access_token}
+            condominios={condominios}
+            activeCondominioId={selectedCondominioId}
           />
         ) : activeView === 'relatorios' ? (
           <RelatoriosView
@@ -994,6 +1041,7 @@ export default function App() {
             mode="completo"
             sessionToken={session.access_token}
             condominios={condominios}
+            activeCondominioId={selectedCondominioId}
           />
         ) : activeView === 'despesas_mes_atual' ? (
           <DespesasMesAtualView

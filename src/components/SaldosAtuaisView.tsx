@@ -31,6 +31,7 @@ import {
 interface SaldosAtuaisViewProps {
   sessionToken: string;
   condominios: CondominioItem[];
+  activeCondominioId?: string;
 }
 
 function toIsoDate(d: Date): string {
@@ -71,6 +72,7 @@ function formatAccountingCell(
 export const SaldosAtuaisView: React.FC<SaldosAtuaisViewProps> = ({
   sessionToken,
   condominios = [],
+  activeCondominioId,
 }) => {
   const todayIso = toIsoDate(new Date());
   const prevMonth = getFullMonthRange(new Date(), -1);
@@ -80,18 +82,39 @@ export const SaldosAtuaisView: React.FC<SaldosAtuaisViewProps> = ({
     [condominios]
   );
 
+  const resolveValidGlobalCondo = (rawId: string | undefined, list: CondominioItem[]): string => {
+    const clean = String(rawId || '').trim();
+    if (!clean || clean === '-1' || clean === '0' || clean === 'all') return '';
+    return list.some((c) => String(c.id) === clean) ? clean : '';
+  };
+
+  const initialGlobalCondo = resolveValidGlobalCondo(activeCondominioId, condominiosOficiais);
+
   const [modo, setModo] = useState<'previsao_atual' | 'periodo_fechado'>('previsao_atual');
   const [dataInicio, setDataInicio] = useState<string>(prevMonth.inicio);
   const [dataFim, setDataFim] = useState<string>(prevMonth.fim);
   const [dataAlvo, setDataAlvo] = useState<string>(todayIso);
 
-  const [selectedCondominioId, setSelectedCondominioId] = useState<string>('');
+  const [selectedCondominioId, setSelectedCondominioId] = useState<string>(initialGlobalCondo);
+  const lastSyncedGlobalCondoRef = useRef<string>(initialGlobalCondo);
   const [condoSearch, setCondoSearch] = useState<string>('');
   const [condoDropdownOpen, setCondoDropdownOpen] = useState<boolean>(false);
   const condoPickerRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     if (condominiosOficiais.length === 0) return;
+
+    const validGlobal = resolveValidGlobalCondo(activeCondominioId, condominiosOficiais);
+    if (validGlobal) {
+      if (validGlobal !== lastSyncedGlobalCondoRef.current) {
+        lastSyncedGlobalCondoRef.current = validGlobal;
+        setSelectedCondominioId(validGlobal);
+        return;
+      }
+    } else {
+      lastSyncedGlobalCondoRef.current = '';
+    }
+
     if (
       selectedCondominioId &&
       condominiosOficiais.some((c) => String(c.id) === String(selectedCondominioId))
@@ -100,7 +123,7 @@ export const SaldosAtuaisView: React.FC<SaldosAtuaisViewProps> = ({
     }
     const condo162 = condominiosOficiais.find((c) => extractCondominioCode3(c) === '162');
     setSelectedCondominioId(String((condo162 || condominiosOficiais[0]).id));
-  }, [condominiosOficiais, selectedCondominioId]);
+  }, [condominiosOficiais, activeCondominioId, selectedCondominioId]);
 
   const filteredCondominios = useMemo(
     () => filterAndSortCondominios(condominiosOficiais, condoSearch),

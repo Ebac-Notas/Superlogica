@@ -500,13 +500,24 @@ export async function generateDespesasMesAtualReport(
     if (c?.codigo) contasMap.set(c.codigo, c);
   });
 
-  // Consultas reais em paralelo na API da Superlógica
-  const [despesasRes, recorrentesRes] = await Promise.all([
+  // Consultas reais em paralelo na API da Superlógica:
+  // 1) Por vencimento (M-3..M): base para histórico, Bloco 2 (A Pagar) e deduplicação do Bloco 3 (Previstas)
+  // 2) Por liquidação (M): base do Bloco 1 (Pagas no Mês), alinhada ao regime de caixa do Demonstrativo Acumulado
+  // 3) Recorrentes não lançadas (M): base para previsões oficiais
+  const [despesasRes, pagasLiquidadasRes, recorrentesRes] = await Promise.all([
     fetchDespesas(accessToken, condId, {
       dtInicio: startHistoryIso,
       dtFim: targetEndIso,
       comStatus: 'todas',
       filtrarpor: 'vencimento',
+      fetchAllPages: true,
+      forceRefresh: true,
+    }),
+    fetchDespesas(accessToken, condId, {
+      dtInicio: targetStartIso,
+      dtFim: targetEndIso,
+      comStatus: 'liquidadas',
+      filtrarpor: 'liquidacao',
       fetchAllPages: true,
       forceRefresh: true,
     }),
@@ -519,7 +530,11 @@ export async function generateDespesasMesAtualReport(
     }),
   ]);
 
-  if (despesasRes.error && (!despesasRes.despesas || despesasRes.despesas.length === 0)) {
+  if (
+    despesasRes.error &&
+    (!despesasRes.despesas || despesasRes.despesas.length === 0) &&
+    (!pagasLiquidadasRes.despesas || pagasLiquidadasRes.despesas.length === 0)
+  ) {
     return {
       idCondominio: condId,
       condominioNome: condNome,
@@ -569,7 +584,7 @@ export async function generateDespesasMesAtualReport(
   const historyMonthsAvailable = mesesComDadosHistorico.length;
   const isCondominioNovo = historyMonthsAvailable < 3;
 
-  // Mapear Bloco 1 (Pagas) e Bloco 2 (A Pagar Lançadas)
+  // Mapear Bloco 1 (Pagas no Mês por data de pagamento/liquidação) e Bloco 2 (A Pagar Lançadas por vencimento)
   const mapToLancada = (d: DespesaItem): DespesaMesAtualLancada => {
     const conta = isValidAnalyticalAccountCode(d.contaContabil) ? d.contaContabil.trim() : '';
     const descConta =
@@ -601,14 +616,34 @@ export async function generateDespesasMesAtualReport(
     };
   };
 
+  const usePaidFallback =
+    Boolean(pagasLiquidadasRes.error) &&
+    (!pagasLiquidadasRes.despesas || pagasLiquidadasRes.despesas.length === 0);
+  const paidSourceRaw = usePaidFallback ? allDespesas : pagasLiquidadasRes.despesas || [];
+
+  const seenPaidKeys = new Set<string>();
   const pagasRaw: DespesaMesAtualLancada[] = [];
+
+  for (const d of paidSourceRaw) {
+    if (!d || String(d.idCondominio) !== condId || isCancelledExpense(d)) continue;
+    const liqIso = d.dataLiquidacao ? String(d.dataLiquidacao).trim().slice(0, 10) : '';
+    const isPaidInMonth = liqIso
+      ? liqIso.slice(0, 7) === competencia
+      : Boolean(d.liquidada) && !usePaidFallback;
+    if (!isPaidInMonth) continue;
+
+    const dedupKey = String(d.idParcela || d.idDespesa || d.id || '');
+    if (dedupKey && seenPaidKeys.has(dedupKey)) continue;
+    if (dedupKey) seenPaidKeys.add(dedupKey);
+
+    pagasRaw.push(mapToLancada(d));
+  }
+
   const aPagarLancadasRaw: DespesaMesAtualLancada[] = [];
 
   for (const d of currentMonthRaw) {
     const mapped = mapToLancada(d);
-    if (mapped.liquidada) {
-      pagasRaw.push(mapped);
-    } else {
+    if (!mapped.liquidada) {
       aPagarLancadasRaw.push(mapped);
     }
   }
