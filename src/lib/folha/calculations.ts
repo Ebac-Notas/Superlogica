@@ -307,7 +307,8 @@ export interface AdjustedPaystubValues {
 
 /**
  * Usado na exportação Excel (Planilha Consolidada):
- * Mantém Salário Líquido Total intacto; se alimentação/transporte < 0, zera o benefício e deduz do salário.
+ * Mantém Salário Líquido Total intacto; se alimentação/transporte/13º < 0, zera o item
+ * sem deduzir novamente do salário (pois o líquido da folha já contempla os descontos).
  */
 export const adjustPaystubValues = (
   rawSalario: number,
@@ -319,26 +320,17 @@ export const adjustPaystubValues = (
   let alimentacao = rawAlimentacao;
   let transporte = rawTransporte;
   let decimoTerceiro = rawDecimoTerceiro;
-  let alimentacaoDeducted = false;
-  let transporteDeducted = false;
-  let decimoTerceiroDeducted = false;
 
   if (alimentacao < 0) {
-    salario += alimentacao;
     alimentacao = 0;
-    alimentacaoDeducted = true;
   }
 
   if (transporte < 0) {
-    salario += transporte;
     transporte = 0;
-    transporteDeducted = true;
   }
 
   if (decimoTerceiro < 0) {
-    salario += decimoTerceiro;
     decimoTerceiro = 0;
-    decimoTerceiroDeducted = true;
   }
 
   salario = round2(salario);
@@ -350,16 +342,17 @@ export const adjustPaystubValues = (
     transporte: round2(transporte),
     decimoTerceiro: round2(decimoTerceiro),
     isSalarioNegativo: salario < 0,
-    alimentacaoDeducted,
-    transporteDeducted,
-    decimoTerceiroDeducted,
+    alimentacaoDeducted: false,
+    transporteDeducted: false,
+    decimoTerceiroDeducted: false,
   };
 };
 
 /**
  * Usado na exportação PDF, pré-visualização da Folha de Classificação e rateio contábil:
- * Salário = Total da folha MENOS alimentação MENOS transporte MENOS 13º salário líquido.
- * Se alimentação/transporte/13º < 0, define como Ausente (0) e deduz a diferença do salário.
+ * Salário = Total da folha (já líquido) MENOS alimentação positiva MENOS transporte positivo MENOS 13º positivo.
+ * Se alimentação/transporte/13º <= 0, define como Ausente (0) sem deduzir do salário,
+ * garantindo que Salários + Alimentação + Transporte (+ 13º) seja sempre igual ao Total Folha.
  */
 export const adjustPaystubValuesForPdf = (
   rawSalario: number,
@@ -371,32 +364,23 @@ export const adjustPaystubValuesForPdf = (
   let alimentacao = rawAlimentacao;
   let transporte = rawTransporte;
   let decimoTerceiro = rawDecimoTerceiro;
-  let alimentacaoDeducted = false;
-  let transporteDeducted = false;
-  let decimoTerceiroDeducted = false;
 
   if (alimentacao > 0) {
     salario -= alimentacao;
   } else if (alimentacao < 0) {
-    salario += alimentacao;
     alimentacao = 0;
-    alimentacaoDeducted = true;
   }
 
   if (transporte > 0) {
     salario -= transporte;
   } else if (transporte < 0) {
-    salario += transporte;
     transporte = 0;
-    transporteDeducted = true;
   }
 
   if (decimoTerceiro > 0) {
     salario -= decimoTerceiro;
   } else if (decimoTerceiro < 0) {
-    salario += decimoTerceiro;
     decimoTerceiro = 0;
-    decimoTerceiroDeducted = true;
   }
 
   salario = round2(salario);
@@ -408,9 +392,9 @@ export const adjustPaystubValuesForPdf = (
     transporte: round2(transporte),
     decimoTerceiro: round2(decimoTerceiro),
     isSalarioNegativo: salario < 0,
-    alimentacaoDeducted,
-    transporteDeducted,
-    decimoTerceiroDeducted,
+    alimentacaoDeducted: false,
+    transporteDeducted: false,
+    decimoTerceiroDeducted: false,
   };
 };
 
