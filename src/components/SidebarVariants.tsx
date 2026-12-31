@@ -20,6 +20,9 @@ import {
   FileUp,
   Bell,
   Zap,
+  Wrench,
+  MapPin,
+  Archive,
 } from 'lucide-react';
 import { AppView } from './Navbar';
 import { CondominioItem } from '../types';
@@ -210,9 +213,15 @@ const CondominioInlinePicker: React.FC<CondominioInlinePickerProps> = ({
 // ============================================================================
 // MENU LATERAL EM 2 NÍVEIS (TRILHO DE ÍCONES + SUBMENU)
 // ============================================================================
-type SubmenuPillarId = 'rotina' | 'relatorios' | 'cadastros';
+type SubmenuPillarId = 'rotina' | 'arquivo' | 'relatorios' | 'cadastros' | 'ferramentas';
 
 const getSubmenuPillarFromView = (view: AppView): SubmenuPillarId => {
+  if (view === 'repositorio_notas') {
+    return 'arquivo';
+  }
+  if (view === 'localizar_condominio') {
+    return 'ferramentas';
+  }
   if (view === 'inscricoes_consumo') {
     return 'cadastros';
   }
@@ -270,12 +279,16 @@ export const SidebarOption3TwoTier: React.FC<SidebarVariantProps> = ({
     { id: 'rotina', label: 'Rotina', icon: <Clock className="w-4 h-4" /> },
     { id: 'relatorios', label: 'Relatórios', icon: <BarChart3 className="w-4 h-4" /> },
     { id: 'cadastros', label: 'Cadastros', icon: <FolderKanban className="w-4 h-4" /> },
+    { id: 'ferramentas', label: 'Ferramentas', icon: <Wrench className="w-4 h-4" /> },
+    { id: 'arquivo', label: 'Arquivo', icon: <Archive className="w-4 h-4" /> },
   ];
 
   const submenuTitle: Record<SubmenuPillarId, string> = {
     rotina: 'Rotina Mensal',
+    arquivo: 'Arquivo',
     relatorios: 'Relatórios',
     cadastros: 'Cadastros',
+    ferramentas: 'Ferramentas',
   };
 
   const subRowClass = (isActive: boolean) =>
@@ -286,16 +299,16 @@ export const SidebarOption3TwoTier: React.FC<SidebarVariantProps> = ({
     }`;
 
   return (
-    <div className="w-[312px] h-full flex select-none border-r border-slate-200 bg-white">
+    <div className="w-[372px] max-w-[92vw] h-full flex select-none border-r border-slate-200 bg-white">
       {/* Tier 1: Slim Dark Navy Icon Rail */}
-      <div className="w-[68px] bg-[#0F172A] text-slate-300 flex flex-col items-center py-3.5 justify-between shrink-0">
-        <div className="flex flex-col items-center gap-2 w-full px-1.5">
+      <div className="w-[72px] bg-[#0F172A] text-slate-300 flex flex-col items-center py-3.5 justify-between shrink-0">
+        <div className="flex flex-col items-center gap-2 w-full px-1">
           <div className="flex flex-col gap-1 w-full">
             {/* Botão direto para Todas as Despesas */}
             <button
               type="button"
               onClick={() => navigate('list_all')}
-              className={`relative w-full py-2 px-1 rounded-lg flex flex-col items-center justify-center gap-1 transition-colors cursor-pointer ${
+              className={`relative w-full py-2 px-0.5 rounded-lg flex flex-col items-center justify-center gap-1 transition-colors cursor-pointer ${
                 isExpensesView
                   ? 'bg-blue-600 text-white'
                   : 'text-slate-400 hover:text-slate-100 hover:bg-slate-800/50'
@@ -313,14 +326,14 @@ export const SidebarOption3TwoTier: React.FC<SidebarVariantProps> = ({
                   key={p.id}
                   type="button"
                   onClick={() => setActiveSubmenu(p.id)}
-                  className={`relative w-full py-2 px-1 rounded-lg flex flex-col items-center justify-center gap-1 transition-colors cursor-pointer ${
+                  className={`relative w-full py-2 px-0.5 rounded-lg flex flex-col items-center justify-center gap-1 transition-colors cursor-pointer ${
                     selected
                       ? 'bg-slate-800 text-white'
                       : 'text-slate-400 hover:text-slate-100 hover:bg-slate-800/50'
                   }`}
                 >
                   {p.icon}
-                  <span className="text-[10px] font-medium leading-none">{p.label}</span>
+                  <span className="text-[10px] font-medium leading-none tracking-tight">{p.label}</span>
                 </button>
               );
             })}
@@ -494,6 +507,22 @@ export const SidebarOption3TwoTier: React.FC<SidebarVariantProps> = ({
             </>
           )}
 
+          {activeSubmenu === 'arquivo' && (
+            <>
+              <button
+                type="button"
+                onClick={() => navigate('repositorio_notas')}
+                className={subRowClass(activeView === 'repositorio_notas')}
+              >
+                <span className="flex items-center gap-2 min-w-0">
+                  <Archive className="w-4 h-4 shrink-0 text-slate-400" />
+                  <span className="truncate">Repositório de Notas</span>
+                </span>
+                <span className="text-[11px] text-slate-400">XML/PDF</span>
+              </button>
+            </>
+          )}
+
           {activeSubmenu === 'relatorios' && (
             <>
               <button
@@ -572,6 +601,21 @@ export const SidebarOption3TwoTier: React.FC<SidebarVariantProps> = ({
                 <span className="flex items-center gap-2 min-w-0">
                   <Zap className="w-4 h-4 shrink-0 text-slate-400" />
                   <span className="truncate">Inscrições Neoenergia & CAESB</span>
+                </span>
+              </button>
+            </>
+          )}
+
+          {activeSubmenu === 'ferramentas' && (
+            <>
+              <button
+                type="button"
+                onClick={() => navigate('localizar_condominio')}
+                className={subRowClass(activeView === 'localizar_condominio')}
+              >
+                <span className="flex items-center gap-2 min-w-0">
+                  <MapPin className="w-4 h-4 shrink-0 text-slate-400" />
+                  <span className="truncate">Localizar Condomínio</span>
                 </span>
               </button>
             </>

@@ -17,6 +17,7 @@ import { PendingRecurrentExpensesView } from './components/PendingRecurrentExpen
 import { RecurrenceControlView } from './components/RecurrenceControlView';
 import { DailyLiquidationView } from './components/DailyLiquidationView';
 import { LembretesView } from './components/LembretesView';
+import { RepositorioNotasView } from './components/RepositorioNotasView';
 import { InscricoesConsumoView } from './components/InscricoesConsumoView';
 import { WhatsAppRemindersView } from './components/WhatsAppRemindersView';
 import { RelatoriosView } from './components/RelatoriosView';
@@ -25,6 +26,7 @@ import { FundoReservaView } from './components/FundoReservaView';
 import { SaldosAtuaisView } from './components/SaldosAtuaisView';
 import { DemonstrativoAcumuladoView } from './components/DemonstrativoAcumuladoView';
 import { DespesasMesAtualView } from './components/DespesasMesAtualView';
+import { LocalizarCondominioView } from './components/LocalizarCondominioView';
 import { CondominiosApiTestView } from './components/CondominiosApiTestView';
 import { DebugPanel } from './components/DebugPanel';
 import { AdminPrivateView } from './components/AdminPrivateView';
@@ -988,6 +990,16 @@ export default function App() {
             }}
             onUrgentCountChange={setUrgentLembretesCount}
           />
+        ) : activeView === 'repositorio_notas' ? (
+          <RepositorioNotasView
+            condominios={condominios}
+            selectedCondominioId={selectedCondominioId}
+            onSelectCondominio={handleSelectCondominio}
+            activeMonthRef={sharedMonthRef}
+            onChangeActiveMonthRef={setSharedMonthRef}
+            userEmail={session.user?.email || ''}
+            onNotify={showSuccessToast}
+          />
         ) : activeView === 'inscricoes_consumo' ? (
           <InscricoesConsumoView
             sessionToken={session.access_token}
@@ -1049,6 +1061,16 @@ export default function App() {
             condominios={condominios}
             contas={contas}
             selectedCondominioId={selectedCondominioId}
+          />
+        ) : activeView === 'localizar_condominio' ? (
+          <LocalizarCondominioView
+            sessionToken={session.access_token}
+            initialCondominios={condominios}
+            selectedCondominioId={selectedCondominioId}
+            onSelectCondominio={(condId) => {
+              handleSelectCondominio(condId);
+              setActiveView('list_all');
+            }}
           />
         ) : activeView === 'form' ? (
           <ExpenseForm

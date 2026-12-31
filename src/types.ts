@@ -11,6 +11,13 @@ export interface CondominioItem {
   fantasia?: string;
   cnpj?: string;
   cidade?: string;
+  estado?: string;
+  endereco?: string;
+  numero?: string;
+  complemento?: string;
+  bairro?: string;
+  cep?: string;
+  enderecoCompleto?: string;
   fechamento?: string;
   idPlanoConta?: string;
   ativo?: boolean;

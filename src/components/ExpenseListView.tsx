@@ -19,6 +19,9 @@ import {
   fetchAllDespesasCondominio,
   fetchDespesaDetalhe,
   fetchRetencoesVinculadas,
+  getCachedParcelaLabel,
+  resolveMissingParcelasForExpenses,
+  ResolvedParcelaLabel,
   getCachedFavorecidosCatalog,
   subscribeFavorecidosCatalog,
   updateDespesaGrupoSaldo,
@@ -261,6 +264,7 @@ export const ExpenseListView: React.FC<ExpenseListViewProps> = ({
   const [selectedFormasPag, setSelectedFormasPag] = useState<Set<string>>(
     () => new Set(FORMAS_PAGAMENTO.map((f) => f.id))
   );
+  const [hideTributos, setHideTributos] = useState<boolean>(true);
   const [origemFilter, setOrigemFilter] = useState<'todos' | '1' | '3' | '2'>('todos');
   const [showDiagnostics, setShowDiagnostics] = useState<boolean>(false);
 
@@ -1153,6 +1157,9 @@ export const ExpenseListView: React.FC<ExpenseListViewProps> = ({
     setApiStatusFilter(draftApiStatus);
     setFiltrarPorDateType(draftDateType);
     setSelectedFormasPag(new Set(draftSelectedFormasPag));
+    if (draftSelectedFormasPag.size === 1 && draftSelectedFormasPag.has('11')) {
+      setHideTributos(false);
+    }
     setOrigemFilter(draftOrigemFilter);
     setStatusFilter('todos');
     setIsFilterModalOpen(false);
@@ -1196,6 +1203,30 @@ export const ExpenseListView: React.FC<ExpenseListViewProps> = ({
     if (!list.includes(draftYear)) list.push(draftYear);
     return list.sort((a, b) => b - a);
   }, [draftYear]);
+
+  const [resolvedParcelasMap, setResolvedParcelasMap] = useState<
+    Record<string, ResolvedParcelaLabel>
+  >({});
+
+  const getParcelaLookupKey = (d: DespesaItem): string | null => {
+    const cleanCondo = String(d.idCondominio || '').trim();
+    const rawDesp = String(d.idDespesa || '')
+      .replace(/^[pd]_/, '')
+      .split('_')[0]
+      .trim();
+    const cleanParc = String(d.idParcela || '').replace(/^[pd]_/, '').trim();
+    if (!cleanCondo || !rawDesp || !/^\d+$/.test(rawDesp) || !cleanParc) return null;
+    return `${cleanCondo}::${String(Number(rawDesp))}::${cleanParc}`;
+  };
+
+  const getEffectiveNumParcela = (d: DespesaItem): string | undefined => {
+    if (d.numParcela) return d.numParcela;
+    const lookupKey = getParcelaLookupKey(d);
+    if (lookupKey && resolvedParcelasMap[lookupKey]?.numParcela) {
+      return resolvedParcelasMap[lookupKey].numParcela;
+    }
+    return getCachedParcelaLabel(d.idCondominio, d.idDespesa, d.idParcela)?.numParcela;
+  };
 
   const normalizeSearchText = (val: string) =>
     val.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
@@ -1280,7 +1311,7 @@ export const ExpenseListView: React.FC<ExpenseListViewProps> = ({
         ...rawDocValues,
         docDigitsJoined,
         d.complemento || '',
-        d.numParcela || '',
+        getEffectiveNumParcela(d) || '',
         d.contaContabil || '',
         d.descricaoConta || '',
         d.numeroDocumento || '',
@@ -1345,12 +1376,24 @@ export const ExpenseListView: React.FC<ExpenseListViewProps> = ({
     return isNaN(t) ? null : t;
   };
 
+  const isTributoSemCodigoBarras = (d: DespesaItem): boolean => {
+    const formaId = String(d.formaPagamento ?? '').trim();
+    if (formaId === '11') return true;
+    const formaNomeNorm = normalizeSearchText(d.formaPagamentoNome || '');
+    return formaNomeNorm.includes('tributo sem codigo');
+  };
+
   // Base filtrada por aba, período e busca textual (sem statusFilter, para manter o resumo Financeiro sempre clicável)
   const baseFilteredExpenses = useMemo(() => {
     const startTimestamp = !searchAllMode && startDate ? new Date(`${startDate}T00:00:00`).getTime() : null;
     const endTimestamp = !searchAllMode && endDate ? new Date(`${endDate}T23:59:59`).getTime() : null;
 
     return tabFiltered.filter((d) => {
+      // 0. Ocultar "Tributo sem código de barras" (padrão dos encargos) quando marcado
+      if (hideTributos && isTributoSemCodigoBarras(d)) {
+        return false;
+      }
+
       // 1. Forma de Pagamento Filter (quando todas estão marcadas, não descarta códigos novos/desconhecidos)
       if (selectedFormasPag.size < FORMAS_PAGAMENTO.length) {
         const itemFormaId = String(d.formaPagamento ?? '0').trim() || '0';
@@ -1391,7 +1434,7 @@ export const ExpenseListView: React.FC<ExpenseListViewProps> = ({
       return matchesExpenseSearch(d, effectiveSearchTerm);
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [tabFiltered, effectiveSearchTerm, selectedFormasPag, origemFilter, startDate, endDate, filtrarPorDateType, searchAllMode, favorecidoDocLookup]);
+  }, [tabFiltered, effectiveSearchTerm, selectedFormasPag, hideTributos, origemFilter, startDate, endDate, filtrarPorDateType, searchAllMode, favorecidoDocLookup]);
 
   const condominioSortOrderMap = useMemo(() => {
     const sorted = sortCondominiosByClientCode(condominios || []);
@@ -1462,6 +1505,7 @@ export const ExpenseListView: React.FC<ExpenseListViewProps> = ({
     activeTab,
     statusFilter,
     selectedFormasPag,
+    hideTributos,
     origemFilter,
     effectiveSearchTerm,
     searchAllMode,
@@ -1477,6 +1521,39 @@ export const ExpenseListView: React.FC<ExpenseListViewProps> = ({
   const paginatedExpenses = useMemo(() => {
     return displayedExpenses.slice(pageStartIdx, pageStartIdx + pageSize);
   }, [displayedExpenses, pageStartIdx, pageSize]);
+
+  useEffect(() => {
+    if (searchAllMode || loading || !accessToken || paginatedExpenses.length === 0) return;
+
+    const controller = new AbortController();
+    resolveMissingParcelasForExpenses(accessToken, paginatedExpenses, {
+      signal: controller.signal,
+      concurrency: 4,
+    })
+      .then((updates) => {
+        if (controller.signal.aborted) return;
+        const keys = Object.keys(updates);
+        if (keys.length === 0) return;
+        setResolvedParcelasMap((prev) => {
+          let changed = false;
+          const next = { ...prev };
+          for (const k of keys) {
+            if (prev[k]?.numParcela !== updates[k].numParcela) {
+              next[k] = updates[k];
+              changed = true;
+            }
+          }
+          return changed ? next : prev;
+        });
+      })
+      .catch(() => {
+        // ignora erros silenciosos no enriquecimento de parcelas
+      });
+
+    return () => {
+      controller.abort();
+    };
+  }, [paginatedExpenses, searchAllMode, loading, accessToken]);
 
   const getRowSelectionKey = (d: DespesaItem, fallbackIdx: number) =>
     `${d.idCondominio || 'c'}_${d.id}_${d.idParcela || fallbackIdx}`;
@@ -2077,6 +2154,31 @@ export const ExpenseListView: React.FC<ExpenseListViewProps> = ({
                 {summaryMetrics.countExibido}{' '}
                 {summaryMetrics.countExibido === 1 ? 'lançamento' : 'lançamentos'}
               </span>
+              <span aria-hidden="true">·</span>
+              <button
+                type="button"
+                role="checkbox"
+                aria-checked={hideTributos}
+                onClick={() => setHideTributos((prev) => !prev)}
+                title="Ocultar lançamentos com forma de pagamento 'Tributo sem código de barras'"
+                className={`inline-flex items-center gap-1.5 text-xs sm:text-[13px] transition-colors cursor-pointer select-none ${
+                  hideTributos
+                    ? 'text-slate-600 hover:text-slate-800'
+                    : 'text-slate-400 hover:text-slate-600'
+                }`}
+              >
+                <span
+                  aria-hidden="true"
+                  className={`w-3.5 h-3.5 rounded-[4px] border flex items-center justify-center transition-colors shrink-0 ${
+                    hideTributos
+                      ? 'bg-slate-600 border-slate-600 text-white'
+                      : 'bg-white border-slate-300'
+                  }`}
+                >
+                  {hideTributos && <Check className="w-2.5 h-2.5 stroke-[3]" />}
+                </span>
+                <span>Ocultar tributos</span>
+              </button>
               {(loading || searchAllLoading) && (
                 <>
                   <span aria-hidden="true">·</span>
@@ -2704,6 +2806,7 @@ export const ExpenseListView: React.FC<ExpenseListViewProps> = ({
                       setActiveTab('todas');
                       setStatusFilter('todos');
                       setSelectedFormasPag(new Set(FORMAS_PAGAMENTO.map((f) => f.id)));
+                      setHideTributos(false);
                       setOrigemFilter('todos');
                       setApiStatusFilter('todas');
                       setFiltrarPorDateType('vencimento');
@@ -2933,16 +3036,20 @@ export const ExpenseListView: React.FC<ExpenseListViewProps> = ({
                               </button>
                             )}
 
-                            {despesa.numParcela && (
-                              <SoftBadge
-                                variant="purple"
-                                shape="rounded"
-                                title="Parcela do lançamento"
-                                className="text-[11px] px-1.5 py-0.5 border-transparent"
-                              >
-                                {despesa.numParcela}
-                              </SoftBadge>
-                            )}
+                            {(() => {
+                              const effectiveNumParcela = getEffectiveNumParcela(despesa);
+                              if (!effectiveNumParcela) return null;
+                              return (
+                                <SoftBadge
+                                  variant="purple"
+                                  shape="rounded"
+                                  title="Parcela do lançamento"
+                                  className="text-[11px] px-1.5 py-0.5 border-transparent"
+                                >
+                                  {effectiveNumParcela}
+                                </SoftBadge>
+                              );
+                            })()}
                           </div>
 
                           {descriptionLine && (

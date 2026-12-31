@@ -132,8 +132,99 @@ function setCached(key: string, data: any): void {
   }
 }
 
+export interface ResolvedParcelaLabel {
+  numParcela: string;
+  parcelaAtual?: number;
+  totalParcelas?: number;
+}
+
+interface ParcelasCacheEntry {
+  resolved: boolean;
+  byParcelaId: Record<string, ResolvedParcelaLabel>;
+  fallback?: ResolvedParcelaLabel;
+}
+
+const parcelasLabelCache = new Map<string, ParcelasCacheEntry>();
+const parcelasInFlightMap = new Map<string, Promise<ParcelasCacheEntry | null>>();
+
+function normalizeDespCacheKey(idCondominio?: string, idDespesa?: string): string | null {
+  const cleanCondo = String(idCondominio || '').trim();
+  const rawDesp = String(idDespesa || '')
+    .replace(/^[pd]_/, '')
+    .split('_')[0]
+    .trim();
+  if (!cleanCondo || !rawDesp || !/^\d+$/.test(rawDesp) || rawDesp === '0') return null;
+  return `${cleanCondo}::${String(Number(rawDesp))}`;
+}
+
+function normalizeParcelaCacheKey(idParcela?: string): string {
+  return String(idParcela || '').replace(/^[pd]_/, '').trim();
+}
+
+function recordParcelasInCache(
+  idCondominio: string | undefined,
+  idDespesa: string | undefined,
+  parcelas: Array<{
+    idParcela?: string;
+    numParcela?: string;
+    parcelaAtual?: number;
+    totalParcelas?: number;
+  }>
+): void {
+  const despKey = normalizeDespCacheKey(idCondominio, idDespesa);
+  if (!despKey) return;
+
+  const byParcelaId: Record<string, ResolvedParcelaLabel> = {};
+  let fallback: ResolvedParcelaLabel | undefined;
+
+  for (const p of parcelas) {
+    const label =
+      p.numParcela ||
+      (p.parcelaAtual && p.totalParcelas && p.totalParcelas > 1
+        ? `${p.parcelaAtual} de ${p.totalParcelas}`
+        : undefined);
+    if (!label || (p.totalParcelas !== undefined && p.totalParcelas <= 1)) continue;
+    const entry: ResolvedParcelaLabel = {
+      numParcela: label,
+      parcelaAtual: p.parcelaAtual,
+      totalParcelas: p.totalParcelas,
+    };
+    const pKey = normalizeParcelaCacheKey(p.idParcela);
+    if (pKey) {
+      byParcelaId[pKey] = entry;
+    }
+    if (!fallback) {
+      fallback = entry;
+    }
+  }
+
+  parcelasLabelCache.set(despKey, {
+    resolved: true,
+    byParcelaId,
+    fallback,
+  });
+}
+
+export function getCachedParcelaLabel(
+  idCondominio?: string,
+  idDespesa?: string,
+  idParcela?: string
+): ResolvedParcelaLabel | undefined {
+  const despKey = normalizeDespCacheKey(idCondominio, idDespesa);
+  if (!despKey) return undefined;
+  const cached = parcelasLabelCache.get(despKey);
+  if (!cached) return undefined;
+  const pKey = normalizeParcelaCacheKey(idParcela);
+  if (pKey && cached.byParcelaId[pKey]) {
+    return cached.byParcelaId[pKey];
+  }
+  return undefined;
+}
+
 export function clearSuperlogicaCache(): void {
   cache.clear();
+  parcelasLabelCache.clear();
+  parcelasInFlightMap.clear();
   try {
     if (typeof localStorage !== 'undefined') {
       localStorage.removeItem('sl_despesas_local_store');
@@ -181,6 +272,86 @@ export function saveCustomCondominio(cond: CondominioItem): void {
   } catch {
     // ignore
   }
+}
+
+const SUPERLOGICA_UF_BY_ID: Record<string, string> = {
+  '1': 'AC',
+  '2': 'AL',
+  '3': 'AM',
+  '4': 'AP',
+  '5': 'BA',
+  '6': 'CE',
+  '7': 'DF',
+  '8': 'ES',
+  '9': 'GO',
+  '10': 'MA',
+  '11': 'MG',
+  '12': 'MS',
+  '13': 'MT',
+  '14': 'PA',
+  '15': 'PB',
+  '16': 'PE',
+  '17': 'PI',
+  '18': 'PR',
+  '19': 'RJ',
+  '20': 'RN',
+  '21': 'RO',
+  '22': 'RS',
+  '23': 'SC',
+  '24': 'SE',
+  '25': 'SP',
+  '26': 'TO',
+  '27': 'RR',
+};
+
+function normalizeSuperlogicaUf(raw: unknown): string | undefined {
+  if (raw === null || raw === undefined) return undefined;
+  const trimmed = String(raw).trim();
+  if (!trimmed) return undefined;
+  if (SUPERLOGICA_UF_BY_ID[trimmed]) {
+    return SUPERLOGICA_UF_BY_ID[trimmed];
+  }
+  return trimmed.toUpperCase();
+}
+
+function cleanCondoText(raw: unknown): string | undefined {
+  if (raw === null || raw === undefined) return undefined;
+  const trimmed = String(raw).trim();
+  return trimmed ? trimmed : undefined;
+}
+
+function buildEnderecoCompleto(parts: {
+  endereco?: string;
+  numero?: string;
+  complemento?: string;
+  bairro?: string;
+  cidade?: string;
+  estado?: string;
+  cep?: string;
+}): string | undefined {
+  const streetParts: string[] = [];
+  if (parts.endereco) {
+    streetParts.push(parts.numero ? `${parts.endereco}, ${parts.numero}` : parts.endereco);
+  } else if (parts.numero) {
+    streetParts.push(parts.numero);
+  }
+  if (parts.complemento) {
+    streetParts.push(parts.complemento);
+  }
+  if (parts.bairro) {
+    streetParts.push(parts.bairro);
+  }
+  const cityUf = [parts.cidade, parts.estado].filter(Boolean).join('/');
+  if (cityUf) {
+    streetParts.push(cityUf);
+  }
+  if (parts.cep) {
+    const cepDigits = parts.cep.replace(/\D/g, '');
+    const formattedCep =
+      cepDigits.length === 8 ? `${cepDigits.slice(0, 5)}-${cepDigits.slice(5)}` : parts.cep;
+    streetParts.push(`CEP ${formattedCep}`);
+  }
+  return streetParts.length > 0 ? streetParts.join(' - ') : undefined;
 }
 
 export function parseCondominiosResponse(data: any): CondominioItem[] {
@@ -267,12 +438,71 @@ export function parseCondominiosResponse(data: any): CondominioItem[] {
         item.descricao ||
         `Condomínio ID ${id}`;
 
+      const endereco = cleanCondoText(
+        item.ST_ENDERECO_COND ??
+          item.st_endereco_cond ??
+          item.ST_LOGRADOURO_COND ??
+          item.st_logradouro_cond ??
+          item.endereco
+      );
+      const numero = cleanCondoText(
+        item.ST_NUMEROENDERECO_COND ??
+          item.st_numeroendereco_cond ??
+          item.ST_NUMERO_COND ??
+          item.st_numero_cond ??
+          item.numero
+      );
+      const complemento = cleanCondoText(
+        item.ST_COMPLEMENTO_COND ??
+          item.st_complemento_cond ??
+          item.ST_COMPLEMENTOENDERECO_COND ??
+          item.st_complementoendereco_cond ??
+          item.complemento
+      );
+      const bairro = cleanCondoText(
+        item.ST_BAIRRO_COND ?? item.st_bairro_cond ?? item.bairro
+      );
+      const cep = cleanCondoText(item.ST_CEP_COND ?? item.st_cep_cond ?? item.cep);
+      const cidade = cleanCondoText(
+        item.ST_CIDADE_COND ?? item.st_cidade_cond ?? item.cidade
+      );
+      const estado = normalizeSuperlogicaUf(
+        item.ST_ESTADO_COND ??
+          item.st_estado_cond ??
+          item.ST_UF_COND ??
+          item.st_uf_cond ??
+          item.estado ??
+          item.uf
+      );
+      const enderecoCompleto = buildEnderecoCompleto({
+        endereco,
+        numero,
+        complemento,
+        bairro,
+        cidade,
+        estado,
+        cep,
+      });
+
       return {
         id,
         nome: String(nome).trim(),
-        fantasia: item.ST_FANTASIA_COND || item.st_fantasia_cond,
-        cnpj: item.ST_CNPJ_COND || item.st_cnpj_cond || item.cnpj || item.st_cpf_cond || item.ST_CPF_COND,
-        cidade: item.ST_CIDADE_COND || item.st_cidade_cond || item.cidade,
+        fantasia: cleanCondoText(item.ST_FANTASIA_COND ?? item.st_fantasia_cond),
+        cnpj: cleanCondoText(
+          item.ST_CNPJ_COND ??
+            item.st_cnpj_cond ??
+            item.ST_CPF_COND ??
+            item.st_cpf_cond ??
+            item.cnpj
+        ),
+        cidade,
+        estado,
+        endereco,
+        numero,
+        complemento,
+        bairro,
+        cep,
+        enderecoCompleto,
         fechamento:
           item.DT_FECHAMENTO_COND ||
           item.dt_fechamento_cond ||
@@ -299,6 +529,7 @@ export interface FetchCondominiosOptions {
   forceRefresh?: boolean;
   search?: string;
   id?: string;
+  includeFullDetails?: boolean;
 }
 
 export async function fetchCondominios(
@@ -308,12 +539,14 @@ export async function fetchCondominios(
   const forceRefresh = typeof options === 'boolean' ? options : options?.forceRefresh ?? false;
   const searchQuery = typeof options === 'object' ? options?.search?.trim() : undefined;
   const targetId = typeof options === 'object' ? options?.id?.trim() : undefined;
+  const includeFullDetails = typeof options === 'object' ? options?.includeFullDetails ?? false : false;
 
+  const fullSuffix = includeFullDetails ? '_full' : '';
   const cacheKey = searchQuery
-    ? `condominios_search_${searchQuery}`
+    ? `condominios_search_${searchQuery}${fullSuffix}`
     : targetId
-    ? `condominios_id_${targetId}`
-    : 'condominios_list';
+    ? `condominios_id_${targetId}${fullSuffix}`
+    : `condominios_list${fullSuffix}`;
 
   if (!forceRefresh) {
     const cached = getCached<CondominioItem[]>(cacheKey);
@@ -327,30 +560,31 @@ export async function fetchCondominios(
   }
 
   const baseUrl = getEdgeFunctionUrl();
+  const fullDetailsParam = includeFullDetails ? '&apenasColunasPrincipais=0' : '';
 
   // Candidate endpoints on Supabase Edge Function (sempre com comDataFechamento=1)
   const candidateUrls: string[] = [];
 
   if (targetId) {
     candidateUrls.push(
-      `${baseUrl}?acao=condominios&id=${encodeURIComponent(targetId)}&comDataFechamento=1`,
-      `${baseUrl}?acao=condominios/get&id=${encodeURIComponent(targetId)}&comDataFechamento=1`,
-      `${baseUrl}?acao=condominio&id=${encodeURIComponent(targetId)}&comDataFechamento=1`,
-      `${baseUrl}?acao=condominios&idCondominio=${encodeURIComponent(targetId)}&comDataFechamento=1`,
-      `${baseUrl}?acao=condominios&id=-1&pesquisa=${encodeURIComponent(targetId)}&comDataFechamento=1`
+      `${baseUrl}?acao=condominios&id=${encodeURIComponent(targetId)}&comDataFechamento=1${fullDetailsParam}`,
+      `${baseUrl}?acao=condominios/get&id=${encodeURIComponent(targetId)}&comDataFechamento=1${fullDetailsParam}`,
+      `${baseUrl}?acao=condominio&id=${encodeURIComponent(targetId)}&comDataFechamento=1${fullDetailsParam}`,
+      `${baseUrl}?acao=condominios&idCondominio=${encodeURIComponent(targetId)}&comDataFechamento=1${fullDetailsParam}`,
+      `${baseUrl}?acao=condominios&id=-1&pesquisa=${encodeURIComponent(targetId)}&comDataFechamento=1${fullDetailsParam}`
     );
   } else if (searchQuery) {
     candidateUrls.push(
-      `${baseUrl}?acao=condominios&id=-1&pesquisa=${encodeURIComponent(searchQuery)}&somenteCondominiosAtivos=1&comDataFechamento=1&itensPorPagina=100`,
-      `${baseUrl}?acao=condominios&pesquisa=${encodeURIComponent(searchQuery)}&comDataFechamento=1&itensPorPagina=100`,
-      `${baseUrl}?acao=condominios/get&id=-1&pesquisa=${encodeURIComponent(searchQuery)}&comDataFechamento=1&itensPorPagina=100`
+      `${baseUrl}?acao=condominios&id=-1&pesquisa=${encodeURIComponent(searchQuery)}&somenteCondominiosAtivos=1&comDataFechamento=1&itensPorPagina=100${fullDetailsParam}`,
+      `${baseUrl}?acao=condominios&pesquisa=${encodeURIComponent(searchQuery)}&comDataFechamento=1&itensPorPagina=100${fullDetailsParam}`,
+      `${baseUrl}?acao=condominios/get&id=-1&pesquisa=${encodeURIComponent(searchQuery)}&comDataFechamento=1&itensPorPagina=100${fullDetailsParam}`
     );
   } else {
     candidateUrls.push(
-      `${baseUrl}?acao=condominios&id=-1&somenteCondominiosAtivos=1&comDataFechamento=1&itensPorPagina=100`,
-      `${baseUrl}?acao=condominios&id=-1&comDataFechamento=1&itensPorPagina=100`,
-      `${baseUrl}?acao=condominios/get&id=-1&comDataFechamento=1&itensPorPagina=100`,
-      `${baseUrl}?acao=condominios&comDataFechamento=1&itensPorPagina=100`
+      `${baseUrl}?acao=condominios&id=-1&somenteCondominiosAtivos=1&comDataFechamento=1&itensPorPagina=100${fullDetailsParam}`,
+      `${baseUrl}?acao=condominios&id=-1&comDataFechamento=1&itensPorPagina=100${fullDetailsParam}`,
+      `${baseUrl}?acao=condominios/get&id=-1&comDataFechamento=1&itensPorPagina=100${fullDetailsParam}`,
+      `${baseUrl}?acao=condominios&comDataFechamento=1&itensPorPagina=100${fullDetailsParam}`
     );
   }
 
@@ -3086,58 +3320,76 @@ function buildParcelasResumoList(items: DespesaItem[]): DespesaParcelaResumo[] {
 }
 
 function enrichSiblingParcelas(items: DespesaItem[]): DespesaItem[] {
-  if (items.length < 2) return items;
+  if (items.length === 0) return items;
 
-  const groups = new Map<string, DespesaItem[]>();
-  for (const item of items) {
-    const rawId = String(item.idDespesa || '').trim();
-    if (!rawId || !/^\d+$/.test(rawId) || rawId === '0') continue;
-    const normalizedId = String(Number(rawId));
-    const condoKey = String(item.idCondominio || '').trim();
-    const key = `${condoKey}::${normalizedId}`;
-    const arr = groups.get(key);
-    if (arr) {
-      arr.push(item);
-    } else {
-      groups.set(key, [item]);
+  if (items.length >= 2) {
+    const groups = new Map<string, DespesaItem[]>();
+    for (const item of items) {
+      const rawId = String(item.idDespesa || '').trim();
+      if (!rawId || !/^\d+$/.test(rawId) || rawId === '0') continue;
+      const normalizedId = String(Number(rawId));
+      const condoKey = String(item.idCondominio || '').trim();
+      const key = `${condoKey}::${normalizedId}`;
+      const arr = groups.get(key);
+      if (arr) {
+        arr.push(item);
+      } else {
+        groups.set(key, [item]);
+      }
+    }
+
+    for (const group of groups.values()) {
+      if (group.length < 2) continue;
+
+      const distinctKeys = new Set(
+        group.map((g) => String(g.idParcela || g.vencimento || g.id).trim())
+      );
+      if (distinctKeys.size < 2) continue;
+
+      const sorted = [...group].sort((a, b) => {
+        if (a.parcelaAtual && b.parcelaAtual && a.parcelaAtual !== b.parcelaAtual) {
+          return a.parcelaAtual - b.parcelaAtual;
+        }
+        const ta = new Date(a.vencimento || 0).getTime();
+        const tb = new Date(b.vencimento || 0).getTime();
+        if (!isNaN(ta) && !isNaN(tb) && ta !== tb) return ta - tb;
+        return String(a.idParcela || '').localeCompare(String(b.idParcela || ''), undefined, {
+          numeric: true,
+        });
+      });
+
+      const maxTotal = sorted.reduce(
+        (acc, it) => Math.max(acc, it.totalParcelas || 0),
+        sorted.length
+      );
+
+      sorted.forEach((it, idx) => {
+        const atual = it.parcelaAtual && it.parcelaAtual > 0 ? it.parcelaAtual : idx + 1;
+        const total = Math.max(maxTotal, atual);
+        const label = formatParcelaLabel(atual, total);
+        if (label && (!it.numParcela || !it.totalParcelas || it.totalParcelas < total)) {
+          it.parcelaAtual = atual;
+          it.totalParcelas = total;
+          it.numParcela = label;
+        }
+      });
+
+      if (sorted[0]) {
+        recordParcelasInCache(sorted[0].idCondominio, sorted[0].idDespesa, sorted);
+      }
     }
   }
 
-  for (const group of groups.values()) {
-    if (group.length < 2) continue;
-
-    const distinctKeys = new Set(
-      group.map((g) => String(g.idParcela || g.vencimento || g.id).trim())
-    );
-    if (distinctKeys.size < 2) continue;
-
-    const sorted = [...group].sort((a, b) => {
-      if (a.parcelaAtual && b.parcelaAtual && a.parcelaAtual !== b.parcelaAtual) {
-        return a.parcelaAtual - b.parcelaAtual;
+  // Aplica rótulos de parcelas já conhecidos em cache (ex.: quando o usuário alterna de mês)
+  for (const item of items) {
+    if (!item.numParcela || !item.totalParcelas || item.totalParcelas <= 1) {
+      const cached = getCachedParcelaLabel(item.idCondominio, item.idDespesa, item.idParcela);
+      if (cached && cached.numParcela) {
+        item.numParcela = cached.numParcela;
+        item.parcelaAtual = cached.parcelaAtual ?? item.parcelaAtual;
+        item.totalParcelas = cached.totalParcelas ?? item.totalParcelas;
       }
-      const ta = new Date(a.vencimento || 0).getTime();
-      const tb = new Date(b.vencimento || 0).getTime();
-      if (!isNaN(ta) && !isNaN(tb) && ta !== tb) return ta - tb;
-      return String(a.idParcela || '').localeCompare(String(b.idParcela || ''), undefined, {
-        numeric: true,
-      });
-    });
-
-    const maxTotal = sorted.reduce(
-      (acc, it) => Math.max(acc, it.totalParcelas || 0),
-      sorted.length
-    );
-
-    sorted.forEach((it, idx) => {
-      const atual = it.parcelaAtual && it.parcelaAtual > 0 ? it.parcelaAtual : idx + 1;
-      const total = Math.max(maxTotal, atual);
-      const label = formatParcelaLabel(atual, total);
-      if (label && (!it.numParcela || !it.totalParcelas || it.totalParcelas < total)) {
-        it.parcelaAtual = atual;
-        it.totalParcelas = total;
-        it.numParcela = label;
-      }
-    });
+    }
   }
 
   return items;
@@ -3637,6 +3889,47 @@ export async function fetchDespesaDetalhe(
       allParsed = Array.from(dedupMap.values());
     }
 
+    // Se encontrou múltiplas parcelas mas nenhuma liquidada, garante que parcelas liquidadas anteriores
+    // não tenham sido omitidas por comStatus=todas
+    if (allParsed.length >= 2 && !allParsed.some((p) => p.liquidada)) {
+      try {
+        const liqQuery = new URLSearchParams({
+          acao: 'despesas',
+          idDespesa: cleanId,
+          idCondominio: String(idCondominio),
+          comStatus: 'liquidadas',
+          comParcelas: '1',
+          itensPorPagina: '50',
+        });
+        const liqRes = await fetch(`${baseUrl}?${liqQuery.toString()}`, {
+          method: 'GET',
+          headers: getSuperlogicaHeaders(accessToken),
+        });
+        if (liqRes.ok) {
+          const liqData = await liqRes.json();
+          const liqRawList: any[] = Array.isArray(liqData)
+            ? liqData
+            : Array.isArray(liqData?.data)
+              ? liqData.data
+              : [];
+          liqRawList.forEach((row, idx) => {
+            const rowDespId = cleanStr(row?.id_despesa_des);
+            if (rowDespId && rowDespId !== cleanId) return;
+            const parsedLiq = parseApiDespesaRaw(row, String(idCondominio), idx);
+            parsedLiq.forEach((sib) => {
+              const key = String(sib.idParcela || sib.id).replace(/^[pd]_/, '').trim();
+              if (!dedupMap.has(key)) {
+                dedupMap.set(key, sib);
+              }
+            });
+          });
+          allParsed = Array.from(dedupMap.values());
+        }
+      } catch {
+        // ignora falha silenciosa no complemento de liquidadas
+      }
+    }
+
     // Ordena cronologicamente (por número da parcela ou vencimento)
     allParsed.sort((a, b) => {
       if (a.parcelaAtual && b.parcelaAtual && a.parcelaAtual !== b.parcelaAtual) {
@@ -3669,6 +3962,13 @@ export async function fetchDespesaDetalhe(
       valorTotalDespesa = allParsed[0].valorTotalDespesa;
     }
 
+    // Salva no cache de rótulos de parcelas para reaproveitamento imediato na listagem mensal
+    recordParcelasInCache(
+      String(idCondominio),
+      cleanId,
+      parcelasResumo && parcelasResumo.length > 1 ? parcelasResumo : allParsed
+    );
+
     let matched = allParsed[0];
     if (idParcela) {
       const cleanParc = String(idParcela).replace(/^[pd]_/, '').trim();
@@ -3682,6 +3982,102 @@ export async function fetchDespesaDetalhe(
   } catch (err: any) {
     return { error: err?.message || 'Erro ao buscar detalhes da despesa.' };
   }
+}
+
+/**
+ * Resolve em segundo plano os rótulos de parcela ("1 de 3", "2 de 3", ...) para lançamentos
+ * da visão mensal que ainda não possuem total de parcelas preenchido pela listagem simples.
+ * Utiliza cache por (idCondominio, idDespesa) para evitar chamadas repetidas.
+ */
+export async function resolveMissingParcelasForExpenses(
+  accessToken: string,
+  items: DespesaItem[],
+  options?: { signal?: AbortSignal; concurrency?: number }
+): Promise<Record<string, ResolvedParcelaLabel>> {
+  const signal = options?.signal;
+  const concurrency = Math.max(1, Math.min(options?.concurrency ?? 4, 6));
+  const resolvedMap: Record<string, ResolvedParcelaLabel> = {};
+
+  if (!accessToken || !items || items.length === 0) return resolvedMap;
+
+  const pendingByDespKey = new Map<string, DespesaItem>();
+
+  for (const item of items) {
+    if (item.numParcela && (item.totalParcelas ?? 0) > 1) continue;
+
+    const despKey = normalizeDespCacheKey(item.idCondominio, item.idDespesa);
+    if (!despKey) continue;
+
+    const cached = parcelasLabelCache.get(despKey);
+    if (cached) {
+      const pKey = normalizeParcelaCacheKey(item.idParcela);
+      const hit = pKey ? cached.byParcelaId[pKey] : undefined;
+      if (hit) {
+        resolvedMap[`${despKey}::${pKey}`] = hit;
+      }
+      continue;
+    }
+
+    // Parcelamentos na Superlógica são despesas não recorrentes (ou sinalizam valorTotalDespesa > valor)
+    const isCandidate =
+      item.recorrente === 'avulsa' ||
+      item.recorrente === 'extraordinaria' ||
+      (item.valorTotalDespesa !== undefined && item.valorTotalDespesa > item.valor + 0.01) ||
+      (item.parcelaAtual ?? 0) > 1;
+
+    if (!isCandidate) continue;
+
+    if (!pendingByDespKey.has(despKey)) {
+      pendingByDespKey.set(despKey, item);
+    }
+  }
+
+  const queue = Array.from(pendingByDespKey.entries());
+  if (queue.length === 0) return resolvedMap;
+
+  let cursor = 0;
+
+  const worker = async () => {
+    while (cursor < queue.length) {
+      if (signal?.aborted) return;
+      const idx = cursor++;
+      const [despKey, sampleItem] = queue[idx];
+      const cleanCondo = String(sampleItem.idCondominio || '').trim();
+      const cleanDesp = String(sampleItem.idDespesa || '')
+        .replace(/^[pd]_/, '')
+        .split('_')[0]
+        .trim();
+
+      let inFlight = parcelasInFlightMap.get(despKey);
+      if (!inFlight) {
+        inFlight = (async (): Promise<ParcelasCacheEntry | null> => {
+          const det = await fetchDespesaDetalhe(
+            accessToken,
+            cleanCondo,
+            cleanDesp,
+            sampleItem.idParcela
+          );
+          if (det.error) return null;
+          return parcelasLabelCache.get(despKey) || null;
+        })().finally(() => {
+          parcelasInFlightMap.delete(despKey);
+        });
+        parcelasInFlightMap.set(despKey, inFlight);
+      }
+
+      const entry = await inFlight;
+      if (signal?.aborted || !entry) continue;
+
+      for (const [pKey, labelInfo] of Object.entries(entry.byParcelaId)) {
+        resolvedMap[`${despKey}::${pKey}`] = labelInfo;
+      }
+    }
+  };
+
+  const workerCount = Math.min(concurrency, queue.length);
+  await Promise.all(Array.from({ length: workerCount }, () => worker()));
+
+  return resolvedMap;
 }
 
 /**
