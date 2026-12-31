@@ -30,6 +30,7 @@ import {
   ImportBatchResult,
   NotaFiscalEstruturada,
   RepositorioNotaResumo,
+  getCodigoEventoCancelamentoLabel,
   getTipoPadraoLabel,
 } from '../lib/repositorioNotasTypes';
 import {
@@ -41,6 +42,8 @@ import {
   fetchRepositorioNotas,
   fetchUnlinkedCountForMonth,
   importXmlBatchToRepositorio,
+  mergeCancellationIntoNota,
+  syncCondominioDirectoryAndAutoLinkOnce,
   vincularNotaCondominio,
 } from '../lib/repositorioNotasService';
 import {
@@ -172,6 +175,7 @@ export const RepositorioNotasView: React.FC<RepositorioNotasViewProps> = ({
   const [scope, setScope] = useState<RepositorioScope>(() =>
     selectedCondominioId && selectedCondominioId !== '-1' ? 'condominio' : 'todos'
   );
+  const [statusFilter, setStatusFilter] = useState<'todas' | 'ativas' | 'canceladas'>('todas');
   const [searchTerm, setSearchTerm] = useState('');
   const [sortConfig, setSortConfig] = useState<{
     key: 'numero' | 'fornecedor' | 'condominio' | 'emissao' | 'valor';
@@ -239,6 +243,10 @@ export const RepositorioNotasView: React.FC<RepositorioNotasViewProps> = ({
     setErrorMsg(null);
     setMissingTable(false);
 
+    if (selectableCondominios.length > 0) {
+      await syncCondominioDirectoryAndAutoLinkOnce(selectableCondominios);
+    }
+
     const effectiveScope: RepositorioScope =
       scope === 'condominio' && (!selectedCondominioId || selectedCondominioId === '-1')
         ? 'todos'
@@ -265,7 +273,7 @@ export const RepositorioNotasView: React.FC<RepositorioNotasViewProps> = ({
       setUnlinkedCount(unlinked);
     }
     setLoading(false);
-  }, [mesEmissao, scope, selectedCondominioId]);
+  }, [mesEmissao, scope, selectedCondominioId, selectableCondominios]);
 
   useEffect(() => {
     void loadNotas();
@@ -326,15 +334,27 @@ export const RepositorioNotasView: React.FC<RepositorioNotasViewProps> = ({
     });
   };
 
+  const cancelledCount = useMemo(
+    () => notas.filter((n) => n.status_nota === 'cancelada').length,
+    [notas]
+  );
+
   // Filtragem e ordenação local instantânea (em memória, sem novas consultas ao banco)
   const filteredNotas = useMemo(() => {
     const q = normalizeSearchText(searchTerm);
     const digitsQ = searchTerm.replace(/\D+/g, '');
+    const byStatus =
+      statusFilter === 'todas'
+        ? notas
+        : statusFilter === 'canceladas'
+          ? notas.filter((n) => n.status_nota === 'cancelada')
+          : notas.filter((n) => n.status_nota !== 'cancelada');
+
     const base = !q
-      ? [...notas]
-      : notas.filter((n) => {
+      ? [...byStatus]
+      : byStatus.filter((n) => {
           const hay = normalizeSearchText(
-            `${n.numero_nota} ${n.prestador_nome} ${n.condominio_nome || ''} ${n.discriminacao_resumo} ${n.tomador_nome}`
+            `${n.numero_nota} ${n.prestador_nome} ${n.condominio_nome || ''} ${n.discriminacao_resumo} ${n.tomador_nome} ${n.status_nota === 'cancelada' ? 'cancelada' : 'ativa'}`
           );
           if (hay.includes(q)) return true;
           if (digitsQ && (n.prestador_cnpj_cpf.includes(digitsQ) || n.cnpj_tomador.includes(digitsQ))) {
@@ -384,20 +404,28 @@ export const RepositorioNotasView: React.FC<RepositorioNotasViewProps> = ({
     });
 
     return base;
-  }, [notas, searchTerm, sortConfig]);
+  }, [notas, searchTerm, sortConfig, statusFilter]);
 
   const totals = useMemo(() => {
     return filteredNotas.reduce(
       (acc, n) => {
         acc.count += 1;
-        acc.bruto += Number(n.valor_servicos || 0);
-        acc.retencoes += Number(n.valor_retencoes || 0);
-        acc.liquido += Number(n.valor_liquido || 0);
+        const isCancelada = n.status_nota === 'cancelada';
+        if (isCancelada) {
+          acc.canceladasCount += 1;
+          acc.canceladasBruto += Number(n.valor_servicos || 0);
+        }
+        // Quando visualizando "Todas" ou "Ativas", soma valores financeiros apenas das notas ativas
+        if (statusFilter === 'canceladas' || !isCancelada) {
+          acc.bruto += Number(n.valor_servicos || 0);
+          acc.retencoes += Number(n.valor_retencoes || 0);
+          acc.liquido += Number(n.valor_liquido || 0);
+        }
         return acc;
       },
-      { count: 0, bruto: 0, retencoes: 0, liquido: 0 }
+      { count: 0, canceladasCount: 0, canceladasBruto: 0, bruto: 0, retencoes: 0, liquido: 0 }
     );
-  }, [filteredNotas]);
+  }, [filteredNotas, statusFilter]);
 
   // --- AÇÕES DE IMPORTAÇÃO EM LOTE ---
   const processSelectedFiles = async (fileList: FileList | File[]) => {
@@ -457,7 +485,8 @@ export const RepositorioNotasView: React.FC<RepositorioNotasViewProps> = ({
         setErrorMsg(res.error || 'Não foi possível carregar os dados fiscais desta nota.');
         return;
       }
-      downloadNotaFiscalPdf(res.payload.dados_fiscais);
+      const structuredWithStatus = mergeCancellationIntoNota(res.payload.dados_fiscais, nota);
+      downloadNotaFiscalPdf(structuredWithStatus);
       onNotify?.(`PDF da nota nº ${nota.numero_nota} exportado.`);
     } catch (err: any) {
       setErrorMsg(err?.message || 'Erro ao gerar o PDF da nota.');
@@ -504,7 +533,7 @@ export const RepositorioNotasView: React.FC<RepositorioNotasViewProps> = ({
       return;
     }
 
-    const structured = res.payload.dados_fiscais;
+    const structured = mergeCancellationIntoNota(res.payload.dados_fiscais, nota);
     setPreviewStructured(structured);
     try {
       const generated = generateNotaFiscalPdf(structured);
@@ -787,6 +816,48 @@ export const RepositorioNotasView: React.FC<RepositorioNotasViewProps> = ({
                 )}
               </button>
             </div>
+
+            {/* Filtro de Status Fiscal (Todas / Ativas / Canceladas) */}
+            <div className="inline-flex items-center gap-1 p-1 bg-slate-100 rounded-lg">
+              <button
+                type="button"
+                onClick={() => setStatusFilter('todas')}
+                className={`px-2.5 py-1.5 text-xs font-medium rounded-md transition-colors cursor-pointer whitespace-nowrap ${
+                  statusFilter === 'todas'
+                    ? 'bg-white text-slate-900 shadow-xs font-semibold'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                Todas
+              </button>
+              <button
+                type="button"
+                onClick={() => setStatusFilter('ativas')}
+                className={`px-2.5 py-1.5 text-xs font-medium rounded-md transition-colors cursor-pointer whitespace-nowrap ${
+                  statusFilter === 'ativas'
+                    ? 'bg-white text-slate-900 shadow-xs font-semibold'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                Ativas
+              </button>
+              <button
+                type="button"
+                onClick={() => setStatusFilter('canceladas')}
+                className={`px-2.5 py-1.5 text-xs font-medium rounded-md transition-colors cursor-pointer whitespace-nowrap inline-flex items-center gap-1 ${
+                  statusFilter === 'canceladas'
+                    ? 'bg-white text-rose-700 shadow-xs font-semibold'
+                    : 'text-slate-600 hover:text-rose-700'
+                }`}
+              >
+                <span>Canceladas</span>
+                {cancelledCount > 0 && (
+                  <span className="font-mono tabular-nums text-[11px] font-bold text-rose-600">
+                    ({cancelledCount})
+                  </span>
+                )}
+              </button>
+            </div>
           </div>
 
           {/* Direita: Busca instantânea */}
@@ -821,12 +892,27 @@ export const RepositorioNotasView: React.FC<RepositorioNotasViewProps> = ({
             </span>
             <span aria-hidden="true" className="text-slate-300">·</span>
             <span>
-              Total bruto:{' '}
-              <strong className="font-semibold text-slate-900 font-mono tabular-nums">
+              {statusFilter === 'canceladas' ? 'Total cancelado: ' : 'Total bruto ativo: '}
+              <strong
+                className={`font-semibold font-mono tabular-nums ${
+                  statusFilter === 'canceladas' ? 'text-rose-700' : 'text-slate-900'
+                }`}
+              >
                 {formatBRL(totals.bruto)}
               </strong>
             </span>
-            {totals.retencoes > 0 && (
+            {statusFilter !== 'canceladas' && totals.canceladasCount > 0 && (
+              <>
+                <span aria-hidden="true" className="text-slate-300">·</span>
+                <span className="text-rose-700 font-medium">
+                  <strong className="tabular-nums">{totals.canceladasCount}</strong>{' '}
+                  {totals.canceladasCount === 1
+                    ? 'cancelada (fora do total)'
+                    : 'canceladas (fora do total)'}
+                </span>
+              </>
+            )}
+            {statusFilter !== 'canceladas' && totals.retencoes > 0 && (
               <>
                 <span aria-hidden="true" className="text-slate-300">·</span>
                 <span>
@@ -1068,16 +1154,42 @@ export const RepositorioNotasView: React.FC<RepositorioNotasViewProps> = ({
                 {filteredNotas.map((nota) => {
                   const isBusy = busyRowId === nota.id;
                   const isConfirmingDel = confirmDeleteId === nota.id;
+                  const isCancelada = nota.status_nota === 'cancelada';
+                  const cancelTooltip = isCancelada
+                    ? [
+                        getCodigoEventoCancelamentoLabel(nota.codigo_evento_cancelamento),
+                        nota.cancelada_em ? `Em ${formatDateBR(nota.cancelada_em)}` : '',
+                        nota.motivo_cancelamento ? `Motivo: ${nota.motivo_cancelamento}` : '',
+                      ]
+                        .filter(Boolean)
+                        .join(' · ')
+                    : undefined;
 
                   return (
                     <tr
                       key={nota.id}
-                      className="hover:bg-slate-50/80 transition-colors group"
+                      className={`transition-colors group ${
+                        isCancelada ? 'bg-rose-50/35 hover:bg-rose-50/60' : 'hover:bg-slate-50/80'
+                      }`}
                     >
-                      {/* Número + Padrão Fiscal (texto limpo sem pill) */}
+                      {/* Número + Padrão Fiscal + Tag CANCELADA quando aplicável */}
                       <td className="py-3 pl-4 pr-3 align-top whitespace-nowrap">
-                        <div className="font-mono font-semibold text-slate-900 tabular-nums text-[13px]">
-                          {nota.numero_nota}
+                        <div className="flex items-center gap-2">
+                          <span
+                            className={`font-mono font-semibold tabular-nums text-[13px] ${
+                              isCancelada ? 'text-slate-500 line-through' : 'text-slate-900'
+                            }`}
+                          >
+                            {nota.numero_nota}
+                          </span>
+                          {isCancelada && (
+                            <span
+                              title={cancelTooltip}
+                              className="inline-flex items-center px-1.5 py-0.5 rounded bg-rose-100 text-rose-700 border border-rose-200 text-[10px] font-bold tracking-wide leading-none"
+                            >
+                              CANCELADA
+                            </span>
+                          )}
                         </div>
                         <div className="text-[11px] text-slate-500 mt-0.5">
                           {getTipoPadraoLabel(nota.tipo_padrao)}
@@ -1087,7 +1199,12 @@ export const RepositorioNotasView: React.FC<RepositorioNotasViewProps> = ({
 
                       {/* Fornecedor + CNPJ + resumo discreto */}
                       <td className="py-3 px-3 align-top max-w-[360px]">
-                        <div className="font-medium text-slate-900 truncate" title={nota.prestador_nome}>
+                        <div
+                          className={`font-medium truncate ${
+                            isCancelada ? 'text-slate-500' : 'text-slate-900'
+                          }`}
+                          title={nota.prestador_nome}
+                        >
                           {nota.prestador_nome}
                         </div>
                         <div className="text-[11px] text-slate-500 mt-0.5 flex items-center gap-1.5 min-w-0">
@@ -1142,7 +1259,11 @@ export const RepositorioNotasView: React.FC<RepositorioNotasViewProps> = ({
 
                       {/* Valor (alinhado à direita, tabular) */}
                       <td className="py-3 px-3 align-top text-right whitespace-nowrap">
-                        <div className="font-mono font-semibold text-slate-900 tabular-nums text-[13px]">
+                        <div
+                          className={`font-mono font-semibold tabular-nums text-[13px] ${
+                            isCancelada ? 'text-slate-400 line-through' : 'text-slate-900'
+                          }`}
+                        >
                           {formatBRL(nota.valor_servicos)}
                         </div>
                         {nota.valor_retencoes > 0 && (
@@ -1531,6 +1652,11 @@ export const RepositorioNotasView: React.FC<RepositorioNotasViewProps> = ({
               <div className="min-w-0">
                 <div className="flex items-center gap-2 text-sm font-bold text-slate-900">
                   <span className="font-mono tabular-nums">Nota nº {previewNota.numero_nota}</span>
+                  {previewNota.status_nota === 'cancelada' && (
+                    <span className="inline-flex items-center px-1.5 py-0.5 rounded bg-rose-100 text-rose-700 border border-rose-200 text-[10px] font-bold tracking-wide leading-none shrink-0">
+                      CANCELADA
+                    </span>
+                  )}
                   <span className="text-slate-300 font-normal">·</span>
                   <span className="truncate font-semibold">{previewNota.prestador_nome}</span>
                 </div>
@@ -1614,6 +1740,32 @@ export const RepositorioNotasView: React.FC<RepositorioNotasViewProps> = ({
                 </button>
               </div>
             </div>
+
+            {previewNota.status_nota === 'cancelada' && (
+              <div className="px-5 py-2.5 bg-rose-50 border-b border-rose-200 flex flex-wrap items-center justify-between gap-2 text-xs text-rose-800">
+                <div className="flex items-center gap-2 min-w-0">
+                  <AlertCircle className="w-4 h-4 text-rose-600 shrink-0" />
+                  <span className="font-semibold">
+                    {getCodigoEventoCancelamentoLabel(previewNota.codigo_evento_cancelamento)}
+                  </span>
+                  {previewNota.cancelada_em && (
+                    <span className="text-rose-700 font-mono tabular-nums">
+                      · {formatDateBR(previewNota.cancelada_em)}
+                    </span>
+                  )}
+                  {previewNota.motivo_cancelamento && (
+                    <span className="text-rose-700 truncate">
+                      · {previewNota.motivo_cancelamento}
+                    </span>
+                  )}
+                </div>
+                {previewNota.protocolo_cancelamento && (
+                  <span className="text-[11px] font-mono text-rose-700 shrink-0">
+                    Prot. {previewNota.protocolo_cancelamento}
+                  </span>
+                )}
+              </div>
+            )}
 
             {/* Conteúdo do Modal */}
             <div

@@ -855,6 +855,10 @@ function parseNfseAbrasf(nodeEl: Element): NotaFiscalEstruturada {
   const orgaoGeradorEl = findFirstByLocalName(infNfse, ['OrgaoGerador']);
   const ufGerador = getText(orgaoGeradorEl, ['Uf']) || prestador.endereco.uf || '';
   const munGerador = prestador.endereco.municipio || getText(orgaoGeradorEl, ['CodigoMunicipio']) || '';
+  const cancelamentoEl = findFirstByLocalName(nodeEl, ['NfseCancelamento']);
+  const isCanceladaAbrasf = Boolean(cancelamentoEl);
+  const canceladaEmAbrasf = getText(cancelamentoEl, ['DataHora', 'DataHoraCancelamento']) || undefined;
+  const motivoCancelAbrasf = getText(cancelamentoEl, ['CodigoCancelamento', 'MotivoCancelamento']) || undefined;
 
   return {
     tipoPadrao: 'nfse_abrasf',
@@ -870,6 +874,10 @@ function parseNfseAbrasf(nodeEl: Element): NotaFiscalEstruturada {
     municipioGerador: munGerador || undefined,
     ufGerador: ufGerador ? ufGerador.toUpperCase() : undefined,
     municipioPrestacao: getText(servicoEl, ['MunicipioIncidencia', 'CodigoMunicipio']) || munGerador || undefined,
+    situacaoNfse: isCanceladaAbrasf ? 'NFS-e Cancelada' : 'NFS-e Gerada',
+    cancelada: isCanceladaAbrasf || undefined,
+    canceladaEm: canceladaEmAbrasf,
+    motivoCancelamento: motivoCancelAbrasf,
     prestador,
     tomador,
     itemListaServico: getText(servicoEl, ['ItemListaServico']) || undefined,
@@ -1046,6 +1054,10 @@ function parseNfeModelo55(rootEl: Element): NotaFiscalEstruturada {
     chaveAcesso: chaveAcesso || undefined,
     protocoloAutorizacao: getText(infProt, ['nProt']) || undefined,
     dataAutorizacao: getText(infProt, ['dhRecbto']) || undefined,
+    cancelada: ['101', '151'].includes(getText(infProt, ['cStat'])) || undefined,
+    motivoCancelamento: ['101', '151'].includes(getText(infProt, ['cStat']))
+      ? getText(infProt, ['xMotivo']) || 'NF-e Cancelada na SEFAZ'
+      : undefined,
     naturezaOperacao: getText(ide, ['natOp']) || 'PRESTAÇÃO DE SERVIÇOS',
     tipoOperacaoNfe: getText(ide, ['tpNF']) || '1',
     municipioGerador: prestador.endereco.municipio || undefined,
@@ -1235,6 +1247,24 @@ export function parseXmlFileToCandidates(fileName: string, xmlText: string): Par
 // ============================================================================
 // VINCULAÇÃO AUTOMÁTICA POR CNPJ DO CONDOMÍNIO
 // ============================================================================
+
+export function isValidCnpj(raw: string): boolean {
+  const digits = onlyDigits(raw);
+  if (digits.length !== 14 || /^(\d)\1{13}$/.test(digits)) return false;
+
+  const calcDigit = (slice: string, weights: number[]): number => {
+    let sum = 0;
+    for (let i = 0; i < weights.length; i++) {
+      sum += Number(slice[i]) * weights[i];
+    }
+    const rem = sum % 11;
+    return rem < 2 ? 0 : 11 - rem;
+  };
+
+  const d1 = calcDigit(digits.slice(0, 12), [5, 4, 3, 2, 9, 8, 7, 6, 5, 4, 3, 2]);
+  const d2 = calcDigit(digits.slice(0, 13), [6, 5, 4, 3, 2, 9, 8, 7, 6, 5, 4, 3, 2]);
+  return Number(digits[12]) === d1 && Number(digits[13]) === d2;
+}
 
 export function extractCondominioCnpj(cond: CondominioItem): string {
   const candidates = [

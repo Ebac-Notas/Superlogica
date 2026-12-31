@@ -609,9 +609,17 @@ function renderDanfsePdf(nota: NotaFiscalEstruturada): jsPDF {
   drawKV(ic1, y + 25.4, iColW, 'EMITENTE DA NFS-E', nota.emitenteTipo || 'Prestador', {
     valueSize: 6.8,
   });
-  drawKV(ic2, y + 25.4, iColW, 'SITUAÇÃO DA NFS-E', nota.situacaoNfse || 'NFS-e Gerada', {
-    valueSize: 6.8,
-  });
+  drawKV(
+    ic2,
+    y + 25.4,
+    iColW,
+    'SITUAÇÃO DA NFS-E',
+    nota.cancelada ? 'NFS-e Cancelada' : nota.situacaoNfse || 'NFS-e Gerada',
+    {
+      valueSize: 6.8,
+      valueBold: Boolean(nota.cancelada),
+    }
+  );
   drawKV(ic3, y + 25.4, iColW, 'FINALIDADE', nota.finalidadeNfse || 'NFS-e regular', {
     valueSize: 6.8,
   });
@@ -1548,6 +1556,45 @@ function renderDanfePdf(nota: NotaFiscalEstruturada): jsPDF {
 }
 
 // ============================================================================
+// MARCA D'ÁGUA OFICIAL DE CANCELAMENTO (VERMELHO TRANSLÚCIDO EM TODAS AS PÁGINAS)
+// ============================================================================
+
+function drawCanceladaWatermarkOnAllPages(doc: jsPDF, nota: NotaFiscalEstruturada): void {
+  if (!nota.cancelada) return;
+  const totalPages = doc.getNumberOfPages();
+  const GStateCtor = (doc as any).GState;
+  const cancelDateText = nota.canceladaEm
+    ? `CANCELAMENTO CONFIRMADO EM ${fmtDateTimeBR(nota.canceladaEm, '')}`
+    : 'DOCUMENTO FISCAL SEM VALOR — NOTA CANCELADA';
+
+  for (let p = 1; p <= totalPages; p++) {
+    doc.setPage(p);
+    try {
+      if (typeof GStateCtor === 'function') {
+        doc.saveGraphicsState();
+        doc.setGState(new GStateCtor({ opacity: 0.22 }));
+      }
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(64);
+      doc.setTextColor(220, 38, 38);
+      doc.text('CANCELADA', 105, 162, { align: 'center', angle: 35 });
+
+      doc.setFontSize(11);
+      doc.text(cancelDateText, 105, 174, { align: 'center', angle: 35 });
+
+      if (typeof GStateCtor === 'function') {
+        doc.restoreGraphicsState();
+      }
+    } catch {
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(54);
+      doc.setTextColor(239, 154, 154);
+      doc.text('CANCELADA', 105, 162, { align: 'center', angle: 35 });
+    }
+  }
+}
+
+// ============================================================================
 // API PÚBLICA DO GERADOR DE PDF OFICIAL
 // ============================================================================
 
@@ -1559,12 +1606,16 @@ export interface GeneratedNotaPdfResult {
 
 export function generateNotaFiscalPdf(nota: NotaFiscalEstruturada): GeneratedNotaPdfResult {
   const doc = nota.tipoPadrao === 'nfe_servico' ? renderDanfePdf(nota) : renderDanfsePdf(nota);
+  if (nota.cancelada) {
+    drawCanceladaWatermarkOnAllPages(doc, nota);
+  }
   const blob = doc.output('blob');
   const objectUrl = URL.createObjectURL(blob);
   const prefix = nota.tipoPadrao === 'nfe_servico' ? 'DANFE' : 'DANFSE';
+  const statusSuffix = nota.cancelada ? '_CANCELADA' : '';
   const prestSlug = sanitizeFilenamePart(nota.prestador.razaoSocial || 'Fornecedor');
   const numSlug = sanitizeFilenamePart(nota.numero || 'SN');
-  const filename = `${prefix}_${numSlug}_${prestSlug}.pdf`;
+  const filename = `${prefix}_${numSlug}_${prestSlug}${statusSuffix}.pdf`;
   return { blob, filename, objectUrl };
 }
 

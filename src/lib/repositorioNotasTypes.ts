@@ -144,6 +144,13 @@ export interface NotaFiscalEstruturada {
   // Bloco completo IBS / CBS (Reforma Tributária — DANFSe v2.0)
   ibscbs?: NotaIbsCbsDetalhes;
 
+  // Cancelamento oficial (ADN / ABRASF / SEFAZ)
+  cancelada?: boolean;
+  canceladaEm?: string;
+  motivoCancelamento?: string;
+  codigoEventoCancelamento?: string;
+  protocoloCancelamento?: string;
+
   // Itens detalhados (NF-e 55)
   itens?: NotaItemServicoProduto[];
   duplicatas?: NotaDuplicata[];
@@ -183,6 +190,8 @@ export interface NotaFiscalEstruturada {
   };
 }
 
+export type StatusNotaFiscal = 'ativa' | 'cancelada';
+
 export interface RepositorioNotaResumo {
   id: string;
   id_condominio: string | null;
@@ -206,9 +215,29 @@ export interface RepositorioNotaResumo {
   nome_arquivo_original: string;
   tamanho_xml_bytes: number;
   tamanho_comprimido_bytes: number;
+  status_nota: StatusNotaFiscal;
+  cancelada_em?: string | null;
+  motivo_cancelamento?: string | null;
+  codigo_evento_cancelamento?: string | null;
+  protocolo_cancelamento?: string | null;
   criado_por_email: string | null;
   created_at: string;
   updated_at: string;
+}
+
+export function getCodigoEventoCancelamentoLabel(code?: string | null): string {
+  switch ((code || '').toLowerCase()) {
+    case 'e101101':
+      return 'Cancelamento de NFS-e (e101101)';
+    case 'e105102':
+      return 'Cancelamento por Substituição (e105102)';
+    case 'e105104':
+      return 'Cancelamento Deferido por Análise Fiscal (e105104)';
+    case 'e305101':
+      return 'Cancelamento por Ofício (e305101)';
+    default:
+      return code ? `Evento ${code}` : 'Cancelamento confirmado';
+  }
 }
 
 export interface RepositorioNotaPayload {

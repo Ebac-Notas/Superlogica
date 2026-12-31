@@ -3,6 +3,7 @@ import { CondominioItem } from '../types';
 import {
   ImportBatchResult,
   ImportItemDetail,
+  NotaFiscalEstruturada,
   RepositorioNotaPayload,
   RepositorioNotaResumo,
 } from './repositorioNotasTypes';
@@ -10,14 +11,17 @@ import {
   buildCondominioCnpjMap,
   compressXmlString,
   decompressXmlString,
+  isValidCnpj,
   onlyDigits,
   parseXmlFileToCandidates,
 } from './xmlNotaParser';
+import { isTestCondominio888 } from './stringUtils';
 
 const TABLE_NOTAS = 'repositorio_notas';
 const TABLE_XML = 'repositorio_notas_xml';
+const TABLE_CONDOMINIOS_CNPJ = 'repositorio_condominios_cnpj';
 
-const LIGHTWEIGHT_SELECT_COLUMNS = [
+const LEGACY_LIGHTWEIGHT_SELECT_COLUMNS = [
   'id',
   'id_condominio',
   'condominio_nome',
@@ -44,6 +48,39 @@ const LIGHTWEIGHT_SELECT_COLUMNS = [
   'created_at',
   'updated_at',
 ].join(',');
+
+const LIGHTWEIGHT_SELECT_COLUMNS = [
+  LEGACY_LIGHTWEIGHT_SELECT_COLUMNS,
+  'status_nota',
+  'cancelada_em',
+  'motivo_cancelamento',
+  'codigo_evento_cancelamento',
+  'protocolo_cancelamento',
+].join(',');
+
+function isMissingColumnError(err: any): boolean {
+  const code = String(err?.code || '').toUpperCase();
+  const msg = String(err?.message || '').toLowerCase();
+  return code === '42703' || (msg.includes('status_nota') && msg.includes('does not exist'));
+}
+
+export function mergeCancellationIntoNota(
+  structured: NotaFiscalEstruturada,
+  resumo: RepositorioNotaResumo
+): NotaFiscalEstruturada {
+  const isCancelada = resumo.status_nota === 'cancelada' || Boolean(structured.cancelada);
+  if (!isCancelada) return structured;
+  return {
+    ...structured,
+    cancelada: true,
+    situacaoNfse: 'NFS-e Cancelada',
+    canceladaEm: resumo.cancelada_em || structured.canceladaEm,
+    motivoCancelamento: resumo.motivo_cancelamento || structured.motivoCancelamento,
+    codigoEventoCancelamento:
+      resumo.codigo_evento_cancelamento || structured.codigoEventoCancelamento,
+    protocoloCancelamento: resumo.protocolo_cancelamento || structured.protocoloCancelamento,
+  };
+}
 
 // Cache em memória (LRU simples de até 40 notas) para evitar nova leitura no banco
 // quando o operador visualiza a nota e em seguida exporta PDF ou baixa o XML.
@@ -136,6 +173,90 @@ async function reconcileNotasCompetenciaOnce(): Promise<void> {
   return reconcileCompetenciaPromise;
 }
 
+// Espelha a carteira ativa de condomínios (CNPJ -> id_condominio, nome) em
+// public.repositorio_condominios_cnpj e vincula automaticamente notas ainda sem
+// condomínio (ex.: ingeridas pelo workflow diário ADN do GitHub Actions).
+let lastSyncedCondoFingerprint = '';
+let activeCondoSyncPromise: Promise<void> | null = null;
+
+export async function syncCondominioDirectoryAndAutoLinkOnce(
+  condominios: CondominioItem[]
+): Promise<void> {
+  const cnpjMap = buildCondominioCnpjMap(condominios);
+  if (cnpjMap.size === 0) return;
+
+  const entries = Array.from(cnpjMap.entries())
+    .filter(([cnpj, cond]) => !isTestCondominio888(cond) && isValidCnpj(cnpj))
+    .map(([cnpj, cond]) => ({
+      cnpj,
+      id_condominio: String(cond.id),
+      condominio_nome: cond.nome,
+    }))
+    .sort((a, b) => a.cnpj.localeCompare(b.cnpj));
+
+  if (entries.length === 0) return;
+
+  const fingerprint = entries.map((e) => `${e.cnpj}:${e.id_condominio}`).join('|');
+  if (fingerprint === lastSyncedCondoFingerprint) {
+    return activeCondoSyncPromise || undefined;
+  }
+
+  activeCondoSyncPromise = (async () => {
+    try {
+      // 1. Mantém o diretório de CNPJs atualizado para o RPC de ingestão automática (ADN)
+      const { error: upsertErr } = await supabase
+        .from(TABLE_CONDOMINIOS_CNPJ)
+        .upsert(entries, { onConflict: 'cnpj' });
+
+      if (!upsertErr) {
+        lastSyncedCondoFingerprint = fingerprint;
+      }
+    } catch {
+      // Ignora silenciosamente se a tabela auxiliar ainda não tiver sido criada no Supabase
+    }
+
+    try {
+      // 2. Auto-vincula notas já salvas que estejam sem condomínio mas cujo CNPJ tomador existe na carteira
+      const { data: unlinkedRows, error } = await supabase
+        .from(TABLE_NOTAS)
+        .select('id, cnpj_tomador')
+        .is('id_condominio', null);
+
+      if (error || !unlinkedRows || unlinkedRows.length === 0) return;
+
+      const byCondo = new Map<string, { cond: CondominioItem; ids: string[] }>();
+      for (const row of unlinkedRows as Array<{ id: string; cnpj_tomador: string }>) {
+        const cnpj = onlyDigits(row?.cnpj_tomador || '');
+        if (cnpj.length !== 14) continue;
+        const match = cnpjMap.get(cnpj);
+        if (!match) continue;
+        const key = String(match.id);
+        const bucket = byCondo.get(key) || { cond: match, ids: [] };
+        bucket.ids.push(String(row.id));
+        byCondo.set(key, bucket);
+      }
+
+      if (byCondo.size === 0) return;
+
+      await Promise.all(
+        Array.from(byCondo.values()).map(({ cond, ids }) =>
+          supabase
+            .from(TABLE_NOTAS)
+            .update({
+              id_condominio: String(cond.id),
+              condominio_nome: cond.nome,
+            })
+            .in('id', ids)
+        )
+      );
+    } catch {
+      // Falha silenciosa: não bloqueia a listagem
+    }
+  })();
+
+  return activeCondoSyncPromise;
+}
+
 export async function fetchRepositorioNotas(
   params: FetchRepositorioNotasParams
 ): Promise<{
@@ -146,24 +267,33 @@ export async function fetchRepositorioNotas(
   try {
     await reconcileNotasCompetenciaOnce();
 
-    let query = supabase
-      .from(TABLE_NOTAS)
-      .select(LIGHTWEIGHT_SELECT_COLUMNS)
-      .eq('mes_emissao', params.mesEmissao)
-      .order('data_emissao', { ascending: false })
-      .order('numero_nota', { ascending: false });
+    const buildQuery = (columns: string) => {
+      let q = supabase
+        .from(TABLE_NOTAS)
+        .select(columns)
+        .eq('mes_emissao', params.mesEmissao)
+        .order('data_emissao', { ascending: false })
+        .order('numero_nota', { ascending: false });
 
-    if (params.scope === 'nao_vinculadas') {
-      query = query.is('id_condominio', null);
-    } else if (
-      params.scope === 'condominio' &&
-      params.condominioId &&
-      params.condominioId !== '-1'
-    ) {
-      query = query.eq('id_condominio', String(params.condominioId));
+      if (params.scope === 'nao_vinculadas') {
+        q = q.is('id_condominio', null);
+      } else if (
+        params.scope === 'condominio' &&
+        params.condominioId &&
+        params.condominioId !== '-1'
+      ) {
+        q = q.eq('id_condominio', String(params.condominioId));
+      }
+      return q;
+    };
+
+    let { data, error } = await buildQuery(LIGHTWEIGHT_SELECT_COLUMNS);
+    if (error && isMissingColumnError(error)) {
+      const legacyRes = await buildQuery(LEGACY_LIGHTWEIGHT_SELECT_COLUMNS);
+      data = legacyRes.data;
+      error = legacyRes.error;
     }
 
-    const { data, error } = await query;
     if (error) {
       if (isMissingRepositorioTableError(error)) {
         return { items: [], missingTable: true };
@@ -173,6 +303,7 @@ export async function fetchRepositorioNotas(
 
     const items = ((data || []) as unknown as RepositorioNotaResumo[]).map((row) => ({
       ...row,
+      status_nota: row.status_nota === 'cancelada' ? ('cancelada' as const) : ('ativa' as const),
       valor_servicos: Number(row.valor_servicos || 0),
       valor_retencoes: Number(row.valor_retencoes || 0),
       valor_liquido: Number(row.valor_liquido || 0),
@@ -224,8 +355,9 @@ export async function fetchRepositorioNotaPayload(
     const payload = data as RepositorioNotaPayload;
 
     // Re-parseia o XML original sob demanda (<2ms) para garantir que evoluções do
-    // layout oficial (ex.: DANFSe v2.0 + bloco IBS/CBS) funcionem imediatamente
-    // inclusive para notas já arquivadas anteriormente no banco.
+    // layout oficial (ex.: DANFSe v2.0 + bloco IBS/CBS) e notas ingeridas via
+    // integração externa (ADN/GitHub Actions com dados_fiscais mínimos) renderizem
+    // 100% dos campos fiscais imediatamente.
     if (payload.xml_payload_base64) {
       try {
         const xmlText = await decompressXmlString(payload.xml_payload_base64, payload.compressao);
@@ -236,6 +368,10 @@ export async function fetchRepositorioNotaPayload(
       } catch {
         // Mantém payload.dados_fiscais salvo no banco como fallback seguro
       }
+    }
+
+    if (!payload.dados_fiscais || !payload.dados_fiscais.prestador || !payload.dados_fiscais.valores) {
+      return { error: 'Não foi possível interpretar o XML desta nota para montagem do PDF.' };
     }
 
     cachePayload(notaId, payload);
@@ -472,7 +608,7 @@ export async function importXmlBatchToRepositorio(
       }))
     );
 
-    const metadataRows = compressedList.map(({ cand, compressed }) => ({
+    const baseMetadataRows = compressedList.map(({ cand, compressed }) => ({
       id_condominio: cand.condominio ? String(cand.condominio.id) : null,
       condominio_nome: cand.condominio ? cand.condominio.nome : null,
       cnpj_tomador: onlyDigits(cand.nota.tomador.cnpjCpf),
@@ -497,10 +633,32 @@ export async function importXmlBatchToRepositorio(
       criado_por_email: userEmail || null,
     }));
 
-    const { data: insertedRows, error: insertErr } = await supabase
+    const hasCancelledInChunk = compressedList.some(({ cand }) => Boolean(cand.nota.cancelada));
+    const metadataRows = hasCancelledInChunk
+      ? baseMetadataRows.map((row, idx) => {
+          const n = compressedList[idx].cand.nota;
+          return {
+            ...row,
+            status_nota: n.cancelada ? 'cancelada' : 'ativa',
+            cancelada_em: n.canceladaEm || null,
+            motivo_cancelamento: n.motivoCancelamento || null,
+          };
+        })
+      : baseMetadataRows;
+
+    let { data: insertedRows, error: insertErr } = await supabase
       .from(TABLE_NOTAS)
       .upsert(metadataRows, { onConflict: 'chave_deduplicacao', ignoreDuplicates: true })
       .select('id, chave_deduplicacao');
+
+    if (insertErr && hasCancelledInChunk && isMissingColumnError(insertErr)) {
+      const retryRes = await supabase
+        .from(TABLE_NOTAS)
+        .upsert(baseMetadataRows, { onConflict: 'chave_deduplicacao', ignoreDuplicates: true })
+        .select('id, chave_deduplicacao');
+      insertedRows = retryRes.data;
+      insertErr = retryRes.error;
+    }
 
     if (insertErr) {
       for (const { cand } of compressedList) {
