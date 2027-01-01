@@ -16,6 +16,7 @@ import {
   Save,
   Check,
   Shield,
+  BarChart3,
 } from 'lucide-react';
 import { CondominioItem } from '../types';
 import {
@@ -29,6 +30,8 @@ import {
   fetchAdminUsersList,
   updateAdminUserProfile,
 } from '../lib/userProfileService';
+import { AdminStatisticsDataset } from '../lib/adminStatisticsService';
+import { AdminStatisticsView } from './AdminStatisticsView';
 import { isTestCondominio888, normalizeSearchText } from '../lib/stringUtils';
 
 interface AdminPrivateViewProps {
@@ -36,7 +39,7 @@ interface AdminPrivateViewProps {
   condominios: CondominioItem[];
 }
 
-type AdminToolId = 'contas_bancarias' | 'usuarios';
+type AdminToolId = 'estatisticas' | 'contas_bancarias' | 'usuarios';
 type HubLayoutMode = 'grid' | 'list';
 
 interface AdminToolItem {
@@ -86,6 +89,9 @@ export const AdminPrivateView: React.FC<AdminPrivateViewProps> = ({
   const [savingUserId, setSavingUserId] = useState<string | null>(null);
   const [savedUserId, setSavedUserId] = useState<string | null>(null);
   const [saveUserError, setSaveUserError] = useState<string | null>(null);
+
+  // Cache em sessão da ferramenta Estatísticas do Sistema
+  const [statsDataset, setStatsDataset] = useState<AdminStatisticsDataset | null>(null);
 
   const abortRef = useRef<AbortController | null>(null);
 
@@ -300,6 +306,17 @@ export const AdminPrivateView: React.FC<AdminPrivateViewProps> = ({
   const tools: AdminToolItem[] = useMemo(
     () => [
       {
+        id: 'estatisticas',
+        title: 'Estatísticas do Sistema',
+        category: 'Indicadores',
+        description:
+          'Gráficos de lançamentos por operador, ritmo operacional, condomínios mais movimentados, repositório de notas, lembretes, aprendizado de PDF e acessos.',
+        outputLabel: statsDataset
+          ? `${statsDataset.launches.length.toLocaleString('pt-BR')} lançamentos · ${statsDataset.notas.length.toLocaleString('pt-BR')} notas`
+          : 'Gráficos e indicadores',
+        icon: <BarChart3 className="w-5 h-5" />,
+      },
+      {
         id: 'usuarios',
         title: 'Manutenção de Usuários',
         category: 'Administração',
@@ -326,7 +343,15 @@ export const AdminPrivateView: React.FC<AdminPrivateViewProps> = ({
         icon: <Landmark className="w-5 h-5" />,
       },
     ],
-    [items.length, stats.totalContas, stats.condosComConta, usersList.length, usersStats.total, usersStats.semNome]
+    [
+      statsDataset,
+      items.length,
+      stats.totalContas,
+      stats.condosComConta,
+      usersList.length,
+      usersStats.total,
+      usersStats.semNome,
+    ]
   );
 
   const progressPercent =
@@ -459,6 +484,20 @@ export const AdminPrivateView: React.FC<AdminPrivateViewProps> = ({
           </div>
         )}
       </div>
+    );
+  }
+
+  // =========================================================================
+  // FERRAMENTA: ESTATÍSTICAS DO SISTEMA
+  // =========================================================================
+  if (activeTool === 'estatisticas') {
+    return (
+      <AdminStatisticsView
+        condominios={condominios}
+        onBack={() => setActiveTool(null)}
+        cachedDataset={statsDataset}
+        onDatasetLoaded={setStatsDataset}
+      />
     );
   }
 

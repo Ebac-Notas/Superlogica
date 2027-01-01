@@ -1268,7 +1268,7 @@ export const BatchExpenseImport: React.FC<BatchExpenseImportProps> = ({
         console.log('Payload formatado para API:', submissionData);
 
         // Submit via official Superlógica API for the specific Condomínio
-        const res = await submitDespesa(sessionToken, submissionData);
+        const res = await submitDespesa(sessionToken, { ...submissionData, origemAuditoria: 'lote' });
 
         if (res.error) {
           console.error(`❌ [Item ${i + 1}] Erro retornado pela API:`, res.error);

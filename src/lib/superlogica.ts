@@ -1721,6 +1721,7 @@ export interface SubmitDespesaInput {
   valorJuros?: string | number;
   valorMulta?: string | number;
   valorLiquido?: string | number;
+  origemAuditoria?: string;
 }
 
 // Local storage caching for expenses removed - all data is strictly fetched from and managed via the Superlógica API
@@ -2751,7 +2752,7 @@ export async function submitDespesa(
           mod.registrarCriadorDespesa({
             idCondominio: String(payload.ID_CONDOMINIO_COND).trim(),
             idDespesa: String(createdDespesaId),
-            origem: 'app',
+            origem: payload.origemAuditoria || 'app',
           })
         )
         .catch(() => {});

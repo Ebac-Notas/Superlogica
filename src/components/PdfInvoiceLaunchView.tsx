@@ -1501,6 +1501,7 @@ export const PdfInvoiceLaunchView: React.FC<PdfInvoiceLaunchViewProps> = ({
         }));
 
       const res = await submitDespesa(sessionToken, {
+        origemAuditoria: 'pdf',
         ID_CONDOMINIO_COND: d.condominioId,
         ID_PLANODECONTAS_PLC: d.contaContabil,
         ST_CONTA_CONT: d.contaContabil,

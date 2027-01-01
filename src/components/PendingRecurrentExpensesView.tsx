@@ -1698,6 +1698,7 @@ export const PendingRecurrentExpensesView: React.FC<PendingRecurrentExpensesView
 
       try {
         const res = await submitDespesa(sessionToken, {
+          origemAuditoria: 'recorrente_lote',
           ID_CONDOMINIO_COND: row.prefill.idCondominio,
           ID_PLANODECONTAS_PLC: contaCod,
           ID_CONTATO_CON: row.prefill.idContato || undefined,

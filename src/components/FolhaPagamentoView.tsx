@@ -777,6 +777,7 @@ export const FolhaPagamentoView: React.FC<FolhaPagamentoViewProps> = ({
             ? primaryAp.complemento
             : primaryAp.complemento || salarioRefFull;
         const res = await submitDespesa(sessionToken, {
+          origemAuditoria: 'folha',
           ID_CONDOMINIO_COND: target.condominioId,
           ID_PLANODECONTAS_PLC: primaryAp.conta,
           ST_CONTA_CONT: primaryAp.conta,

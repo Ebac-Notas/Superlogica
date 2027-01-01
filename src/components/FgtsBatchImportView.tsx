@@ -544,6 +544,7 @@ export const FgtsBatchImportView: React.FC<FgtsBatchImportViewProps> = ({
         const shouldLiquidar = cadastrarComLiquidacao && (!isListaNegra || liquidarListaNegra);
 
         const res = await submitDespesa(sessionToken, {
+          origemAuditoria: 'fgts',
           ID_CONDOMINIO_COND: condId,
           ID_PLANODECONTAS_PLC: primaryAp.conta,
           ST_CONTA_CONT: primaryAp.conta,

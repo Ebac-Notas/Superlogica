@@ -811,6 +811,7 @@ export const DarfBatchImportView: React.FC<DarfBatchImportViewProps> = ({
         const shouldLiquidar = cadastrarComLiquidacao && (!isListaNegra || liquidarListaNegra);
 
         const res = await submitDespesa(sessionToken, {
+          origemAuditoria: 'darf',
           ID_CONDOMINIO_COND: condId,
           ID_PLANODECONTAS_PLC: primaryAp.conta,
           ST_CONTA_CONT: primaryAp.conta,

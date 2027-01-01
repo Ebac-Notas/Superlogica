@@ -2100,6 +2100,7 @@ export const ExpenseForm: React.FC<ExpenseFormProps> = ({
       : resolvedSubmitContactId;
 
     const res = await submitDespesa(sessionToken, {
+      origemAuditoria: prefillData?.prefillMode === 'recurrent' ? 'recorrente' : 'manual',
       ID_CONDOMINIO_COND: activeCondominioId,
       ID_PLANODECONTAS_PLC: firstConta,
       ID_CONTABANCO_CB: contaBancaria,
