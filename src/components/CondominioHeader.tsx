@@ -34,6 +34,7 @@ interface CondominioHeaderProps {
   onOpenApiTest?: () => void;
   onOpenSidebar?: () => void;
   loading?: boolean;
+  error?: string | null;
   searchingLive?: boolean;
 }
 
@@ -55,7 +56,10 @@ export const CondominioHeader: React.FC<CondominioHeaderProps> = ({
   selectedId,
   sessionToken,
   onSelect,
+  onRefresh,
   onOpenSidebar,
+  loading = false,
+  error = null,
 }) => {
   const [isOpen, setIsOpen] = useState(false);
   const [search, setSearch] = useState('');
@@ -247,10 +251,26 @@ export const CondominioHeader: React.FC<CondominioHeaderProps> = ({
                     ? `${activeCondominio.nome} (ID: ${activeCondominio.id}) — Clique para trocar`
                     : 'Selecionar condomínio'
                 }
-                className="flex items-center gap-2 text-left px-3.5 py-2 rounded-xl bg-slate-100/80 hover:bg-slate-200/70 transition-colors cursor-pointer border border-transparent hover:border-slate-200/80 max-w-full"
+                className={`flex items-center gap-2 text-left px-3.5 py-2 rounded-xl transition-colors cursor-pointer border max-w-full ${
+                  error && safeCondominios.length === 0
+                    ? 'bg-red-50 hover:bg-red-100/80 border-red-200 text-red-900'
+                    : 'bg-slate-100/80 hover:bg-slate-200/70 border-transparent hover:border-slate-200/80'
+                }`}
               >
-                <span className="text-xs sm:text-[14px] font-semibold text-slate-900 truncate max-w-[200px] sm:max-w-[440px]">
-                  {activeCondominio ? activeCondominio.nome : 'Selecione um condomínio...'}
+                {loading && safeCondominios.length === 0 && (
+                  <Loader2 className="w-3.5 h-3.5 text-blue-600 animate-spin shrink-0" />
+                )}
+                {!loading && error && safeCondominios.length === 0 && (
+                  <AlertCircle className="w-3.5 h-3.5 text-red-600 shrink-0" />
+                )}
+                <span className="text-xs sm:text-[14px] font-semibold truncate max-w-[200px] sm:max-w-[440px]">
+                  {activeCondominio
+                    ? activeCondominio.nome
+                    : loading
+                      ? 'Carregando condomínios...'
+                      : error
+                        ? 'Falha ao carregar condomínios'
+                        : 'Selecione um condomínio...'}
                 </span>
                 <ChevronDown
                   className={`w-4 h-4 text-slate-500 transition-transform shrink-0 ${
@@ -275,13 +295,26 @@ export const CondominioHeader: React.FC<CondominioHeaderProps> = ({
                           Trocar Condomínio ({filtered.length} encontrados)
                         </span>
                       </div>
-                      <button
-                        type="button"
-                        onClick={() => setIsOpen(false)}
-                        className="p-1 text-slate-400 hover:text-slate-700 rounded-lg hover:bg-slate-200/50 cursor-pointer transition-colors"
-                      >
-                        <X className="w-4 h-4" />
-                      </button>
+                      <div className="flex items-center gap-1">
+                        {onRefresh && (
+                          <button
+                            type="button"
+                            onClick={onRefresh}
+                            disabled={loading}
+                            className="p-1 text-slate-400 hover:text-blue-600 rounded-lg hover:bg-slate-200/50 cursor-pointer transition-colors disabled:opacity-50"
+                            title="Recarregar lista de condomínios"
+                          >
+                            <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => setIsOpen(false)}
+                          className="p-1 text-slate-400 hover:text-slate-700 rounded-lg hover:bg-slate-200/50 cursor-pointer transition-colors"
+                        >
+                          <X className="w-4 h-4" />
+                        </button>
+                      </div>
                     </div>
 
                     {/* Clean Search Input */}
@@ -305,12 +338,38 @@ export const CondominioHeader: React.FC<CondominioHeaderProps> = ({
                       ref={listContainerRef}
                       className="max-h-80 overflow-y-auto divide-y divide-slate-100"
                     >
-                      {filtered.length === 0 ? (
-                        <div className="p-6 text-center text-xs text-slate-500 space-y-2">
-                          <AlertCircle className="w-6 h-6 text-slate-400 mx-auto" />
-                          <p className="font-semibold text-slate-700">
-                            Nenhum condomínio encontrado para &quot;{search}&quot;.
-                          </p>
+                      {loading && filtered.length === 0 ? (
+                        <div className="p-6 text-center text-xs text-slate-500 flex flex-col items-center gap-2">
+                          <Loader2 className="w-5 h-5 text-blue-600 animate-spin" />
+                          <span>Carregando lista de condomínios...</span>
+                        </div>
+                      ) : filtered.length === 0 ? (
+                        <div className="p-6 text-center text-xs text-slate-500 space-y-2.5">
+                          <AlertCircle className={`w-6 h-6 mx-auto ${error ? 'text-red-500' : 'text-slate-400'}`} />
+                          {error && safeCondominios.length === 0 ? (
+                            <>
+                              <p className="font-semibold text-red-700">
+                                Não foi possível carregar os condomínios.
+                              </p>
+                              <p className="text-[11px] text-slate-600 max-w-md mx-auto break-words">
+                                {error}
+                              </p>
+                              {onRefresh && (
+                                <button
+                                  type="button"
+                                  onClick={onRefresh}
+                                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-medium cursor-pointer transition-colors"
+                                >
+                                  <RefreshCw className="w-3.5 h-3.5" />
+                                  <span>Tentar novamente</span>
+                                </button>
+                              )}
+                            </>
+                          ) : (
+                            <p className="font-semibold text-slate-700">
+                              Nenhum condomínio encontrado para &quot;{search}&quot;.
+                            </p>
+                          )}
                         </div>
                       ) : (
                         filtered.map((cond, index) => {

@@ -4,6 +4,7 @@ import {
   ImportBatchResult,
   ImportItemDetail,
   NotaFiscalEstruturada,
+  ParsedXmlCancellationEvent,
   RepositorioNotaPayload,
   RepositorioNotaResumo,
 } from './repositorioNotasTypes';
@@ -13,6 +14,7 @@ import {
   decompressXmlString,
   isValidCnpj,
   onlyDigits,
+  parseXmlCancellationEvents,
   parseXmlFileToCandidates,
 } from './xmlNotaParser';
 import { isTestCondominio888 } from './stringUtils';
@@ -473,6 +475,7 @@ export async function importXmlBatchToRepositorio(
 
   const uniqueInBatch = new Map<string, PreparedCandidate>();
   let totalNotesFound = 0;
+  const cancellationEvents: ParsedXmlCancellationEvent[] = [];
 
   // Etapa 1: Leitura e parsing de todos os arquivos no navegador
   for (let i = 0; i < files.length; i++) {
@@ -490,23 +493,46 @@ export async function importXmlBatchToRepositorio(
 
     try {
       const text = await file.text();
+      const cancelEvents = parseXmlCancellationEvents(file.name, text);
+      if (cancelEvents.length > 0) {
+        totalNotesFound += cancelEvents.length;
+        cancellationEvents.push(...cancelEvents);
+        continue;
+      }
+
       const parsedList = parseXmlFileToCandidates(file.name, text);
       totalNotesFound += parsedList.length;
 
       for (const cand of parsedList) {
-        if (uniqueInBatch.has(cand.chaveDeduplicacao)) {
-          items.push({
-            fileName: cand.fileName,
-            status: 'duplicate',
-            numeroNota: cand.nota.numero,
-            prestadorNome: cand.nota.prestador.razaoSocial,
-            cnpjTomador: cand.nota.tomador.cnpjCpf,
-            mesEmissao: cand.mesEmissao,
-            valorServicos: cand.nota.valores.valorServicos,
-            tipoPadrao: cand.nota.tipoPadrao,
-            reason: 'Duplicada dentro do mesmo lote enviado.',
-          });
-          continue;
+        const prevInBatch = uniqueInBatch.get(cand.chaveDeduplicacao);
+        if (prevInBatch) {
+          // Se a nova versão no mesmo lote estiver cancelada e a anterior ativa, prevalece a cancelada
+          if (cand.nota.cancelada && !prevInBatch.nota.cancelada) {
+            items.push({
+              fileName: prevInBatch.fileName,
+              status: 'duplicate',
+              numeroNota: prevInBatch.nota.numero,
+              prestadorNome: prevInBatch.nota.prestador.razaoSocial,
+              cnpjTomador: prevInBatch.nota.tomador.cnpjCpf,
+              mesEmissao: prevInBatch.mesEmissao,
+              valorServicos: prevInBatch.nota.valores.valorServicos,
+              tipoPadrao: prevInBatch.nota.tipoPadrao,
+              reason: 'Substituída pela versão cancelada presente no mesmo lote.',
+            });
+          } else {
+            items.push({
+              fileName: cand.fileName,
+              status: 'duplicate',
+              numeroNota: cand.nota.numero,
+              prestadorNome: cand.nota.prestador.razaoSocial,
+              cnpjTomador: cand.nota.tomador.cnpjCpf,
+              mesEmissao: cand.mesEmissao,
+              valorServicos: cand.nota.valores.valorServicos,
+              tipoPadrao: cand.nota.tipoPadrao,
+              reason: 'Duplicada dentro do mesmo lote enviado.',
+            });
+            continue;
+          }
         }
 
         const cnpjTomador = onlyDigits(cand.nota.tomador.cnpjCpf);
@@ -531,9 +557,21 @@ export async function importXmlBatchToRepositorio(
     }
   }
 
-  // Etapa 2: Verificação em lote contra o banco de dados para detectar duplicidades já existentes
+  // Etapa 2: Verificação em lote contra o banco de dados para detectar duplicidades e atualizações de cancelamento
+  type ExistingNotaRow = {
+    id: string;
+    chave_deduplicacao: string;
+    status_nota?: string | null;
+    cancelada_em?: string | null;
+    motivo_cancelamento?: string | null;
+    codigo_evento_cancelamento?: string | null;
+    protocolo_cancelamento?: string | null;
+    id_condominio?: string | null;
+    condominio_nome?: string | null;
+  };
+
   const allCandidates = Array.from(uniqueInBatch.values());
-  const existingKeys = new Set<string>();
+  const existingByKey = new Map<string, ExistingNotaRow>();
   const CHECK_CHUNK = 100;
 
   for (let i = 0; i < allCandidates.length; i += CHECK_CHUNK) {
@@ -544,10 +582,21 @@ export async function importXmlBatchToRepositorio(
       total: allCandidates.length,
     });
     const keys = slice.map((c) => c.chaveDeduplicacao);
-    const { data, error } = await supabase
+    let { data, error } = await supabase
       .from(TABLE_NOTAS)
-      .select('chave_deduplicacao')
+      .select(
+        'id, chave_deduplicacao, status_nota, cancelada_em, motivo_cancelamento, codigo_evento_cancelamento, protocolo_cancelamento, id_condominio, condominio_nome'
+      )
       .in('chave_deduplicacao', keys);
+
+    if (error && isMissingColumnError(error)) {
+      const legacyRes = await supabase
+        .from(TABLE_NOTAS)
+        .select('id, chave_deduplicacao, id_condominio, condominio_nome')
+        .in('chave_deduplicacao', keys);
+      data = legacyRes.data as any;
+      error = legacyRes.error;
+    }
 
     if (error) {
       if (isMissingRepositorioTableError(error)) {
@@ -558,32 +607,121 @@ export async function importXmlBatchToRepositorio(
       throw new Error(error.message || 'Erro ao verificar duplicidades no banco.');
     }
 
-    for (const row of data || []) {
+    for (const row of (data || []) as ExistingNotaRow[]) {
       if (row?.chave_deduplicacao) {
-        existingKeys.add(String(row.chave_deduplicacao));
+        existingByKey.set(String(row.chave_deduplicacao), row);
       }
     }
   }
 
   const toInsert: PreparedCandidate[] = [];
+  const toUpdateCancelled: Array<{ cand: PreparedCandidate; existing: ExistingNotaRow }> = [];
+
   for (const cand of allCandidates) {
-    if (existingKeys.has(cand.chaveDeduplicacao)) {
-      items.push({
-        fileName: cand.fileName,
-        status: 'duplicate',
-        numeroNota: cand.nota.numero,
-        prestadorNome: cand.nota.prestador.razaoSocial,
-        condominioId: cand.condominio?.id ?? null,
-        condominioNome: cand.condominio?.nome ?? null,
-        cnpjTomador: cand.nota.tomador.cnpjCpf,
-        mesEmissao: cand.mesEmissao,
-        valorServicos: cand.nota.valores.valorServicos,
-        tipoPadrao: cand.nota.tipoPadrao,
-        reason: 'Nota já cadastrada anteriormente no repositório.',
-      });
+    const existing = existingByKey.get(cand.chaveDeduplicacao);
+    if (existing) {
+      const shouldUpgradeToCancelled =
+        Boolean(cand.nota.cancelada) &&
+        (existing.status_nota !== 'cancelada' ||
+          (!existing.cancelada_em && Boolean(cand.nota.canceladaEm)));
+
+      if (shouldUpgradeToCancelled) {
+        toUpdateCancelled.push({ cand, existing });
+      } else {
+        items.push({
+          fileName: cand.fileName,
+          status: 'duplicate',
+          notaId: existing.id,
+          numeroNota: cand.nota.numero,
+          prestadorNome: cand.nota.prestador.razaoSocial,
+          condominioId: cand.condominio?.id ?? existing.id_condominio ?? null,
+          condominioNome: cand.condominio?.nome ?? existing.condominio_nome ?? null,
+          cnpjTomador: cand.nota.tomador.cnpjCpf,
+          mesEmissao: cand.mesEmissao,
+          valorServicos: cand.nota.valores.valorServicos,
+          tipoPadrao: cand.nota.tipoPadrao,
+          reason:
+            existing.status_nota === 'cancelada'
+              ? 'Nota já cadastrada como cancelada no repositório.'
+              : 'Nota já cadastrada anteriormente no repositório.',
+        });
+      }
     } else {
       toInsert.push(cand);
     }
+  }
+
+  // Etapa 2B: Atualiza notas existentes válidas que chegaram posteriormente como CANCELADAS (XML completo)
+  for (let i = 0; i < toUpdateCancelled.length; i++) {
+    const { cand, existing } = toUpdateCancelled[i];
+    onProgress?.({
+      phase: 'saving',
+      done: i + 1,
+      total: toUpdateCancelled.length + toInsert.length,
+    });
+
+    const compressed = await compressXmlString(cand.rawXml);
+    const updatePayload = {
+      status_nota: 'cancelada' as const,
+      cancelada_em: cand.nota.canceladaEm || existing.cancelada_em || null,
+      motivo_cancelamento: cand.nota.motivoCancelamento || existing.motivo_cancelamento || null,
+      codigo_evento_cancelamento:
+        cand.nota.codigoEventoCancelamento || existing.codigo_evento_cancelamento || null,
+      protocolo_cancelamento:
+        cand.nota.protocoloCancelamento || existing.protocolo_cancelamento || null,
+      nome_arquivo_original: cand.fileName,
+      tamanho_xml_bytes: compressed.originalBytes,
+      tamanho_comprimido_bytes: compressed.compressedBytes,
+      updated_at: new Date().toISOString(),
+    };
+
+    const { error: updErr } = await supabase
+      .from(TABLE_NOTAS)
+      .update(updatePayload)
+      .eq('id', existing.id);
+
+    if (updErr) {
+      items.push({
+        fileName: cand.fileName,
+        status: 'error',
+        notaId: existing.id,
+        numeroNota: cand.nota.numero,
+        prestadorNome: cand.nota.prestador.razaoSocial,
+        reason: isMissingColumnError(updErr)
+          ? 'Atualize o script SQL do Supabase para habilitar o status de cancelamento.'
+          : updErr.message || 'Erro ao atualizar nota existente para cancelada.',
+      });
+      continue;
+    }
+
+    await supabase
+      .from(TABLE_XML)
+      .upsert(
+        {
+          nota_id: existing.id,
+          compressao: compressed.compressao,
+          xml_payload_base64: compressed.base64,
+          dados_fiscais: cand.nota,
+        },
+        { onConflict: 'nota_id' }
+      );
+
+    payloadCache.delete(existing.id);
+
+    items.push({
+      fileName: cand.fileName,
+      status: 'updated_cancelled',
+      notaId: existing.id,
+      numeroNota: cand.nota.numero,
+      prestadorNome: cand.nota.prestador.razaoSocial,
+      condominioId: existing.id_condominio ?? cand.condominio?.id ?? null,
+      condominioNome: existing.condominio_nome ?? cand.condominio?.nome ?? null,
+      cnpjTomador: cand.nota.tomador.cnpjCpf,
+      mesEmissao: cand.mesEmissao,
+      valorServicos: cand.nota.valores.valorServicos,
+      tipoPadrao: cand.nota.tipoPadrao,
+      reason: 'Nota válida existente identificada e substituída para CANCELADA.',
+    });
   }
 
   // Etapa 3: Compressão GZIP e inserção em blocos pequenos (para máxima fluidez e integridade)
@@ -642,6 +780,8 @@ export async function importXmlBatchToRepositorio(
             status_nota: n.cancelada ? 'cancelada' : 'ativa',
             cancelada_em: n.canceladaEm || null,
             motivo_cancelamento: n.motivoCancelamento || null,
+            codigo_evento_cancelamento: n.codigoEventoCancelamento || null,
+            protocolo_cancelamento: n.protocoloCancelamento || null,
           };
         })
       : baseMetadataRows;
@@ -761,7 +901,122 @@ export async function importXmlBatchToRepositorio(
     }
   }
 
+  // Etapa 4: Aplicação de XMLs avulsos de Evento de Cancelamento (ADN NFS-e Nacional / SEFAZ NF-e)
+  if (cancellationEvents.length > 0) {
+    const uniqueEventKeys = Array.from(new Set(cancellationEvents.map((ev) => ev.chaveAcesso)));
+    type MatchedNoteForEvent = {
+      id: string;
+      chave_acesso: string;
+      numero_nota: string;
+      prestador_nome: string;
+      id_condominio: string | null;
+      condominio_nome: string | null;
+      status_nota?: string | null;
+      cancelada_em?: string | null;
+      motivo_cancelamento?: string | null;
+      codigo_evento_cancelamento?: string | null;
+      protocolo_cancelamento?: string | null;
+    };
+
+    const matchedByChave = new Map<string, MatchedNoteForEvent>();
+    for (let i = 0; i < uniqueEventKeys.length; i += CHECK_CHUNK) {
+      const slice = uniqueEventKeys.slice(i, i + CHECK_CHUNK);
+      let { data, error } = await supabase
+        .from(TABLE_NOTAS)
+        .select(
+          'id, chave_acesso, numero_nota, prestador_nome, id_condominio, condominio_nome, status_nota, cancelada_em, motivo_cancelamento, codigo_evento_cancelamento, protocolo_cancelamento'
+        )
+        .in('chave_acesso', slice);
+
+      if (error && isMissingColumnError(error)) {
+        const legacyRes = await supabase
+          .from(TABLE_NOTAS)
+          .select('id, chave_acesso, numero_nota, prestador_nome, id_condominio, condominio_nome')
+          .in('chave_acesso', slice);
+        data = legacyRes.data as any;
+        error = legacyRes.error;
+      }
+
+      if (!error && data) {
+        for (const row of data as MatchedNoteForEvent[]) {
+          if (row?.chave_acesso) {
+            matchedByChave.set(onlyDigits(row.chave_acesso), row);
+          }
+        }
+      }
+    }
+
+    for (const ev of cancellationEvents) {
+      const match = matchedByChave.get(ev.chaveAcesso);
+      if (!match) {
+        items.push({
+          fileName: ev.fileName,
+          status: 'error',
+          reason: `Evento de cancelamento (${ev.codigoEvento}): nota correspondente não encontrada no repositório.`,
+        });
+        continue;
+      }
+
+      const needsUpdate =
+        match.status_nota !== 'cancelada' || (!match.cancelada_em && Boolean(ev.canceladaEm));
+
+      if (!needsUpdate) {
+        items.push({
+          fileName: ev.fileName,
+          status: 'duplicate',
+          notaId: match.id,
+          numeroNota: match.numero_nota,
+          prestadorNome: match.prestador_nome,
+          condominioId: match.id_condominio,
+          condominioNome: match.condominio_nome,
+          reason: 'Cancelamento já registrado anteriormente nesta nota.',
+        });
+        continue;
+      }
+
+      const { error: evErr } = await supabase
+        .from(TABLE_NOTAS)
+        .update({
+          status_nota: 'cancelada',
+          cancelada_em: ev.canceladaEm || match.cancelada_em || null,
+          motivo_cancelamento: ev.motivoCancelamento || match.motivo_cancelamento || null,
+          codigo_evento_cancelamento: ev.codigoEvento || match.codigo_evento_cancelamento || null,
+          protocolo_cancelamento: ev.protocoloCancelamento || match.protocolo_cancelamento || null,
+          updated_at: new Date().toISOString(),
+        })
+        .eq('id', match.id);
+
+      if (evErr) {
+        items.push({
+          fileName: ev.fileName,
+          status: 'error',
+          notaId: match.id,
+          numeroNota: match.numero_nota,
+          prestadorNome: match.prestador_nome,
+          reason: evErr.message || 'Erro ao aplicar evento de cancelamento na nota.',
+        });
+        continue;
+      }
+
+      match.status_nota = 'cancelada';
+      match.cancelada_em = ev.canceladaEm || match.cancelada_em || null;
+      payloadCache.delete(match.id);
+
+      items.push({
+        fileName: ev.fileName,
+        status: 'updated_cancelled',
+        notaId: match.id,
+        numeroNota: match.numero_nota,
+        prestadorNome: match.prestador_nome,
+        condominioId: match.id_condominio,
+        condominioNome: match.condominio_nome,
+        reason: `Evento ${ev.codigoEvento}: nota atualizada para CANCELADA.`,
+      });
+    }
+  }
+
   const importedCount = items.filter((i) => i.status === 'imported').length;
+  const updatedCancelledCount = items.filter((i) => i.status === 'updated_cancelled').length;
   const unlinkedCount = items.filter((i) => i.status === 'unlinked').length;
   const duplicateCount = items.filter((i) => i.status === 'duplicate').length;
   const errorCount = items.filter((i) => i.status === 'error').length;
@@ -776,6 +1031,7 @@ export async function importXmlBatchToRepositorio(
     totalFiles: files.length,
     totalNotesFound,
     importedCount,
+    updatedCancelledCount,
     duplicateCount,
     unlinkedCount,
     errorCount,

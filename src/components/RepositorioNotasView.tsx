@@ -94,6 +94,36 @@ function formatDateBR(iso?: string | null): string {
   return `${m[3]}/${m[2]}/${m[1]}`;
 }
 
+function formatDateTimeBR(iso?: string | null, compact = false): string {
+  if (!iso) return '—';
+  const trimmed = String(iso).trim();
+  if (/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) {
+    return formatDateBR(trimmed);
+  }
+  const sep = compact ? ' ' : ' às ';
+  const hasExplicitTz = /(?:Z|[+-]\d{2}:?\d{2})$/i.test(trimmed);
+  if (hasExplicitTz) {
+    const dt = new Date(trimmed);
+    if (!Number.isNaN(dt.getTime())) {
+      const parts = new Intl.DateTimeFormat('pt-BR', {
+        day: '2-digit',
+        month: '2-digit',
+        year: 'numeric',
+        hour: '2-digit',
+        minute: '2-digit',
+        hour12: false,
+      }).formatToParts(dt);
+      const get = (t: string) => parts.find((p) => p.type === t)?.value || '';
+      return `${get('day')}/${get('month')}/${get('year')}${sep}${get('hour')}:${get('minute')}`;
+    }
+  }
+  const m = trimmed.match(/^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}:\d{2})/);
+  if (m) {
+    return `${m[3]}/${m[2]}/${m[1]}${sep}${m[4]}`;
+  }
+  return formatDateBR(trimmed);
+}
+
 function formatBytes(bytes: number): string {
   if (!bytes || bytes <= 0) return '0 B';
   if (bytes < 1024) return `${bytes} B`;
@@ -447,10 +477,20 @@ export const RepositorioNotasView: React.FC<RepositorioNotasViewProps> = ({
       );
       setImportResult(result);
       const totalSaved = result.importedCount + result.unlinkedCount;
-      if (totalSaved > 0) {
-        onNotify?.(
-          `${totalSaved} nota${totalSaved === 1 ? '' : 's'} importada${totalSaved === 1 ? '' : 's'} no Repositório de Notas.`
-        );
+      const updatedCanc = result.updatedCancelledCount;
+      if (totalSaved > 0 || updatedCanc > 0) {
+        const msgParts: string[] = [];
+        if (totalSaved > 0) {
+          msgParts.push(
+            `${totalSaved} nota${totalSaved === 1 ? '' : 's'} importada${totalSaved === 1 ? '' : 's'}`
+          );
+        }
+        if (updatedCanc > 0) {
+          msgParts.push(
+            `${updatedCanc} nota${updatedCanc === 1 ? '' : 's'} atualizada${updatedCanc === 1 ? '' : 's'} para cancelada`
+          );
+        }
+        onNotify?.(`${msgParts.join(' e ')} no Repositório de Notas.`);
         await loadNotas();
       }
     } catch (err: any) {
@@ -546,7 +586,7 @@ export const RepositorioNotasView: React.FC<RepositorioNotasViewProps> = ({
     }
   };
 
-  const handleClosePreview = () => {
+  const handleClosePreview = useCallback(() => {
     if (previewPdf?.objectUrl) {
       URL.revokeObjectURL(previewPdf.objectUrl);
     }
@@ -554,7 +594,21 @@ export const RepositorioNotasView: React.FC<RepositorioNotasViewProps> = ({
     setPreviewStructured(null);
     setPreviewPdf(null);
     setPreviewError(null);
-  };
+  }, [previewPdf]);
+
+  useEffect(() => {
+    if (!previewNota && !isImportOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return;
+      if (previewNota) {
+        handleClosePreview();
+      } else if (isImportOpen && !importing) {
+        setIsImportOpen(false);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [previewNota, isImportOpen, importing, handleClosePreview]);
 
   const handleVincularManual = async (notaId: string, condominioId: string) => {
     const cond = selectableCondominios.find((c) => String(c.id) === String(condominioId));
@@ -1158,7 +1212,7 @@ export const RepositorioNotasView: React.FC<RepositorioNotasViewProps> = ({
                   const cancelTooltip = isCancelada
                     ? [
                         getCodigoEventoCancelamentoLabel(nota.codigo_evento_cancelamento),
-                        nota.cancelada_em ? `Em ${formatDateBR(nota.cancelada_em)}` : '',
+                        nota.cancelada_em ? `Cancelada em ${formatDateTimeBR(nota.cancelada_em)}` : '',
                         nota.motivo_cancelamento ? `Motivo: ${nota.motivo_cancelamento}` : '',
                       ]
                         .filter(Boolean)
@@ -1245,7 +1299,7 @@ export const RepositorioNotasView: React.FC<RepositorioNotasViewProps> = ({
                         </td>
                       )}
 
-                      {/* Data de Emissão (com indicação discreta de competência retroativa quando divergir) */}
+                      {/* Data de Emissão (com competência retroativa e data/hora de cancelamento discretas) */}
                       <td className="py-3 px-3 align-top whitespace-nowrap font-mono tabular-nums text-slate-700">
                         <div>{formatDateBR(nota.data_emissao)}</div>
                         {nota.data_emissao &&
@@ -1255,6 +1309,14 @@ export const RepositorioNotasView: React.FC<RepositorioNotasViewProps> = ({
                               Comp. {nota.mes_emissao.slice(5, 7)}/{nota.mes_emissao.slice(0, 4)}
                             </div>
                           )}
+                        {isCancelada && nota.cancelada_em && (
+                          <div
+                            className="text-[11px] font-mono tabular-nums text-rose-600/85 mt-0.5 leading-tight"
+                            title={`Cancelada em ${formatDateTimeBR(nota.cancelada_em)}`}
+                          >
+                            Canc. {formatDateTimeBR(nota.cancelada_em, true)}
+                          </div>
+                        )}
                       </td>
 
                       {/* Valor (alinhado à direita, tabular) */}
@@ -1361,7 +1423,14 @@ export const RepositorioNotasView: React.FC<RepositorioNotasViewProps> = ({
       {/* MODAL DE IMPORTAÇÃO EM LOTE (RESUMO LIMPO + BOTÃO "MAIS DETALHES")    */}
       {/* ===================================================================== */}
       {isImportOpen && (
-        <div className="fixed inset-0 z-50 bg-slate-950/50 backdrop-blur-2xs flex items-center justify-center p-4">
+        <div
+          onMouseDown={(e) => {
+            if (!importing && e.target === e.currentTarget) {
+              setIsImportOpen(false);
+            }
+          }}
+          className="fixed inset-0 z-50 bg-slate-950/50 backdrop-blur-2xs flex items-center justify-center p-4"
+        >
           <div className="bg-white border border-slate-200 rounded-xl shadow-2xl w-full max-w-2xl max-h-[88vh] flex flex-col overflow-hidden">
             {/* Cabeçalho do Modal */}
             <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between gap-3">
@@ -1495,11 +1564,54 @@ export const RepositorioNotasView: React.FC<RepositorioNotasViewProps> = ({
                         </div>
                       </div>
                     </div>
+
+                    {importResult.updatedCancelledCount > 0 && (
+                      <div className="bg-rose-50 border border-rose-200 rounded-lg px-3 py-2 text-xs text-rose-800 flex items-center gap-2">
+                        <AlertCircle className="w-3.5 h-3.5 text-rose-600 shrink-0" />
+                        <span>
+                          <strong className="font-semibold">
+                            {importResult.updatedCancelledCount}{' '}
+                            {importResult.updatedCancelledCount === 1
+                              ? 'nota existente foi atualizada'
+                              : 'notas existentes foram atualizadas'}
+                          </strong>{' '}
+                          para <span className="font-semibold">CANCELADA</span>.
+                        </span>
+                      </div>
+                    )}
                   </div>
 
                   {/* Seção Expandida sob demanda ("Mais detalhes") */}
                   {showImportDetails && (
                     <div className="p-4 border-t border-slate-200 bg-white space-y-4 text-xs">
+                      {/* Notas existentes atualizadas para cancelada */}
+                      {importResult.items.some((i) => i.status === 'updated_cancelled') && (
+                        <div>
+                          <h4 className="font-semibold text-rose-800 mb-2">
+                            Notas existentes atualizadas para cancelada
+                          </h4>
+                          <div className="max-h-40 overflow-y-auto divide-y divide-rose-100 border border-rose-200 rounded-lg">
+                            {importResult.items
+                              .filter((i) => i.status === 'updated_cancelled')
+                              .map((it, idx) => (
+                                <div
+                                  key={`${it.notaId || it.fileName}-${idx}`}
+                                  className="px-3 py-2 flex items-center justify-between gap-3 bg-rose-50/30"
+                                >
+                                  <div className="min-w-0">
+                                    <span className="font-mono font-semibold text-slate-900">
+                                      NF {it.numeroNota || '—'}
+                                    </span>{' '}
+                                    <span className="text-slate-600">· {it.prestadorNome || it.fileName}</span>
+                                  </div>
+                                  <span className="text-[11px] font-medium text-rose-700 shrink-0">
+                                    Atualizada para cancelada
+                                  </span>
+                                </div>
+                              ))}
+                          </div>
+                        </div>
+                      )}
                       {/* Distribuição por Condomínio */}
                       {importResult.byCondominio.length > 0 && (
                         <div>
@@ -1645,7 +1757,14 @@ export const RepositorioNotasView: React.FC<RepositorioNotasViewProps> = ({
       {/* MODAL DE VISUALIZAÇÃO & PRÉVIA DO PDF OFICIAL (DANFSE / DANFE)        */}
       {/* ===================================================================== */}
       {previewNota && (
-        <div className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-2xs flex items-center justify-center p-3 sm:p-5">
+        <div
+          onMouseDown={(e) => {
+            if (e.target === e.currentTarget) {
+              handleClosePreview();
+            }
+          }}
+          className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-2xs flex items-center justify-center p-3 sm:p-5"
+        >
           <div className="bg-white border border-slate-200 rounded-xl shadow-2xl w-full max-w-5xl h-[90vh] flex flex-col overflow-hidden">
             {/* Cabeçalho */}
             <div className="px-5 py-3.5 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3">
@@ -1743,18 +1862,18 @@ export const RepositorioNotasView: React.FC<RepositorioNotasViewProps> = ({
 
             {previewNota.status_nota === 'cancelada' && (
               <div className="px-5 py-2.5 bg-rose-50 border-b border-rose-200 flex flex-wrap items-center justify-between gap-2 text-xs text-rose-800">
-                <div className="flex items-center gap-2 min-w-0">
+                <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 min-w-0">
                   <AlertCircle className="w-4 h-4 text-rose-600 shrink-0" />
                   <span className="font-semibold">
                     {getCodigoEventoCancelamentoLabel(previewNota.codigo_evento_cancelamento)}
                   </span>
                   {previewNota.cancelada_em && (
                     <span className="text-rose-700 font-mono tabular-nums">
-                      · {formatDateBR(previewNota.cancelada_em)}
+                      · Cancelada em {formatDateTimeBR(previewNota.cancelada_em)}
                     </span>
                   )}
                   {previewNota.motivo_cancelamento && (
-                    <span className="text-rose-700 truncate">
+                    <span className="text-rose-700 truncate max-w-md" title={previewNota.motivo_cancelamento}>
                       · {previewNota.motivo_cancelamento}
                     </span>
                   )}
@@ -1790,6 +1909,46 @@ export const RepositorioNotasView: React.FC<RepositorioNotasViewProps> = ({
                 <PdfPreviewPane documents={previewPdfDocuments} />
               ) : previewStructured ? (
                 <div className="p-5 max-w-4xl mx-auto space-y-4">
+                  {/* Registro de Cancelamento (organizado, exibido apenas para notas canceladas) */}
+                  {previewNota.status_nota === 'cancelada' && (
+                    <div className="bg-rose-50/70 border border-rose-200 rounded-xl p-4 space-y-2.5">
+                      <div className="flex items-center gap-2 text-xs font-bold text-rose-800">
+                        <AlertCircle className="w-4 h-4 text-rose-600 shrink-0" />
+                        <span>Registro de Cancelamento</span>
+                      </div>
+                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
+                        <div>
+                          <div className="text-[11px] text-rose-700/80">Evento</div>
+                          <div className="font-semibold text-rose-950 mt-0.5">
+                            {getCodigoEventoCancelamentoLabel(previewNota.codigo_evento_cancelamento)}
+                          </div>
+                        </div>
+                        {previewNota.cancelada_em && (
+                          <div>
+                            <div className="text-[11px] text-rose-700/80">Data e hora do cancelamento</div>
+                            <div className="font-mono font-semibold tabular-nums text-rose-950 mt-0.5">
+                              {formatDateTimeBR(previewNota.cancelada_em)}
+                            </div>
+                          </div>
+                        )}
+                        {previewNota.protocolo_cancelamento && (
+                          <div>
+                            <div className="text-[11px] text-rose-700/80">Protocolo</div>
+                            <div className="font-mono font-semibold text-rose-950 mt-0.5 break-all">
+                              {previewNota.protocolo_cancelamento}
+                            </div>
+                          </div>
+                        )}
+                      </div>
+                      {previewNota.motivo_cancelamento && (
+                        <div className="pt-2 border-t border-rose-200/70 text-xs">
+                          <span className="text-[11px] text-rose-700/80 block">Motivo</span>
+                          <span className="text-rose-950 font-medium">{previewNota.motivo_cancelamento}</span>
+                        </div>
+                      )}
+                    </div>
+                  )}
+
                   {/* Vínculo com Condomínio */}
                   <div className="bg-white border border-slate-200 rounded-xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                     <div className="min-w-0">

@@ -235,6 +235,12 @@ export function getCodigoEventoCancelamentoLabel(code?: string | null): string {
       return 'Cancelamento Deferido por Análise Fiscal (e105104)';
     case 'e305101':
       return 'Cancelamento por Ofício (e305101)';
+    case '101':
+    case '110111':
+      return 'Cancelamento de NF-e homologado na SEFAZ';
+    case '151':
+    case '110112':
+      return 'Cancelamento de NF-e fora de prazo / por substituição';
     default:
       return code ? `Evento ${code}` : 'Cancelamento confirmado';
   }
@@ -256,7 +262,16 @@ export interface ParsedXmlNotaCandidate {
   discriminacaoResumo: string;
 }
 
-export type ImportItemStatus = 'imported' | 'duplicate' | 'unlinked' | 'error';
+export interface ParsedXmlCancellationEvent {
+  fileName: string;
+  chaveAcesso: string;
+  codigoEvento: string;
+  canceladaEm?: string;
+  motivoCancelamento?: string;
+  protocoloCancelamento?: string;
+}
+
+export type ImportItemStatus = 'imported' | 'updated_cancelled' | 'duplicate' | 'unlinked' | 'error';
 
 export interface ImportItemDetail {
   fileName: string;
@@ -277,6 +292,7 @@ export interface ImportBatchResult {
   totalFiles: number;
   totalNotesFound: number;
   importedCount: number;
+  updatedCancelledCount: number;
   duplicateCount: number;
   unlinkedCount: number;
   errorCount: number;

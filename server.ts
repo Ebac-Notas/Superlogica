@@ -1,5 +1,6 @@
 import 'dotenv/config';
 import express from 'express';
+import crypto from 'crypto';
 import path from 'path';
 import fs from 'fs';
 import { fileURLToPath } from 'url';
@@ -262,10 +263,115 @@ async function verifySupabaseBearerToken(
   }
 }
 
+const APP_GATE_COOKIE_NAME = 'sl_app_gate';
+const APP_GATE_TTL_SECONDS = 12 * 60 * 60; // 12 horas
+const APP_GATE_SIGNING_SECRET =
+  (process.env.SESSION_SIGNING_SECRET || '').trim() || crypto.randomBytes(32).toString('hex');
+
+function signAppGateToken(userId: string): string {
+  const exp = Math.floor(Date.now() / 1000) + APP_GATE_TTL_SECONDS;
+  const payload = Buffer.from(JSON.stringify({ uid: userId, exp }), 'utf8').toString('base64url');
+  const sig = crypto
+    .createHmac('sha256', APP_GATE_SIGNING_SECRET)
+    .update(payload)
+    .digest('base64url');
+  return `${payload}.${sig}`;
+}
+
+function verifyAppGateToken(token: string | undefined): boolean {
+  if (!token || typeof token !== 'string') return false;
+  const dotIdx = token.indexOf('.');
+  if (dotIdx <= 0 || dotIdx !== token.lastIndexOf('.')) return false;
+  const payload = token.slice(0, dotIdx);
+  const sig = token.slice(dotIdx + 1);
+  if (!payload || !sig) return false;
+
+  const expectedSig = crypto
+    .createHmac('sha256', APP_GATE_SIGNING_SECRET)
+    .update(payload)
+    .digest('base64url');
+  const sigBuf = Buffer.from(sig, 'utf8');
+  const expectedBuf = Buffer.from(expectedSig, 'utf8');
+  if (sigBuf.length !== expectedBuf.length || !crypto.timingSafeEqual(sigBuf, expectedBuf)) {
+    return false;
+  }
+
+  try {
+    const parsed = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8'));
+    const exp = Number(parsed?.exp || 0);
+    const uid = String(parsed?.uid || '').trim();
+    return Boolean(uid) && exp > Math.floor(Date.now() / 1000);
+  } catch {
+    return false;
+  }
+}
+
+function parseCookies(cookieHeader: string | undefined): Record<string, string> {
+  const out: Record<string, string> = {};
+  if (!cookieHeader) return out;
+  for (const part of cookieHeader.split(';')) {
+    const eqIdx = part.indexOf('=');
+    if (eqIdx <= 0) continue;
+    const key = part.slice(0, eqIdx).trim();
+    const val = part.slice(eqIdx + 1).trim();
+    if (key) out[key] = val;
+  }
+  return out;
+}
+
+function isSameOriginOrXhr(req: express.Request): boolean {
+  const xrw = String(req.headers['x-requested-with'] || '').trim();
+  if (xrw.toLowerCase() === 'xmlhttprequest') return true;
+  const origin = String(req.headers.origin || '').trim();
+  if (!origin) return false;
+  try {
+    const parsedOrigin = new URL(origin);
+    const expectedHost = String(req.headers['x-forwarded-host'] || req.headers.host || '')
+      .split(',')[0]
+      .trim()
+      .toLowerCase();
+    return Boolean(expectedHost) && parsedOrigin.host.toLowerCase() === expectedHost;
+  } catch {
+    return false;
+  }
+}
+
+function buildGateCookieHeader(value: string, maxAgeSeconds: number): string {
+  return `${APP_GATE_COOKIE_NAME}=${value}; Path=/; Max-Age=${maxAgeSeconds}; HttpOnly; Secure; SameSite=None; Partitioned`;
+}
+
 async function startServer() {
   const app = express();
+  app.set('trust proxy', 1);
 
   app.use(express.json({ limit: '30mb' }));
+
+  app.post('/api/auth/gate', async (req, res) => {
+    if (!isSameOriginOrXhr(req)) {
+      return res.status(403).json({ error: 'Origem da requisição inválida.', code: 'FORBIDDEN' });
+    }
+    const auth = await verifySupabaseBearerToken(req.headers.authorization);
+    if ('error' in auth) {
+      res.setHeader('Set-Cookie', buildGateCookieHeader('', 0));
+      return res.status(auth.status).json({
+        error: auth.error,
+        code: auth.status === 403 ? 'FORBIDDEN' : 'UNAUTHORIZED',
+      });
+    }
+    const gateToken = signAppGateToken(auth.userId);
+    res.setHeader('Set-Cookie', buildGateCookieHeader(gateToken, APP_GATE_TTL_SECONDS));
+    res.setHeader('Cache-Control', 'no-store');
+    return res.json({ ok: true });
+  });
+
+  app.post('/api/auth/logout', (req, res) => {
+    if (!isSameOriginOrXhr(req)) {
+      return res.status(403).json({ error: 'Origem da requisição inválida.', code: 'FORBIDDEN' });
+    }
+    res.setHeader('Set-Cookie', buildGateCookieHeader('', 0));
+    res.setHeader('Cache-Control', 'no-store');
+    return res.json({ ok: true });
+  });
 
   app.post('/api/nf/extract', async (req, res) => {
     try {
@@ -524,7 +630,33 @@ async function startServer() {
     app.use(vite.middlewares);
   } else {
     const distDir = path.resolve(__dirname, 'dist');
+    const protectedAssetsDir = path.resolve(distDir, 'assets', 'p');
     if (fs.existsSync(distDir)) {
+      // Bloqueia o download de módulos internos (/assets/p/*) até autenticação confirmada
+      app.use((req, res, next) => {
+        try {
+          const rawPath = (req.path || '/').replace(/^\/+/, '');
+          const decodedPath = decodeURIComponent(rawPath);
+          const resolvedTarget = path.resolve(distDir, decodedPath);
+          const isProtectedChunk =
+            resolvedTarget === protectedAssetsDir ||
+            resolvedTarget.startsWith(protectedAssetsDir + path.sep);
+
+          if (isProtectedChunk) {
+            const cookies = parseCookies(req.headers.cookie);
+            if (!verifyAppGateToken(cookies[APP_GATE_COOKIE_NAME])) {
+              res.setHeader('Cache-Control', 'no-store');
+              return res.status(401).type('text/plain').send('Unauthorized');
+            }
+            res.setHeader('Cache-Control', 'private, no-store');
+          }
+        } catch {
+          res.setHeader('Cache-Control', 'no-store');
+          return res.status(400).type('text/plain').send('Bad Request');
+        }
+        next();
+      });
+
       app.use(express.static(distDir));
       app.get('*', (_req, res) => {
         res.sendFile(path.join(distDir, 'index.html'));

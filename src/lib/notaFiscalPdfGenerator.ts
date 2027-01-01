@@ -43,11 +43,38 @@ function fmtDateBR(iso?: string | null): string {
   return `${m[3]}/${m[2]}/${m[1]}`;
 }
 
-function fmtDateTimeBR(raw?: string | null, fallbackDate?: string): string {
+function fmtDateTimeBR(raw?: string | null, fallbackDate?: string, includeSeconds = true): string {
   if (!raw) return fmtDateBR(fallbackDate);
-  const m = String(raw).match(/^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}:\d{2}(?::\d{2})?)/);
-  if (m) return `${m[3]}/${m[2]}/${m[1]} ${m[4]}`;
-  return fmtDateBR(raw);
+  const trimmed = String(raw).trim();
+  if (/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) {
+    return fmtDateBR(trimmed);
+  }
+  const hasExplicitTz = /(?:Z|[+-]\d{2}:?\d{2})$/i.test(trimmed);
+  if (hasExplicitTz) {
+    const dt = new Date(trimmed);
+    if (!Number.isNaN(dt.getTime())) {
+      const parts = new Intl.DateTimeFormat('pt-BR', {
+        day: '2-digit',
+        month: '2-digit',
+        year: 'numeric',
+        hour: '2-digit',
+        minute: '2-digit',
+        ...(includeSeconds ? { second: '2-digit' } : {}),
+        hour12: false,
+      }).formatToParts(dt);
+      const get = (t: string) => parts.find((p) => p.type === t)?.value || '';
+      const time = includeSeconds
+        ? `${get('hour')}:${get('minute')}:${get('second')}`
+        : `${get('hour')}:${get('minute')}`;
+      return `${get('day')}/${get('month')}/${get('year')} ${time}`;
+    }
+  }
+  const m = trimmed.match(/^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}:\d{2})(:\d{2})?/);
+  if (m) {
+    const time = includeSeconds && m[5] ? `${m[4]}${m[5]}` : m[4];
+    return `${m[3]}/${m[2]}/${m[1]} ${time}`;
+  }
+  return fmtDateBR(trimmed);
 }
 
 function fmtCompetenciaBR(comp?: string | null, fallbackDate?: string): string {
@@ -1563,8 +1590,9 @@ function drawCanceladaWatermarkOnAllPages(doc: jsPDF, nota: NotaFiscalEstruturad
   if (!nota.cancelada) return;
   const totalPages = doc.getNumberOfPages();
   const GStateCtor = (doc as any).GState;
-  const cancelDateText = nota.canceladaEm
-    ? `CANCELAMENTO CONFIRMADO EM ${fmtDateTimeBR(nota.canceladaEm, '')}`
+  const formattedCancelDate = nota.canceladaEm ? fmtDateTimeBR(nota.canceladaEm, '', false) : '';
+  const cancelDateText = formattedCancelDate
+    ? `CANCELAMENTO CONFIRMADO EM ${formattedCancelDate.replace(' ', ' ÀS ')}`
     : 'DOCUMENTO FISCAL SEM VALOR — NOTA CANCELADA';
 
   for (let p = 1; p <= totalPages; p++) {

@@ -590,9 +590,11 @@ export async function fetchCondominios(
 
   let lastError: string | undefined;
   let lastData: any = null;
+  let stopCandidateLoop = false;
   const maxPages = targetId ? 1 : 50;
 
   for (const baseCandidateUrl of candidateUrls) {
+    if (stopCandidateLoop) break;
     const collectedMap = new Map<string, CondominioItem>();
     let page = 1;
     let hasMore = true;
@@ -613,13 +615,30 @@ export async function fetchCondominios(
         try {
           data = JSON.parse(text);
         } catch {
-          lastError = `Resposta da API não é JSON válido (HTTP ${response.status}): ${text.slice(0, 100)}`;
+          const isScheduledPause = /pausa programada|manuten[çc][ãa]o/i.test(text);
+          if (isScheduledPause) {
+            lastError = `A API da Superlógica está em pausa programada / manutenção no momento (HTTP ${response.status}). Aguarde alguns minutos e clique em Tentar novamente.`;
+            stopCandidateLoop = true;
+          } else if (response.status === 429) {
+            lastError =
+              'A API da Superlógica atingiu o limite temporário de requisições (HTTP 429). Aguarde alguns instantes e clique em Tentar novamente.';
+            stopCandidateLoop = true;
+          } else {
+            lastError = `Resposta da API não é JSON válido (HTTP ${response.status}): ${text.slice(0, 100)}`;
+            if (response.status === 401 || response.status === 403) {
+              stopCandidateLoop = true;
+            }
+          }
           break;
         }
 
         if (!response.ok) {
-          lastError = data?.error || data?.message || data?.msg || `Erro HTTP ${response.status}`;
+          const codeSuffix = data?.code ? ` (${data.code})` : '';
+          lastError = `${data?.error || data?.message || data?.msg || `Erro HTTP ${response.status}`}${codeSuffix}`;
           lastData = data;
+          if (response.status === 401 || response.status === 403 || response.status === 429) {
+            stopCandidateLoop = true;
+          }
           break;
         }
 

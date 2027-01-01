@@ -5,6 +5,7 @@ import {
   NotaFiscalEstruturada,
   NotaItemServicoProduto,
   NotaParticipante,
+  ParsedXmlCancellationEvent,
   ParsedXmlNotaCandidate,
 } from './repositorioNotasTypes';
 
@@ -1043,6 +1044,9 @@ function parseNfeModelo55(rootEl: Element): NotaFiscalEstruturada {
   const infAdFisco = getText(infAdic, ['infAdFisco']);
   const discriminacao = itens.map((i) => i.descricao).filter(Boolean).join(' | ') || getText(ide, ['natOp']);
 
+  const nfeCStat = getText(infProt, ['cStat']);
+  const nfeCancelada = ['101', '151'].includes(nfeCStat);
+
   return {
     tipoPadrao: 'nfe_servico',
     modeloDocumento: getText(ide, ['mod']) || '55',
@@ -1054,8 +1058,11 @@ function parseNfeModelo55(rootEl: Element): NotaFiscalEstruturada {
     chaveAcesso: chaveAcesso || undefined,
     protocoloAutorizacao: getText(infProt, ['nProt']) || undefined,
     dataAutorizacao: getText(infProt, ['dhRecbto']) || undefined,
-    cancelada: ['101', '151'].includes(getText(infProt, ['cStat'])) || undefined,
-    motivoCancelamento: ['101', '151'].includes(getText(infProt, ['cStat']))
+    cancelada: nfeCancelada || undefined,
+    canceladaEm: nfeCancelada ? getText(infProt, ['dhRecbto']) || undefined : undefined,
+    protocoloCancelamento: nfeCancelada ? getText(infProt, ['nProt']) || undefined : undefined,
+    codigoEventoCancelamento: nfeCancelada ? nfeCStat || undefined : undefined,
+    motivoCancelamento: nfeCancelada
       ? getText(infProt, ['xMotivo']) || 'NF-e Cancelada na SEFAZ'
       : undefined,
     naturezaOperacao: getText(ide, ['natOp']) || 'PRESTAÇÃO DE SERVIÇOS',
@@ -1242,6 +1249,101 @@ export function parseXmlFileToCandidates(fileName: string, xmlText: string): Par
   }
 
   throw new Error('Formato de XML fiscal não reconhecido (esperado NFS-e Nacional, ABRASF ou NF-e).');
+}
+
+const CONFIRMED_ADN_CANCEL_EVENT_TAGS = ['e101101', 'e105102', 'e105104', 'e305101'] as const;
+
+export function parseXmlCancellationEvents(fileName: string, xmlText: string): ParsedXmlCancellationEvent[] {
+  const cleanXml = xmlText.replace(/^\uFEFF/, '').trim();
+  if (!cleanXml || new Blob([cleanXml]).size > MAX_XML_FILE_BYTES) {
+    return [];
+  }
+
+  const parser = new DOMParser();
+  const doc = parser.parseFromString(cleanXml, 'application/xml');
+  if (doc.getElementsByTagName('parsererror')[0]) {
+    return [];
+  }
+
+  const root = doc.documentElement;
+  if (!root) return [];
+
+  // Ignora XMLs que contêm a nota completa (esses são tratados por parseXmlFileToCandidates)
+  if (findFirstByLocalName(doc, ['infNFSe', 'infNFe', 'InfNfse', 'CompNfse'])) {
+    return [];
+  }
+
+  const events: ParsedXmlCancellationEvent[] = [];
+
+  // 1) Evento oficial ADN NFS-e Nacional (<evento><infEvento>...<e101101|e105102|e105104|e305101>)
+  const infEventoNodes = findAllByLocalName(doc, ['infEvento']);
+  for (const infEvento of infEventoNodes) {
+    // 1a) ADN NFS-e Nacional
+    const matchedTagName = CONFIRMED_ADN_CANCEL_EVENT_TAGS.find((tag) =>
+      Boolean(findFirstByLocalName(infEvento, [tag]))
+    );
+    if (matchedTagName) {
+      const eventTagEl = findFirstByLocalName(infEvento, [matchedTagName]);
+      const infPedReg = findFirstByLocalName(infEvento, ['infPedReg']) || infEvento;
+      const dhProc = getText(infEvento, ['dhProc']);
+      const nProt = getText(infEvento, ['nProt']);
+      const rawEvtId = getAttr(infEvento, 'Id');
+      const isProtocolled = Boolean(dhProc || nProt || /^EVT/i.test(rawEvtId));
+      const chaveAcesso = onlyDigits(getText(infPedReg, ['chNFSe']) || getText(infEvento, ['chNFSe']));
+
+      if (isProtocolled && chaveAcesso.length >= 40) {
+        const canceladaEm = dhProc || getText(infPedReg, ['dhEvento']) || undefined;
+        const motivo =
+          getText(eventTagEl, ['xMotivo']) ||
+          getText(eventTagEl, ['xDesc']) ||
+          getText(infEvento, ['xMotivo']) ||
+          undefined;
+        const protocolo = nProt || rawEvtId.replace(/^EVT/i, '') || undefined;
+        events.push({
+          fileName,
+          chaveAcesso,
+          codigoEvento: matchedTagName,
+          canceladaEm,
+          motivoCancelamento: motivo,
+          protocoloCancelamento: protocolo,
+        });
+      }
+      continue;
+    }
+
+    // 1b) Evento SEFAZ NF-e (<procEventoNFe> com tpEvento 110111 ou 110112 e retorno homologado 135/136/155)
+    const tpEvento = getText(infEvento, ['tpEvento']);
+    if (tpEvento === '110111' || tpEvento === '110112') {
+      const procContainer = infEvento.closest('procEventoNFe') || root;
+      const retEvento = findFirstByLocalName(procContainer, ['retEvento']);
+      const retInfEvento = findFirstByLocalName(retEvento, ['infEvento']) || retEvento;
+      const retCStat = getText(retInfEvento, ['cStat']);
+      const isHomologado = ['135', '136', '155'].includes(retCStat);
+      const chaveAcesso = onlyDigits(getText(infEvento, ['chNFe']) || getText(retInfEvento, ['chNFe']));
+
+      if (isHomologado && chaveAcesso.length >= 40) {
+        const canceladaEm =
+          getText(retInfEvento, ['dhRegEvento']) ||
+          getText(infEvento, ['dhEvento']) ||
+          undefined;
+        const motivo =
+          getText(infEvento, ['xJust']) ||
+          getText(retInfEvento, ['xMotivo']) ||
+          'Cancelamento homologado na SEFAZ';
+        const protocolo = getText(retInfEvento, ['nProt']) || undefined;
+        events.push({
+          fileName,
+          chaveAcesso,
+          codigoEvento: tpEvento,
+          canceladaEm,
+          motivoCancelamento: motivo,
+          protocoloCancelamento: protocolo,
+        });
+      }
+    }
+  }
+
+  return events;
 }
 
 // ============================================================================

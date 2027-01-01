@@ -64,7 +64,7 @@ function aistudioMediaPlugin(): Plugin {
 }
 // LINT.ThenChange(//depot/google3/java/com/google/alkali/boq/makersuite/applet_dev_service/templates/initializers/react_theme/vite.config.ts:aistudio_media_plugin)
 
-export default defineConfig(() => {
+export default defineConfig(({ command }) => {
   return {
     base: process.env.VITE_BASE_PATH || '/',
     plugins: [react(), tailwindcss(), aistudioMediaPlugin()],
@@ -74,8 +74,18 @@ export default defineConfig(() => {
       },
       dedupe: ['react', 'react-dom'],
     },
+    esbuild: command === 'build' ? { drop: ['console', 'debugger'] } : undefined,
     build: {
       target: 'esnext',
+      sourcemap: false,
+      minify: 'esbuild',
+      rollupOptions: {
+        output: {
+          entryFileNames: 'assets/[hash].js',
+          chunkFileNames: 'assets/p/[hash].js',
+          assetFileNames: 'assets/[hash][extname]',
+        },
+      },
     },
     optimizeDeps: {
       include: [
