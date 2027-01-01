@@ -1,10 +1,21 @@
 import { supabase } from './supabase';
+import { clearDespesaAuditoriaCache } from './despesaAuditoriaService';
 
 export type UserRole = 'operador' | 'admin';
 
 export interface UserProfileRecord {
   user_id: string;
   role: UserRole;
+  nome?: string | null;
+}
+
+export interface AdminUserItem {
+  user_id: string;
+  email: string;
+  nome: string | null;
+  role: UserRole;
+  created_at: string | null;
+  last_sign_in_at: string | null;
 }
 
 /**
@@ -32,3 +43,99 @@ export async function fetchIsCurrentUserAdmin(userId: string): Promise<boolean> 
     return false;
   }
 }
+
+function isMissingAdminRpc(error: any): boolean {
+  const code = String(error?.code || '');
+  const msg = String(error?.message || '').toLowerCase();
+  return (
+    code === '42883' ||
+    code === 'PGRST202' ||
+    msg.includes('could not find the function') ||
+    msg.includes('does not exist')
+  );
+}
+
+/**
+ * Lista todos os usuários do Auth com nome e perfil (exclusivo para administradores, validado no servidor via RPC).
+ */
+export async function fetchAdminUsersList(): Promise<{
+  users: AdminUserItem[];
+  currentUserId?: string;
+  error?: string;
+  missingRpc?: boolean;
+}> {
+  try {
+    const [{ data: meData }, { data, error }] = await Promise.all([
+      supabase.auth.getUser(),
+      supabase.rpc('admin_listar_usuarios'),
+    ]);
+
+    const currentUserId = meData?.user?.id;
+
+    if (error) {
+      if (isMissingAdminRpc(error)) {
+        return {
+          users: [],
+          currentUserId,
+          missingRpc: true,
+          error:
+            'As funções administrativas de usuários ainda não foram criadas no Supabase. Execute a Seção 8 do arquivo docs/Supabase_Lembretes_e_Inscricoes.sql.',
+        };
+      }
+      return {
+        users: [],
+        currentUserId,
+        error: error.message || 'Não foi possível carregar a lista de usuários.',
+      };
+    }
+
+    const users: AdminUserItem[] = (Array.isArray(data) ? data : []).map((row: any) => ({
+      user_id: String(row.user_id || ''),
+      email: String(row.email || ''),
+      nome: typeof row.nome === 'string' && row.nome.trim() ? row.nome.trim() : null,
+      role: String(row.role || '').toLowerCase() === 'admin' ? 'admin' : 'operador',
+      created_at: row.created_at || null,
+      last_sign_in_at: row.last_sign_in_at || null,
+    }));
+
+    return { users, currentUserId };
+  } catch (err: any) {
+    return {
+      users: [],
+      error: err?.message || 'Erro inesperado ao consultar usuários.',
+    };
+  }
+}
+
+/**
+ * Atualiza o nome de exibição (e opcionalmente o perfil) de um usuário (exclusivo para administradores via RPC).
+ */
+export async function updateAdminUserProfile(params: {
+  userId: string;
+  nome: string;
+  role?: UserRole;
+}): Promise<{ ok: boolean; error?: string }> {
+  try {
+    const { error } = await supabase.rpc('admin_atualizar_usuario', {
+      p_user_id: params.userId,
+      p_nome: params.nome.trim(),
+      p_role: params.role ?? null,
+    });
+
+    if (error) {
+      return {
+        ok: false,
+        error: error.message || 'Não foi possível salvar as alterações do usuário.',
+      };
+    }
+
+    clearDespesaAuditoriaCache();
+    return { ok: true };
+  } catch (err: any) {
+    return {
+      ok: false,
+      error: err?.message || 'Erro inesperado ao salvar alterações do usuário.',
+    };
+  }
+}
+

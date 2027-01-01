@@ -12,6 +12,10 @@ import {
   ChevronRight,
   LayoutGrid,
   List,
+  Users,
+  Save,
+  Check,
+  Shield,
 } from 'lucide-react';
 import { CondominioItem } from '../types';
 import {
@@ -19,6 +23,12 @@ import {
   fetchContasBancariasAtivasPorCondominio,
   exportContasBancariasAtivasPdf,
 } from '../lib/contasBancariasReportService';
+import {
+  AdminUserItem,
+  UserRole,
+  fetchAdminUsersList,
+  updateAdminUserProfile,
+} from '../lib/userProfileService';
 import { isTestCondominio888, normalizeSearchText } from '../lib/stringUtils';
 
 interface AdminPrivateViewProps {
@@ -26,7 +36,7 @@ interface AdminPrivateViewProps {
   condominios: CondominioItem[];
 }
 
-type AdminToolId = 'contas_bancarias';
+type AdminToolId = 'contas_bancarias' | 'usuarios';
 type HubLayoutMode = 'grid' | 'list';
 
 interface AdminToolItem {
@@ -64,6 +74,18 @@ export const AdminPrivateView: React.FC<AdminPrivateViewProps> = ({
   const [lastUpdatedAt, setLastUpdatedAt] = useState<Date | null>(null);
   const [searchTerm, setSearchTerm] = useState<string>('');
   const [includeEmpty, setIncludeEmpty] = useState<boolean>(false);
+
+  // Estado da ferramenta Manutenção de Usuários
+  const [usersList, setUsersList] = useState<AdminUserItem[]>([]);
+  const [currentUserId, setCurrentUserId] = useState<string | undefined>(undefined);
+  const [usersLoading, setUsersLoading] = useState<boolean>(false);
+  const [usersLoadedOnce, setUsersLoadedOnce] = useState<boolean>(false);
+  const [usersError, setUsersError] = useState<string | null>(null);
+  const [usersSearch, setUsersSearch] = useState<string>('');
+  const [userDrafts, setUserDrafts] = useState<Record<string, { nome: string; role: UserRole }>>({});
+  const [savingUserId, setSavingUserId] = useState<string | null>(null);
+  const [savedUserId, setSavedUserId] = useState<string | null>(null);
+  const [saveUserError, setSaveUserError] = useState<string | null>(null);
 
   const abortRef = useRef<AbortController | null>(null);
 
@@ -170,8 +192,127 @@ export const AdminPrivateView: React.FC<AdminPrivateViewProps> = ({
     });
   };
 
+  const handleLoadUsers = useCallback(async () => {
+    setUsersLoading(true);
+    setUsersError(null);
+    setSaveUserError(null);
+    const res = await fetchAdminUsersList();
+    setUsersLoading(false);
+    setUsersLoadedOnce(true);
+    if (res.currentUserId) {
+      setCurrentUserId(res.currentUserId);
+    }
+    if (res.error) {
+      setUsersError(res.error);
+      return;
+    }
+    setUsersList(res.users);
+    const nextDrafts: Record<string, { nome: string; role: UserRole }> = {};
+    for (const u of res.users) {
+      nextDrafts[u.user_id] = {
+        nome: u.nome || '',
+        role: u.role,
+      };
+    }
+    setUserDrafts(nextDrafts);
+  }, []);
+
+  useEffect(() => {
+    if (activeTool === 'usuarios' && !usersLoadedOnce && !usersLoading) {
+      void handleLoadUsers();
+    }
+  }, [activeTool, usersLoadedOnce, usersLoading, handleLoadUsers]);
+
+  const handleSaveUser = useCallback(
+    async (user: AdminUserItem) => {
+      const draft = userDrafts[user.user_id] ?? { nome: user.nome || '', role: user.role };
+      const cleanNome = draft.nome.trim();
+      const isSelf = Boolean(currentUserId && currentUserId === user.user_id);
+      const roleToSend: UserRole | undefined = isSelf ? undefined : draft.role;
+
+      setSavingUserId(user.user_id);
+      setSaveUserError(null);
+
+      const res = await updateAdminUserProfile({
+        userId: user.user_id,
+        nome: cleanNome,
+        role: roleToSend,
+      });
+
+      setSavingUserId(null);
+
+      if (!res.ok) {
+        setSaveUserError(res.error || 'Não foi possível salvar o usuário.');
+        return;
+      }
+
+      const appliedRole = roleToSend ?? user.role;
+      setUsersList((prev) =>
+        prev.map((u) =>
+          u.user_id === user.user_id
+            ? { ...u, nome: cleanNome || null, role: appliedRole }
+            : u
+        )
+      );
+      setUserDrafts((prev) => ({
+        ...prev,
+        [user.user_id]: { nome: cleanNome, role: appliedRole },
+      }));
+      setSavedUserId(user.user_id);
+      setTimeout(() => {
+        setSavedUserId((curr) => (curr === user.user_id ? null : curr));
+      }, 2200);
+    },
+    [userDrafts, currentUserId]
+  );
+
+  const filteredUsers = useMemo(() => {
+    const q = normalizeSearchText(usersSearch);
+    if (!q) return usersList;
+    return usersList.filter(
+      (u) =>
+        normalizeSearchText(u.email).includes(q) ||
+        normalizeSearchText(u.nome || '').includes(q) ||
+        normalizeSearchText(u.role).includes(q)
+    );
+  }, [usersList, usersSearch]);
+
+  const usersStats = useMemo(() => {
+    const total = usersList.length;
+    const semNome = usersList.filter((u) => !u.nome || !u.nome.trim()).length;
+    const admins = usersList.filter((u) => u.role === 'admin').length;
+    return { total, semNome, admins };
+  }, [usersList]);
+
+  const formatDateTimePtBr = (iso: string | null) => {
+    if (!iso) return 'Nunca acessou';
+    const dt = new Date(iso);
+    if (Number.isNaN(dt.getTime())) return '—';
+    return dt.toLocaleString('pt-BR', {
+      day: '2-digit',
+      month: '2-digit',
+      year: 'numeric',
+      hour: '2-digit',
+      minute: '2-digit',
+    });
+  };
+
   const tools: AdminToolItem[] = useMemo(
     () => [
+      {
+        id: 'usuarios',
+        title: 'Manutenção de Usuários',
+        category: 'Administração',
+        description:
+          'Defina o nome de exibição e o perfil de acesso dos usuários do sistema (usado para identificar quem cadastrou cada despesa).',
+        outputLabel:
+          usersList.length > 0
+            ? `${usersStats.total} usuário${usersStats.total === 1 ? '' : 's'}${
+                usersStats.semNome > 0 ? ` · ${usersStats.semNome} sem nome` : ''
+              }`
+            : 'Nomes e perfis',
+        icon: <Users className="w-5 h-5" />,
+      },
       {
         id: 'contas_bancarias',
         title: 'Contas Bancárias Ativas',
@@ -185,7 +326,7 @@ export const AdminPrivateView: React.FC<AdminPrivateViewProps> = ({
         icon: <Landmark className="w-5 h-5" />,
       },
     ],
-    [items.length, stats.totalContas, stats.condosComConta]
+    [items.length, stats.totalContas, stats.condosComConta, usersList.length, usersStats.total, usersStats.semNome]
   );
 
   const progressPercent =
@@ -317,6 +458,284 @@ export const AdminPrivateView: React.FC<AdminPrivateViewProps> = ({
             ))}
           </div>
         )}
+      </div>
+    );
+  }
+
+  // =========================================================================
+  // FERRAMENTA: MANUTENÇÃO DE USUÁRIOS
+  // =========================================================================
+  if (activeTool === 'usuarios') {
+    return (
+      <div className="space-y-5">
+        {/* Cabeçalho com breadcrumb e ação de recarregar */}
+        <div className="bg-white border border-slate-200 rounded-xl p-5">
+          <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
+            <div className="space-y-1.5 min-w-0">
+              <nav
+                aria-label="Navegação da área restrita"
+                className="flex items-center gap-2 text-xs text-slate-500"
+              >
+                <button
+                  type="button"
+                  onClick={() => setActiveTool(null)}
+                  className="inline-flex items-center gap-1.5 font-medium text-slate-600 hover:text-slate-900 transition-colors cursor-pointer"
+                >
+                  <ArrowLeft className="w-3.5 h-3.5" />
+                  <span>Área Restrita</span>
+                </button>
+                <span aria-hidden="true">/</span>
+                <span className="text-slate-900 font-medium truncate">Manutenção de Usuários</span>
+              </nav>
+
+              <h1 className="text-lg font-bold text-slate-900 tracking-tight">
+                Manutenção de Usuários
+              </h1>
+              <p className="text-xs text-slate-500">
+                Atribua um nome amigável para cada e-mail cadastrado e gerencie os perfis de acesso. O nome definido aparece automaticamente no rodapé das despesas lançadas pelo aplicativo.
+              </p>
+            </div>
+
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={handleLoadUsers}
+                disabled={usersLoading}
+                className="px-4 py-2 rounded-lg text-xs font-semibold bg-slate-900 hover:bg-slate-800 disabled:opacity-50 text-white flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${usersLoading ? 'animate-spin' : ''}`} />
+                <span>Atualizar</span>
+              </button>
+            </div>
+          </div>
+
+          {usersList.length > 0 && !usersLoading && (
+            <div className="mt-4 pt-3.5 border-t border-slate-100 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-slate-600">
+              <span>
+                <strong className="text-slate-900 font-semibold tabular-nums">
+                  {usersStats.total}
+                </strong>{' '}
+                {usersStats.total === 1 ? 'usuário cadastrado' : 'usuários cadastrados'}
+              </span>
+              <span aria-hidden="true">·</span>
+              <span>
+                <strong className="text-slate-900 font-semibold tabular-nums">
+                  {usersStats.admins}
+                </strong>{' '}
+                {usersStats.admins === 1 ? 'administrador' : 'administradores'}
+              </span>
+              {usersStats.semNome > 0 && (
+                <>
+                  <span aria-hidden="true">·</span>
+                  <span className="text-amber-700 font-medium tabular-nums">
+                    {usersStats.semNome} sem nome definido
+                  </span>
+                </>
+              )}
+            </div>
+          )}
+        </div>
+
+        {usersError && (
+          <div className="bg-amber-50 border border-amber-200 rounded-xl px-4 py-3 text-xs text-amber-900 flex items-start gap-2.5">
+            <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-amber-600" />
+            <span>{usersError}</span>
+          </div>
+        )}
+
+        {saveUserError && (
+          <div className="bg-rose-50 border border-rose-200 rounded-xl px-4 py-3 text-xs text-rose-700 flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <AlertCircle className="w-4 h-4 shrink-0" />
+              <span>{saveUserError}</span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setSaveUserError(null)}
+              className="text-rose-500 hover:text-rose-700 cursor-pointer"
+              aria-label="Fechar aviso"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        )}
+
+        {/* Tabela de Usuários */}
+        <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+          <div className="px-4 py-3 border-b border-slate-100 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="relative flex-1 max-w-md">
+              <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+              <input
+                type="text"
+                value={usersSearch}
+                onChange={(e) => setUsersSearch(e.target.value)}
+                placeholder="Buscar por nome ou e-mail..."
+                className="w-full pl-9 pr-8 py-1.5 text-xs border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 text-slate-800 placeholder:text-slate-400"
+              />
+              {usersSearch && (
+                <button
+                  type="button"
+                  onClick={() => setUsersSearch('')}
+                  className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 cursor-pointer"
+                  aria-label="Limpar busca"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              )}
+            </div>
+            <span className="text-[11px] text-slate-400">
+              Pressione Enter no campo de nome ou clique em Salvar para confirmar.
+            </span>
+          </div>
+
+          {usersLoading && usersList.length === 0 ? (
+            <div className="py-12 text-center text-xs text-slate-500 flex items-center justify-center gap-2">
+              <Loader2 className="w-4 h-4 animate-spin text-blue-600" />
+              <span>Carregando usuários...</span>
+            </div>
+          ) : filteredUsers.length === 0 ? (
+            <div className="py-12 text-center text-xs text-slate-400">
+              {usersList.length === 0
+                ? 'Nenhum usuário encontrado.'
+                : 'Nenhum usuário corresponde à busca informada.'}
+            </div>
+          ) : (
+            <div className="overflow-x-auto">
+              <table className="w-full text-left border-collapse">
+                <thead>
+                  <tr className="bg-slate-50 border-b border-slate-200 text-[11px] font-semibold uppercase tracking-wider text-slate-500">
+                    <th className="py-2.5 px-4 w-[34%]">Usuário (E-mail)</th>
+                    <th className="py-2.5 px-4 w-[34%]">Nome de Exibição</th>
+                    <th className="py-2.5 px-4 w-[18%]">Perfil</th>
+                    <th className="py-2.5 px-4 w-[14%] text-right">Ação</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-200 text-xs">
+                  {filteredUsers.map((user) => {
+                    const draft = userDrafts[user.user_id] ?? {
+                      nome: user.nome || '',
+                      role: user.role,
+                    };
+                    const isSelf = Boolean(currentUserId && currentUserId === user.user_id);
+                    const isDirty =
+                      draft.nome.trim() !== (user.nome || '').trim() ||
+                      (!isSelf && draft.role !== user.role);
+                    const isSaving = savingUserId === user.user_id;
+                    const isSaved = savedUserId === user.user_id;
+
+                    return (
+                      <tr key={user.user_id} className="hover:bg-slate-50/60">
+                        <td className="py-3 px-4 align-middle">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span className="font-medium text-slate-900 break-all">
+                              {user.email || 'Sem e-mail'}
+                            </span>
+                            {isSelf && (
+                              <span className="px-1.5 py-0.5 rounded text-[10px] font-semibold bg-slate-100 text-slate-600 border border-slate-200">
+                                Você
+                              </span>
+                            )}
+                          </div>
+                          <div className="text-[11px] text-slate-400 mt-0.5 tabular-nums">
+                            Último acesso: {formatDateTimePtBr(user.last_sign_in_at)}
+                          </div>
+                        </td>
+
+                        <td className="py-3 px-4 align-middle">
+                          <input
+                            type="text"
+                            value={draft.nome}
+                            onChange={(e) =>
+                              setUserDrafts((prev) => ({
+                                ...prev,
+                                [user.user_id]: {
+                                  nome: e.target.value,
+                                  role: draft.role,
+                                },
+                              }))
+                            }
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter' && isDirty && !isSaving) {
+                                e.preventDefault();
+                                void handleSaveUser(user);
+                              }
+                            }}
+                            placeholder="Digite o nome de exibição..."
+                            className="w-full px-3 py-1.5 text-xs bg-white border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 text-slate-900 placeholder:text-slate-400"
+                          />
+                        </td>
+
+                        <td className="py-3 px-4 align-middle">
+                          <div className="relative inline-flex items-center w-full max-w-[165px]">
+                            <select
+                              value={draft.role}
+                              disabled={isSelf || isSaving}
+                              title={
+                                isSelf
+                                  ? 'Você não pode alterar seu próprio perfil de administrador'
+                                  : 'Perfil de acesso do usuário'
+                              }
+                              onChange={(e) =>
+                                setUserDrafts((prev) => ({
+                                  ...prev,
+                                  [user.user_id]: {
+                                    nome: draft.nome,
+                                    role: e.target.value === 'admin' ? 'admin' : 'operador',
+                                  },
+                                }))
+                              }
+                              className="w-full px-2.5 py-1.5 text-xs bg-white border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 text-slate-800 disabled:bg-slate-50 disabled:text-slate-500 disabled:cursor-not-allowed"
+                            >
+                              <option value="operador">Operador</option>
+                              <option value="admin">Administrador</option>
+                            </select>
+                            {draft.role === 'admin' && (
+                              <Shield className="w-3.5 h-3.5 text-slate-400 ml-1.5 shrink-0" />
+                            )}
+                          </div>
+                        </td>
+
+                        <td className="py-3 px-4 align-middle text-right">
+                          <div className="inline-flex items-center justify-end gap-2">
+                            {isSaved && !isDirty ? (
+                              <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-emerald-700 bg-emerald-50 border border-emerald-200 px-2.5 py-1.5 rounded-lg">
+                                <Check className="w-3.5 h-3.5" />
+                                Salvo
+                              </span>
+                            ) : (
+                              <button
+                                type="button"
+                                disabled={!isDirty || isSaving}
+                                onClick={() => void handleSaveUser(user)}
+                                className={`px-3 py-1.5 rounded-lg text-xs font-semibold inline-flex items-center gap-1.5 transition-colors whitespace-nowrap ${
+                                  isDirty && !isSaving
+                                    ? 'bg-blue-600 hover:bg-blue-700 text-white cursor-pointer shadow-2xs'
+                                    : 'bg-slate-100 text-slate-400 cursor-not-allowed'
+                                }`}
+                              >
+                                {isSaving ? (
+                                  <>
+                                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                                    <span>Salvando</span>
+                                  </>
+                                ) : (
+                                  <>
+                                    <Save className="w-3.5 h-3.5" />
+                                    <span>Salvar</span>
+                                  </>
+                                )}
+                              </button>
+                            )}
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </div>
       </div>
     );
   }

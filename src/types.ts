@@ -126,6 +126,7 @@ export interface DespesaItem {
   vencimento: string; // YYYY-MM-DD
   dataDespesa?: string; // YYYY-MM-DD
   dataGeracao?: string; // YYYY-MM-DD
+  criadoPorSuperlogica?: string; // Usuário/operador retornado pela API Superlógica
   dataAlteracao?: string;
   dataPrevisaoCredito?: string; // YYYY-MM-DD
   numParcela?: string; // Ex: "1 de 12", "2 de 2" (apenas quando parcelada)

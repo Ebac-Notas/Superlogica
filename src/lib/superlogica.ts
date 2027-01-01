@@ -2744,6 +2744,19 @@ export async function submitDespesa(
       }
     }
 
+    // Registro não-bloqueante de auditoria no Supabase (identifica qual operador do app lançou esta despesa)
+    if (createdDespesaId) {
+      void import('./despesaAuditoriaService')
+        .then((mod) =>
+          mod.registrarCriadorDespesa({
+            idCondominio: String(payload.ID_CONDOMINIO_COND).trim(),
+            idDespesa: String(createdDespesaId),
+            origem: 'app',
+          })
+        )
+        .catch(() => {});
+    }
+
     // Reconciliação automática (em segundo plano e agrupada) dos lembretes deste condomínio no Supabase
     const vencIsoForReminder =
       normalizeSuperlogicaDateToIso(payload.DT_VENCIMENTO_DES) ||
@@ -3111,6 +3124,42 @@ function extractDespesaExtraFields(source: any, parentRaw: any, valorFinal: numb
       : `CC: ${contaBancaria}${agencia ? ` (Ag: ${agencia})` : ''}`;
   }
 
+  let criadoPorSuperlogica = cleanStr(
+    getField(
+      'st_nome_usu',
+      'st_apelido_usu',
+      'st_login_usu',
+      'st_usuario_des',
+      'st_usuariogeracao_des',
+      'st_nomeusuario_des',
+      'st_usuario_geracao',
+      'st_usuario_criacao',
+      'st_criadopor_des',
+      'st_operador_des',
+      'st_email_usu',
+      'st_usuario_pdes',
+      'nm_usuario_des',
+      'st_nome_operador',
+      'st_login_operador'
+    )
+  );
+  if (!criadoPorSuperlogica) {
+    // Fallback dinâmico para chaves de usuário/operador retornadas pela Superlógica em diferentes versões do payload
+    for (const obj of [source, parentRaw]) {
+      if (!obj || typeof obj !== 'object') continue;
+      for (const [k, v] of Object.entries(obj)) {
+        if (typeof v !== 'string') continue;
+        const val = v.trim();
+        if (!val || /^\d+$/.test(val) || val === '0') continue;
+        if (/(?:^|_)(?:usu|usuario|usuariogeracao|operador|criadopor|autor)(?:$|_)/i.test(k) && !/^id_/i.test(k) && !/^dt_/i.test(k) && !/^fl_/i.test(k)) {
+          criadoPorSuperlogica = val;
+          break;
+        }
+      }
+      if (criadoPorSuperlogica) break;
+    }
+  }
+
   return {
     primaryApro,
     apropriacoes: apropriacoes.length > 0 ? apropriacoes : undefined,
@@ -3130,6 +3179,7 @@ function extractDespesaExtraFields(source: any, parentRaw: any, valorFinal: numb
     tipoDocumentoNome,
     serieNota: cleanStr(getField('st_serienota_des')),
     dataGeracao: normalizeSuperlogicaDateToIso(getField('dt_geracao_des')) || undefined,
+    criadoPorSuperlogica: criadoPorSuperlogica || undefined,
     dataAlteracao: cleanStr(getField('dt_alteracao_des')),
     dataPrevisaoCredito: normalizeSuperlogicaDateToIso(getField('dt_previsaocredito_pdes')) || undefined,
     idContato: cleanStr(getField('id_contato_con', 'id_favorecido_con', 'id_fornecedor_con')),
@@ -3563,6 +3613,7 @@ function parseApiDespesaRaw(raw: any, idCondominio: string, indexOffset: number)
         vencimento: venc,
         dataDespesa: dataDesp,
         dataGeracao: extra.dataGeracao,
+        criadoPorSuperlogica: extra.criadoPorSuperlogica,
         dataAlteracao: extra.dataAlteracao,
         dataPrevisaoCredito: extra.dataPrevisaoCredito,
         numParcela: parcInfo.numParcela,
@@ -3690,6 +3741,7 @@ function parseApiDespesaRaw(raw: any, idCondominio: string, indexOffset: number)
     vencimento: venc,
     dataDespesa: dataDesp,
     dataGeracao: extra.dataGeracao,
+    criadoPorSuperlogica: extra.criadoPorSuperlogica,
     dataAlteracao: extra.dataAlteracao,
     dataPrevisaoCredito: extra.dataPrevisaoCredito,
     numParcela: parcInfo.numParcela,
