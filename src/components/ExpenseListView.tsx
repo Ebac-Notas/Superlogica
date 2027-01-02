@@ -36,9 +36,34 @@ import {
   getNextOpenDateIso,
 } from '../lib/closingDateGuard';
 import { sortCondominiosByClientCode } from '../lib/stringUtils';
+import { toCents, fromCents, sumMoney } from '../lib/money';
 import { EditExpenseModal } from './EditExpenseModal';
 import { ViewExpenseModal } from './ViewExpenseModal';
 import { LiquidarDespesaModal } from './LiquidarDespesaModal';
+import {
+  DateFilterMode,
+  ModalDateType,
+  RecorrenciaModalState,
+  OrigemModalState,
+  MONTH_FULL_NAMES,
+  formatIsoDateObj,
+  getMonthIsoRange,
+  getYearIsoRange,
+  getDespesaOrigemGrupo,
+  getOrigemDisplayMeta,
+} from './expenseList/expenseListHelpers';
+import { ExpenseFilterModal } from './expenseList/ExpenseFilterModal';
+import {
+  ExpenseRecorrenciaModal,
+  ExpenseOrigemModal,
+} from './expenseList/ExpenseRecorrenciaOrigemModals';
+import {
+  ExpenseBulkDeleteModal,
+  ExpenseBulkLiquidateModal,
+  ExpenseSingleDeleteModal,
+  ExpenseEstornoModal,
+  ExpenseDiagnosticsModal,
+} from './expenseList/ExpenseActionModals';
 import {
   StatusSidebar,
   SoftBadge,
@@ -108,43 +133,6 @@ interface ExpenseListViewProps {
   sharedSearchTerm?: string;
   onSharedSearchTermChange?: (value: string) => void;
 }
-
-type DateFilterMode = 'mes' | 'ano' | 'personalizado';
-type ModalDateType = 'vencimento' | 'liquidacao' | 'competencia';
-
-const MONTH_FULL_NAMES = [
-  'Janeiro',
-  'Fevereiro',
-  'Março',
-  'Abril',
-  'Maio',
-  'Junho',
-  'Julho',
-  'Agosto',
-  'Setembro',
-  'Outubro',
-  'Novembro',
-  'Dezembro',
-];
-
-const formatIsoDateObj = (d: Date) =>
-  `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
-
-const getMonthIsoRange = (year: number, month: number) => {
-  const firstDay = new Date(year, month, 1);
-  const lastDay = new Date(year, month + 1, 0);
-  return {
-    start: formatIsoDateObj(firstDay),
-    end: formatIsoDateObj(lastDay),
-    year: firstDay.getFullYear(),
-    month: firstDay.getMonth(),
-  };
-};
-
-const getYearIsoRange = (year: number) => ({
-  start: `${year}-01-01`,
-  end: `${year}-12-31`,
-});
 
 export const ExpenseListView: React.FC<ExpenseListViewProps> = ({
   workspaceSection = 'despesas',
@@ -335,14 +323,7 @@ export const ExpenseListView: React.FC<ExpenseListViewProps> = ({
   const [editingChildStandalone, setEditingChildStandalone] = useState<boolean>(false);
   const [loadingEditId, setLoadingEditId] = useState<string | null>(null);
   const [deletingId, setDeletingId] = useState<string | null>(null);
-  const [recorrenciaModal, setRecorrenciaModal] = useState<{
-    isOpen: boolean;
-    despesa: DespesaItem | null;
-    novoTipo: TipoRecorrencia;
-    loading: boolean;
-    error: string | null;
-    successMessage: string | null;
-  }>({
+  const [recorrenciaModal, setRecorrenciaModal] = useState<RecorrenciaModalState>({
     isOpen: false,
     despesa: null,
     novoTipo: 'recorrente_fixa',
@@ -454,52 +435,7 @@ export const ExpenseListView: React.FC<ExpenseListViewProps> = ({
     }
   };
 
-  const getDespesaOrigemGrupo = (desp: DespesaItem) => {
-    const normalAproWithGrupo = desp.apropriacoes?.find(
-      (ap) => !ap.especial && (ap.idGrupoSaldo || ap.grupoSaldo)
-    );
-    const rawGrupoOrigem =
-      desp.idGrupoSaldo ||
-      desp.grupoSaldo ||
-      normalAproWithGrupo?.idGrupoSaldo ||
-      normalAproWithGrupo?.grupoSaldo ||
-      desp.apropriacoes?.[0]?.idGrupoSaldo ||
-      desp.apropriacoes?.[0]?.grupoSaldo ||
-      desp.raw?.id_gruposaldo_gs ||
-      desp.raw?.ID_GRUPOSALDO_GS ||
-      desp.raw?.st_nomegruposaldo_gs ||
-      desp.raw?.ST_NOMEGRUPOSALDO_GS;
-    return resolveGrupoSaldo(rawGrupoOrigem);
-  };
-
-  const getOrigemDisplayMeta = (grupoId: string) => {
-    if (grupoId === '2') {
-      return {
-        label: 'Taxa Extra',
-        variant: 'danger' as const,
-      };
-    }
-    if (grupoId === '3') {
-      return {
-        label: 'Fundo de Reserva',
-        variant: 'purple' as const,
-      };
-    }
-    return {
-      label: 'Ordinário',
-      variant: 'neutral' as const,
-    };
-  };
-
-  const [origemModal, setOrigemModal] = useState<{
-    isOpen: boolean;
-    despesa: DespesaItem | null;
-    origemAtualId: string;
-    novaOrigemId: string;
-    loading: boolean;
-    error: string | null;
-    successMessage: string | null;
-  }>({
+  const [origemModal, setOrigemModal] = useState<OrigemModalState>({
     isOpen: false,
     despesa: null,
     origemAtualId: '1',
@@ -1623,40 +1559,41 @@ export const ExpenseListView: React.FC<ExpenseListViewProps> = ({
     listCardRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
   };
 
-  // Métricas executivas (Pagas, A vencer, Em atraso) sobre a base filtrada
+  // Métricas executivas (Pagas, A vencer, Em atraso) em centavos inteiros sobre a base filtrada
   const summaryMetrics = useMemo(() => {
     const todayStart = new Date().setHours(0, 0, 0, 0);
-    let totalPagas = 0;
+    let totalPagasCents = 0;
     let countPagas = 0;
-    let totalAVencer = 0;
+    let totalAVencerCents = 0;
     let countAVencer = 0;
-    let totalEmAtraso = 0;
+    let totalEmAtrasoCents = 0;
     let countEmAtraso = 0;
 
     for (const d of baseFilteredExpenses) {
+      const valCents = toCents(d.valor);
       if (d.liquidada) {
-        totalPagas += d.valor;
+        totalPagasCents += valCents;
         countPagas += 1;
       } else {
         const vTime = parseSafeDate(d.vencimento);
         if (vTime !== null && vTime < todayStart) {
-          totalEmAtraso += d.valor;
+          totalEmAtrasoCents += valCents;
           countEmAtraso += 1;
         } else {
-          totalAVencer += d.valor;
+          totalAVencerCents += valCents;
           countAVencer += 1;
         }
       }
     }
 
-    const totalExibido = displayedExpenses.reduce((acc, d) => acc + d.valor, 0);
+    const totalExibido = sumMoney(displayedExpenses.map((d) => d.valor));
 
     return {
-      totalPagas,
+      totalPagas: fromCents(totalPagasCents),
       countPagas,
-      totalAVencer,
+      totalAVencer: fromCents(totalAVencerCents),
       countAVencer,
-      totalEmAtraso,
+      totalEmAtraso: fromCents(totalEmAtrasoCents),
       countEmAtraso,
       totalExibido,
       countExibido: displayedExpenses.length,
@@ -1723,9 +1660,9 @@ export const ExpenseListView: React.FC<ExpenseListViewProps> = ({
 
     return {
       liquidatable,
-      liquidatableTotal: liquidatable.reduce((acc, d) => acc + (d.valor || 0), 0),
+      liquidatableTotal: sumMoney(liquidatable.map((d) => d.valor || 0)),
       deletable,
-      deletableTotal: deletable.reduce((acc, d) => acc + (d.valor || 0), 0),
+      deletableTotal: sumMoney(deletable.map((d) => d.valor || 0)),
       alreadyLiquidatedCount,
       closedPeriodDeleteBlockedCount,
       singleCondoIdForLiquidate: liquidatableCondoIds.length === 1 ? liquidatableCondoIds[0] : '',
@@ -3428,353 +3365,39 @@ export const ExpenseListView: React.FC<ExpenseListViewProps> = ({
       )}
 
       {/* Modal de Personalização de Período e Filtros (estilo Superlógica) */}
-      {isFilterModalOpen && (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/50 backdrop-blur-xs animate-in fade-in duration-150"
-          onClick={() => setIsFilterModalOpen(false)}
-        >
-          <form
-            onSubmit={handleApplyFilterModal}
-            onClick={(e) => e.stopPropagation()}
-            className="bg-white rounded-2xl shadow-2xl border border-slate-200 max-w-md w-full max-h-[90vh] flex flex-col overflow-hidden animate-in zoom-in-95 duration-150"
-          >
-            {/* Header */}
-            <div className="px-5 py-4 border-b border-slate-100 flex items-center justify-between shrink-0">
-              <div className="flex items-center gap-2.5">
-                <div className="w-8 h-8 rounded-lg bg-blue-50 text-blue-600 flex items-center justify-center shrink-0">
-                  <Calendar className="w-4 h-4" />
-                </div>
-                <div>
-                  <h3 className="text-sm font-bold text-slate-900">Personalizar filtros</h3>
-                  <p className="text-[11px] text-slate-500">Período, condomínio, situação, origem e forma de pagamento</p>
-                </div>
-              </div>
-              <button
-                type="button"
-                onClick={() => setIsFilterModalOpen(false)}
-                className="text-slate-400 hover:text-slate-600 p-1.5 rounded-lg hover:bg-slate-100 cursor-pointer"
-                aria-label="Fechar filtros"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-
-            {/* Body */}
-            <div className="p-5 space-y-4 overflow-y-auto">
-              {/* 1. Grupo de clientes */}
-              <div className="space-y-1.5">
-                <label className="block text-xs font-semibold text-slate-700">
-                  Grupo de clientes
-                </label>
-                <div className="grid grid-cols-2 gap-2">
-                  <button
-                    type="button"
-                    onClick={() => setDraftClientScope('atual')}
-                    disabled={!lastSpecificCondominio && condominioId === '-1'}
-                    className={`px-3 py-2.5 rounded-xl border text-left transition-all cursor-pointer disabled:opacity-50 ${
-                      draftClientScope === 'atual'
-                        ? 'border-blue-600 bg-blue-50/70 text-blue-900 ring-1 ring-blue-600/20'
-                        : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
-                    }`}
-                  >
-                    <div className="flex items-center gap-1.5 text-xs font-semibold">
-                      <Building2 className="w-3.5 h-3.5 shrink-0" />
-                      <span>Condomínio Atual</span>
-                    </div>
-                    <p className="text-[11px] text-slate-500 truncate mt-0.5">
-                      {condominioId !== '-1'
-                        ? condominioNome
-                        : lastSpecificCondominio?.nome || 'Selecionar condomínio'}
-                    </p>
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => setDraftClientScope('todos')}
-                    className={`px-3 py-2.5 rounded-xl border text-left transition-all cursor-pointer ${
-                      draftClientScope === 'todos'
-                        ? 'border-blue-600 bg-blue-50/70 text-blue-900 ring-1 ring-blue-600/20'
-                        : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
-                    }`}
-                  >
-                    <div className="flex items-center gap-1.5 text-xs font-semibold">
-                      <Layers className="w-3.5 h-3.5 shrink-0" />
-                      <span>Todos os Condomínios</span>
-                    </div>
-                    <p className="text-[11px] text-slate-500 truncate mt-0.5">
-                      Visão consolidada geral
-                    </p>
-                  </button>
-                </div>
-              </div>
-
-              {/* 2. Período (Por mês, Por ano, Personalizado) */}
-              <div className="space-y-2">
-                <label className="block text-xs font-semibold text-slate-700">Período</label>
-                <div className="grid grid-cols-3 gap-1 p-1 rounded-xl bg-slate-100">
-                  {(
-                    [
-                      { id: 'mes', label: 'Por mês' },
-                      { id: 'ano', label: 'Por ano' },
-                      { id: 'personalizado', label: 'Personalizado' },
-                    ] as const
-                  ).map((modeOpt) => (
-                    <button
-                      key={modeOpt.id}
-                      type="button"
-                      onClick={() => setDraftDateMode(modeOpt.id)}
-                      className={`py-1.5 px-2 text-xs font-semibold rounded-lg transition-colors cursor-pointer ${
-                        draftDateMode === modeOpt.id
-                          ? 'bg-white text-slate-900 shadow-xs'
-                          : 'text-slate-600 hover:text-slate-900'
-                      }`}
-                    >
-                      {modeOpt.label}
-                    </button>
-                  ))}
-                </div>
-
-                {draftDateMode === 'mes' && (
-                  <div className="grid grid-cols-3 gap-2 pt-1">
-                    <div className="col-span-2">
-                      <select
-                        value={draftMonth}
-                        onChange={(e) => setDraftMonth(Number(e.target.value))}
-                        className="w-full px-3 py-2 text-xs bg-slate-50 border border-slate-200 rounded-xl focus:ring-2 focus:ring-blue-600 focus:bg-white focus:outline-none text-slate-800"
-                      >
-                        {MONTH_FULL_NAMES.map((name, idx) => (
-                          <option key={name} value={idx}>
-                            {name}
-                          </option>
-                        ))}
-                      </select>
-                    </div>
-                    <div>
-                      <select
-                        value={draftYear}
-                        onChange={(e) => setDraftYear(Number(e.target.value))}
-                        className="w-full px-3 py-2 text-xs bg-slate-50 border border-slate-200 rounded-xl focus:ring-2 focus:ring-blue-600 focus:bg-white focus:outline-none text-slate-800 tabular-nums"
-                      >
-                        {yearOptions.map((y) => (
-                          <option key={y} value={y}>
-                            {y}
-                          </option>
-                        ))}
-                      </select>
-                    </div>
-                  </div>
-                )}
-
-                {draftDateMode === 'ano' && (
-                  <div className="pt-1">
-                    <select
-                      value={draftYear}
-                      onChange={(e) => setDraftYear(Number(e.target.value))}
-                      className="w-full px-3 py-2 text-xs bg-slate-50 border border-slate-200 rounded-xl focus:ring-2 focus:ring-blue-600 focus:bg-white focus:outline-none text-slate-800 tabular-nums"
-                    >
-                      {yearOptions.map((y) => (
-                        <option key={y} value={y}>
-                          Ano completo de {y} (01/01/{y} até 31/12/{y})
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-                )}
-
-                {draftDateMode === 'personalizado' && (
-                  <div className="grid grid-cols-2 gap-2.5 pt-1">
-                    <div>
-                      <label className="block text-[11px] font-medium text-slate-500 mb-1">
-                        Data inicial
-                      </label>
-                      <input
-                        type="date"
-                        value={draftStartDate}
-                        onChange={(e) => setDraftStartDate(e.target.value)}
-                        required
-                        className="w-full px-3 py-2 text-xs bg-slate-50 border border-slate-200 rounded-xl focus:ring-2 focus:ring-blue-600 focus:bg-white focus:outline-none text-slate-800"
-                      />
-                    </div>
-                    <div>
-                      <label className="block text-[11px] font-medium text-slate-500 mb-1">
-                        Data final
-                      </label>
-                      <input
-                        type="date"
-                        value={draftEndDate}
-                        onChange={(e) => setDraftEndDate(e.target.value)}
-                        required
-                        className="w-full px-3 py-2 text-xs bg-slate-50 border border-slate-200 rounded-xl focus:ring-2 focus:ring-blue-600 focus:bg-white focus:outline-none text-slate-800"
-                      />
-                    </div>
-                  </div>
-                )}
-              </div>
-
-              {/* 3. Situação (Liquidadas, Pendentes, Todas) */}
-              <div className="space-y-1.5">
-                <label className="block text-xs font-semibold text-slate-700">Situação</label>
-                <div className="grid grid-cols-3 gap-1.5">
-                  {(
-                    [
-                      { id: 'todas', label: 'Todas' },
-                      { id: 'pendentes', label: 'Pendentes' },
-                      { id: 'liquidadas', label: 'Liquidadas' },
-                    ] as const
-                  ).map((stOpt) => (
-                    <button
-                      key={stOpt.id}
-                      type="button"
-                      onClick={() => setDraftApiStatus(stOpt.id)}
-                      className={`py-2 px-2.5 text-xs font-semibold rounded-xl border transition-colors cursor-pointer ${
-                        draftApiStatus === stOpt.id
-                          ? 'border-blue-600 bg-blue-50 text-blue-800'
-                          : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
-                      }`}
-                    >
-                      {stOpt.label}
-                    </button>
-                  ))}
-                </div>
-              </div>
-
-              {/* 4. Filtrar data por (Vencimento, Liquidação, Competência) */}
-              <div className="space-y-1.5">
-                <label className="block text-xs font-semibold text-slate-700">
-                  Filtrar data por
-                </label>
-                <div className="grid grid-cols-3 gap-1.5">
-                  {(
-                    [
-                      { id: 'vencimento', label: 'Vencimento' },
-                      { id: 'liquidacao', label: 'Liquidação' },
-                      { id: 'competencia', label: 'Competência' },
-                    ] as const
-                  ).map((dtOpt) => (
-                    <button
-                      key={dtOpt.id}
-                      type="button"
-                      onClick={() => setDraftDateType(dtOpt.id)}
-                      className={`py-2 px-2.5 text-xs font-semibold rounded-xl border transition-colors cursor-pointer ${
-                        draftDateType === dtOpt.id
-                          ? 'border-blue-600 bg-blue-50 text-blue-800'
-                          : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
-                      }`}
-                    >
-                      {dtOpt.label}
-                    </button>
-                  ))}
-                </div>
-              </div>
-
-              {/* 5. Forma de pagamento (lista expansível com checkboxes marcados por padrão) */}
-              <div className="space-y-1.5">
-                <label className="block text-xs font-semibold text-slate-700">
-                  Forma de pagamento
-                </label>
-                <div className="border border-slate-200 rounded-xl overflow-hidden bg-slate-50">
-                  <button
-                    type="button"
-                    onClick={() => setIsDraftFormaPagExpanded((prev) => !prev)}
-                    aria-expanded={isDraftFormaPagExpanded}
-                    className="w-full px-3 py-2 text-xs flex items-center justify-between gap-2 text-slate-800 hover:bg-slate-100/80 transition-colors cursor-pointer"
-                  >
-                    <span className="truncate font-medium">
-                      {draftSelectedFormasPag.size === FORMAS_PAGAMENTO.length
-                        ? `Todas (${FORMAS_PAGAMENTO.length} de ${FORMAS_PAGAMENTO.length})`
-                        : draftSelectedFormasPag.size === 0
-                        ? 'Nenhuma selecionada'
-                        : draftSelectedFormasPag.size === 1
-                        ? getFormaPagamentoNome(Array.from<string>(draftSelectedFormasPag)[0] || '')
-                        : `${draftSelectedFormasPag.size} de ${FORMAS_PAGAMENTO.length} selecionadas`}
-                    </span>
-                    {isDraftFormaPagExpanded ? (
-                      <ChevronUp className="w-4 h-4 text-slate-500 shrink-0" />
-                    ) : (
-                      <ChevronDown className="w-4 h-4 text-slate-500 shrink-0" />
-                    )}
-                  </button>
-
-                  {isDraftFormaPagExpanded && (
-                    <div className="bg-white border-t border-slate-200">
-                      <div className="px-3 py-1.5 bg-slate-50/70 border-b border-slate-100 flex items-center justify-end gap-2 text-[11px]">
-                        <button
-                          type="button"
-                          onClick={selectAllDraftFormasPag}
-                          className="text-blue-600 hover:underline font-semibold cursor-pointer"
-                        >
-                          Marcar todas
-                        </button>
-                        <span className="text-slate-300">·</span>
-                        <button
-                          type="button"
-                          onClick={selectNoneDraftFormasPag}
-                          className="text-slate-500 hover:text-rose-600 hover:underline font-semibold cursor-pointer"
-                        >
-                          Desmarcar todas
-                        </button>
-                      </div>
-                      <div className="max-h-48 overflow-y-auto divide-y divide-slate-100">
-                        {FORMAS_PAGAMENTO.map((fp) => {
-                          const isChecked = draftSelectedFormasPag.has(fp.id);
-                          return (
-                            <label
-                              key={fp.id}
-                              className="flex items-center gap-2.5 px-3 py-2 text-xs text-slate-700 hover:bg-slate-50 cursor-pointer select-none"
-                            >
-                              <input
-                                type="checkbox"
-                                checked={isChecked}
-                                onChange={() => toggleDraftFormaPag(fp.id)}
-                                className="w-3.5 h-3.5 text-blue-600 rounded border-slate-300 focus:ring-blue-500 cursor-pointer shrink-0"
-                              />
-                              <span className="truncate">{fp.nome}</span>
-                            </label>
-                          );
-                        })}
-                      </div>
-                    </div>
-                  )}
-                </div>
-              </div>
-
-              {/* 6. Origem (Grupo de Saldo) */}
-              <div className="space-y-1.5">
-                <label className="block text-xs font-semibold text-slate-700">
-                  Origem
-                </label>
-                <select
-                  value={draftOrigemFilter}
-                  onChange={(e) => setDraftOrigemFilter(e.target.value as 'todos' | '1' | '3' | '2')}
-                  className="w-full px-3 py-2 text-xs bg-slate-50 border border-slate-200 rounded-xl focus:ring-2 focus:ring-blue-600 focus:bg-white focus:outline-none text-slate-800 cursor-pointer"
-                >
-                  <option value="todos">Todos</option>
-                  <option value="1">Ordinário</option>
-                  <option value="3">Fundo de Reserva</option>
-                  <option value="2">Taxa Extra</option>
-                </select>
-              </div>
-            </div>
-
-            {/* Footer */}
-            <div className="px-5 py-3.5 bg-slate-50 border-t border-slate-100 flex items-center justify-end gap-2 shrink-0">
-              <button
-                type="button"
-                onClick={() => setIsFilterModalOpen(false)}
-                className="px-4 py-2 text-xs font-semibold text-slate-700 bg-white border border-slate-200 hover:bg-slate-100 rounded-xl transition-colors cursor-pointer"
-              >
-                Cancelar
-              </button>
-              <button
-                type="submit"
-                className="px-4 py-2 text-xs font-semibold text-white bg-blue-600 hover:bg-blue-700 rounded-xl transition-colors shadow-xs cursor-pointer"
-              >
-                Aplicar filtros
-              </button>
-            </div>
-          </form>
-        </div>
-      )}
+      <ExpenseFilterModal
+        isOpen={isFilterModalOpen}
+        onClose={() => setIsFilterModalOpen(false)}
+        onSubmit={handleApplyFilterModal}
+        condominioId={condominioId}
+        condominioNome={condominioNome}
+        lastSpecificCondominio={lastSpecificCondominio}
+        draftClientScope={draftClientScope}
+        setDraftClientScope={setDraftClientScope}
+        draftDateMode={draftDateMode}
+        setDraftDateMode={setDraftDateMode}
+        draftMonth={draftMonth}
+        setDraftMonth={setDraftMonth}
+        draftYear={draftYear}
+        setDraftYear={setDraftYear}
+        yearOptions={yearOptions}
+        draftStartDate={draftStartDate}
+        setDraftStartDate={setDraftStartDate}
+        draftEndDate={draftEndDate}
+        setDraftEndDate={setDraftEndDate}
+        draftApiStatus={draftApiStatus}
+        setDraftApiStatus={setDraftApiStatus}
+        draftDateType={draftDateType}
+        setDraftDateType={setDraftDateType}
+        isDraftFormaPagExpanded={isDraftFormaPagExpanded}
+        setIsDraftFormaPagExpanded={setIsDraftFormaPagExpanded}
+        draftSelectedFormasPag={draftSelectedFormasPag}
+        toggleDraftFormaPag={toggleDraftFormaPag}
+        selectAllDraftFormasPag={selectAllDraftFormasPag}
+        selectNoneDraftFormasPag={selectNoneDraftFormasPag}
+        draftOrigemFilter={draftOrigemFilter}
+        setDraftOrigemFilter={setDraftOrigemFilter}
+      />
 
       {/* View Expense Modal */}
       {viewingExpense && (
@@ -3849,756 +3472,69 @@ export const ExpenseListView: React.FC<ExpenseListViewProps> = ({
         />
       )}
 
-      {/* Modal Alterar Tipo de Recorrência */}
-      {recorrenciaModal.isOpen && recorrenciaModal.despesa && (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/50 backdrop-blur-xs animate-in fade-in duration-150"
-          onClick={() => {
-            if (!recorrenciaModal.loading) {
-              setRecorrenciaModal((prev) => ({ ...prev, isOpen: false }));
-            }
-          }}
-        >
-          <div
-            className="bg-white rounded-2xl shadow-2xl border border-slate-200 max-w-md w-full overflow-hidden animate-in zoom-in-95 duration-150"
-            onClick={(e) => e.stopPropagation()}
-          >
-            {/* Header */}
-            <div className="p-5 border-b border-slate-100 flex items-center justify-between">
-              <div className="flex items-center gap-3">
-                <div className="w-10 h-10 rounded-xl bg-purple-100 text-purple-600 flex items-center justify-center shrink-0">
-                  <Repeat className="w-5 h-5" />
-                </div>
-                <div>
-                  <h3 className="text-base font-bold text-slate-900">
-                    Alterar Tipo de Recorrência
-                  </h3>
-                  <p className="text-xs text-slate-500">
-                    Confirmar alteração para a despesa selecionada
-                  </p>
-                </div>
-              </div>
+      {/* Modais extraídos e memoizados: Recorrência, Origem, Ações em Lote, Exclusão, Estorno e Diagnóstico */}
+      <ExpenseRecorrenciaModal
+        modal={recorrenciaModal}
+        setModal={setRecorrenciaModal}
+        onConfirm={handleConfirmChangeRecorrencia}
+        getExpenseCondominioNome={getExpenseCondominioNome}
+        formatDate={formatDate}
+      />
 
-              <button
-                type="button"
-                onClick={() =>
-                  !recorrenciaModal.loading &&
-                  setRecorrenciaModal((prev) => ({ ...prev, isOpen: false }))
-                }
-                disabled={recorrenciaModal.loading}
-                className="text-slate-400 hover:text-slate-600 p-1.5 rounded-lg hover:bg-slate-100 cursor-pointer disabled:opacity-50"
-              >
-                <X className="w-5 h-5" />
-              </button>
-            </div>
+      <ExpenseOrigemModal
+        modal={origemModal}
+        setModal={setOrigemModal}
+        onConfirm={handleConfirmChangeOrigem}
+        formatCurrency={formatCurrency}
+        formatDate={formatDate}
+      />
 
-            {/* Body */}
-            <div className="p-5 space-y-4">
-              {/* Despesa Selecionada */}
-              <div>
-                <label className="block text-[11px] font-bold text-slate-500 uppercase tracking-wider mb-1.5">
-                  Despesa Selecionada:
-                </label>
-                <div className="bg-slate-50 p-2.5 rounded-xl border border-slate-200">
-                  <div className="text-xs text-slate-800 flex items-center justify-between gap-2 py-0.5">
-                    <div className="truncate min-w-0">
-                      <strong className="text-slate-900 font-semibold">
-                        {recorrenciaModal.despesa.fornecedor}
-                      </strong>
-                      <span className="text-slate-500 ml-1.5 text-[11px] truncate">
-                        ({getExpenseCondominioNome(recorrenciaModal.despesa)} • Venc. {formatDate(recorrenciaModal.despesa.vencimento)})
-                      </span>
-                    </div>
-                    <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-slate-200 text-slate-700 shrink-0">
-                      {recorrenciaModal.despesa.recorrente === 'recorrente_fixa'
-                        ? 'Fixa'
-                        : recorrenciaModal.despesa.recorrente === 'recorrente_variavel'
-                        ? 'Variável'
-                        : recorrenciaModal.despesa.recorrente === 'sindico'
-                        ? 'Síndico'
-                        : recorrenciaModal.despesa.recorrente === 'extraordinaria'
-                        ? 'Não Recorrente'
-                        : 'Avulsa'}
-                    </span>
-                  </div>
-                </div>
-              </div>
+      <ExpenseBulkDeleteModal
+        isOpen={bulkDeleteModalOpen}
+        onClose={() => setBulkDeleteModalOpen(false)}
+        onConfirm={() => void handleConfirmBulkDelete()}
+        bulkActionRunning={bulkActionRunning}
+        bulkProgress={bulkProgress}
+        bulkEligibility={bulkEligibility}
+        formatCurrency={formatCurrency}
+      />
 
-              {/* Seletor do Novo Tipo */}
-              <div>
-                <label className="block text-xs font-bold text-slate-800 mb-2">
-                  Selecione o Novo Tipo de Recorrência:
-                </label>
-                <div className="grid grid-cols-2 gap-2">
-                  <button
-                    type="button"
-                    onClick={() =>
-                      setRecorrenciaModal((prev) => ({ ...prev, novoTipo: 'recorrente_fixa' }))
-                    }
-                    className={`p-3 rounded-xl border text-left transition-all cursor-pointer ${
-                      recorrenciaModal.novoTipo === 'recorrente_fixa'
-                        ? 'border-[#8cc63f] bg-[#8cc63f]/10 text-[#3b5e12] ring-2 ring-[#8cc63f]/50'
-                        : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
-                    }`}
-                  >
-                    <div className="font-bold text-xs">Recorrente Fixa</div>
-                    <div className="text-[10px] opacity-75 mt-0.5">Valor e vencimento constantes</div>
-                  </button>
+      <ExpenseBulkLiquidateModal
+        isOpen={bulkLiquidateModalOpen}
+        onClose={() => setBulkLiquidateModalOpen(false)}
+        onConfirm={() => void handleConfirmBulkLiquidate()}
+        bulkActionRunning={bulkActionRunning}
+        bulkProgress={bulkProgress}
+        bulkEligibility={bulkEligibility}
+        bulkLiquidateDate={bulkLiquidateDate}
+        setBulkLiquidateDate={setBulkLiquidateDate}
+        bulkLiquidateContaId={bulkLiquidateContaId}
+        setBulkLiquidateContaId={setBulkLiquidateContaId}
+        bulkContasBancarias={bulkContasBancarias}
+        loadingBulkContas={loadingBulkContas}
+        bulkLiquidateClosedError={bulkLiquidateClosedError}
+        bulkModalError={bulkModalError}
+        setBulkModalError={setBulkModalError}
+        formatCurrency={formatCurrency}
+      />
 
-                  <button
-                    type="button"
-                    onClick={() =>
-                      setRecorrenciaModal((prev) => ({ ...prev, novoTipo: 'recorrente_variavel' }))
-                    }
-                    className={`p-3 rounded-xl border text-left transition-all cursor-pointer ${
-                      recorrenciaModal.novoTipo === 'recorrente_variavel'
-                        ? 'border-amber-500 bg-amber-50 text-amber-900 ring-2 ring-amber-400/50'
-                        : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
-                    }`}
-                  >
-                    <div className="font-bold text-xs">Recorrente Variável</div>
-                    <div className="text-[10px] opacity-75 mt-0.5">Água, luz, gás, consumo</div>
-                  </button>
+      <ExpenseSingleDeleteModal
+        isOpen={Boolean(confirmDeleteId)}
+        onCancel={() => {
+          setConfirmDeleteId(null);
+          setConfirmDeleteParcelaId(undefined);
+        }}
+        onConfirm={confirmDelete}
+      />
 
-                  <button
-                    type="button"
-                    onClick={() =>
-                      setRecorrenciaModal((prev) => ({ ...prev, novoTipo: 'sindico' }))
-                    }
-                    className={`p-3 rounded-xl border text-left transition-all cursor-pointer ${
-                      recorrenciaModal.novoTipo === 'sindico'
-                        ? 'border-purple-500 bg-purple-50 text-purple-900 ring-2 ring-purple-400/50'
-                        : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
-                    }`}
-                  >
-                    <div className="font-bold text-xs">Síndico</div>
-                    <div className="text-[10px] opacity-75 mt-0.5">Pró-labore ou honorários</div>
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() =>
-                      setRecorrenciaModal((prev) => ({ ...prev, novoTipo: 'extraordinaria' }))
-                    }
-                    className={`p-3 rounded-xl border text-left transition-all cursor-pointer ${
-                      recorrenciaModal.novoTipo === 'extraordinaria'
-                        ? 'border-slate-600 bg-slate-100 text-slate-900 ring-2 ring-slate-400/50'
-                        : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
-                    }`}
-                  >
-                    <div className="font-bold text-xs">Não Recorrente / Avulsa</div>
-                    <div className="text-[10px] opacity-75 mt-0.5">Despesa pontual (sem recorrência)</div>
-                  </button>
-                </div>
-              </div>
-
-              {/* Mensagem de confirmação explicativa */}
-              <div className="p-3 bg-amber-50 border border-amber-200 rounded-xl flex items-start gap-2.5 text-xs text-amber-900">
-                <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
-                <span>
-                  Esta alteração atualizará o cadastro de recorrência desta despesa na Superlógica e realocará automaticamente o item para a aba correspondente.
-                </span>
-              </div>
-
-              {/* Feedback de Erro ou Sucesso */}
-              {recorrenciaModal.error && (
-                <div className="p-3 bg-rose-50 border border-rose-200 rounded-xl text-xs font-bold text-rose-700">
-                  {recorrenciaModal.error}
-                </div>
-              )}
-
-              {recorrenciaModal.successMessage && (
-                <div className="p-3 bg-emerald-50 border border-emerald-200 rounded-xl text-xs font-bold text-emerald-800 flex items-center gap-2">
-                  <CheckCircle2 className="w-4 h-4 text-emerald-600" />
-                  <span>{recorrenciaModal.successMessage}</span>
-                </div>
-              )}
-            </div>
-
-            {/* Footer Buttons */}
-            <div className="p-4 bg-slate-50 border-t border-slate-100 flex items-center justify-end gap-2.5">
-              <button
-                type="button"
-                onClick={() => setRecorrenciaModal((prev) => ({ ...prev, isOpen: false }))}
-                disabled={recorrenciaModal.loading}
-                className="px-4 py-2 text-xs font-bold bg-slate-200 hover:bg-slate-300 text-slate-700 rounded-xl transition-colors cursor-pointer disabled:opacity-50"
-              >
-                Cancelar
-              </button>
-
-              <button
-                type="button"
-                onClick={handleConfirmChangeRecorrencia}
-                disabled={recorrenciaModal.loading || !!recorrenciaModal.successMessage}
-                className="px-4 py-2 text-xs font-bold bg-purple-600 hover:bg-purple-700 text-white rounded-xl transition-colors shadow-2xs cursor-pointer flex items-center gap-2 disabled:opacity-50"
-              >
-                {recorrenciaModal.loading ? (
-                  <>
-                    <RefreshCw className="w-3.5 h-3.5 animate-spin" />
-                    <span>Salvando...</span>
-                  </>
-                ) : (
-                  <>
-                    <Check className="w-4 h-4" />
-                    <span>Confirmar Alteração</span>
-                  </>
-                )}
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* Modal Alterar Origem do Recurso (Grupo de Saldo) */}
-      {origemModal.isOpen && origemModal.despesa && (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/50 backdrop-blur-xs animate-in fade-in duration-150"
-          onClick={() => {
-            if (!origemModal.loading) {
-              setOrigemModal((prev) => ({ ...prev, isOpen: false }));
-            }
-          }}
-        >
-          <div
-            className="bg-white rounded-2xl shadow-2xl border border-slate-200 max-w-md w-full overflow-hidden animate-in zoom-in-95 duration-150"
-            onClick={(e) => e.stopPropagation()}
-          >
-            {/* Header */}
-            <div className="p-5 border-b border-slate-100 flex items-center justify-between">
-              <div className="flex items-center gap-3">
-                <div className="w-10 h-10 rounded-xl bg-slate-100 text-slate-700 flex items-center justify-center shrink-0">
-                  <Landmark className="w-5 h-5" />
-                </div>
-                <div>
-                  <h3 className="text-base font-bold text-slate-900">
-                    Alterar Origem do Recurso
-                  </h3>
-                  <p className="text-xs text-slate-500">
-                    Confirmar alteração do grupo de saldo na Superlógica
-                  </p>
-                </div>
-              </div>
-
-              <button
-                type="button"
-                onClick={() =>
-                  !origemModal.loading &&
-                  setOrigemModal((prev) => ({ ...prev, isOpen: false }))
-                }
-                disabled={origemModal.loading}
-                className="text-slate-400 hover:text-slate-600 p-1.5 rounded-lg hover:bg-slate-100 cursor-pointer disabled:opacity-50"
-              >
-                <X className="w-5 h-5" />
-              </button>
-            </div>
-
-            {/* Body */}
-            <div className="p-5 space-y-4">
-              {/* Despesa Selecionada */}
-              <div>
-                <label className="block text-[11px] font-bold text-slate-500 uppercase tracking-wider mb-1.5">
-                  Despesa em Aberto:
-                </label>
-                <div className="bg-slate-50 p-2.5 rounded-xl border border-slate-200">
-                  <div className="text-xs text-slate-800 flex items-center justify-between gap-2 py-0.5">
-                    <div className="truncate min-w-0">
-                      <strong className="text-slate-900 font-semibold">
-                        {origemModal.despesa.fornecedor}
-                      </strong>
-                      <span className="text-slate-500 ml-1.5 text-[11px] truncate">
-                        ({formatCurrency(origemModal.despesa.valor)} • Venc. {formatDate(origemModal.despesa.vencimento)})
-                      </span>
-                    </div>
-                    <SoftBadge
-                      variant={getOrigemDisplayMeta(origemModal.origemAtualId).variant}
-                      shape="rounded"
-                      className="text-[10px] px-1.5 py-0.5 shrink-0"
-                    >
-                      {getOrigemDisplayMeta(origemModal.origemAtualId).label}
-                    </SoftBadge>
-                  </div>
-                </div>
-              </div>
-
-              {/* Seletor da Nova Origem */}
-              <div>
-                <label className="block text-xs font-bold text-slate-800 mb-2">
-                  Selecione a Nova Origem do Recurso:
-                </label>
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
-                  <button
-                    type="button"
-                    disabled={origemModal.loading}
-                    onClick={() =>
-                      setOrigemModal((prev) => ({ ...prev, novaOrigemId: '1', error: null }))
-                    }
-                    className={`p-3 rounded-xl border text-left transition-all cursor-pointer disabled:opacity-50 ${
-                      origemModal.novaOrigemId === '1'
-                        ? 'border-slate-600 bg-slate-100 text-slate-900 ring-2 ring-slate-400/50'
-                        : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
-                    }`}
-                  >
-                    <div className="flex items-center gap-1.5 font-bold text-xs">
-                      <Wallet className="w-3.5 h-3.5 shrink-0" />
-                      <span>Ordinário</span>
-                    </div>
-                    <div className="text-[10px] opacity-75 mt-1">Saldo ordinário</div>
-                  </button>
-
-                  <button
-                    type="button"
-                    disabled={origemModal.loading}
-                    onClick={() =>
-                      setOrigemModal((prev) => ({ ...prev, novaOrigemId: '2', error: null }))
-                    }
-                    className={`p-3 rounded-xl border text-left transition-all cursor-pointer disabled:opacity-50 ${
-                      origemModal.novaOrigemId === '2'
-                        ? 'border-rose-500 bg-[#FEF2F2] text-[#B91C1C] ring-2 ring-rose-300/60'
-                        : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
-                    }`}
-                  >
-                    <div className="flex items-center gap-1.5 font-bold text-xs">
-                      <Tag className="w-3.5 h-3.5 shrink-0" />
-                      <span>Taxa Extra</span>
-                    </div>
-                    <div className="text-[10px] opacity-75 mt-1">Extraordinário / obras</div>
-                  </button>
-
-                  <button
-                    type="button"
-                    disabled={origemModal.loading}
-                    onClick={() =>
-                      setOrigemModal((prev) => ({ ...prev, novaOrigemId: '3', error: null }))
-                    }
-                    className={`p-3 rounded-xl border text-left transition-all cursor-pointer disabled:opacity-50 ${
-                      origemModal.novaOrigemId === '3'
-                        ? 'border-purple-500 bg-purple-50 text-purple-800 ring-2 ring-purple-300/60'
-                        : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
-                    }`}
-                  >
-                    <div className="flex items-center gap-1.5 font-bold text-xs">
-                      <Landmark className="w-3.5 h-3.5 shrink-0" />
-                      <span>Fundo de Reserva</span>
-                    </div>
-                    <div className="text-[10px] opacity-75 mt-1">Reserva do condomínio</div>
-                  </button>
-                </div>
-              </div>
-
-              {/* Mensagem de confirmação */}
-              <div className="p-3 bg-amber-50 border border-amber-200 rounded-xl flex items-start gap-2.5 text-xs text-amber-900">
-                <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
-                <span>
-                  Esta alteração atualizará a origem do recurso (grupo de saldo) desta despesa em aberto diretamente na Superlógica.
-                </span>
-              </div>
-
-              {/* Feedback de Erro ou Sucesso */}
-              {origemModal.error && (
-                <div className="p-3 bg-rose-50 border border-rose-200 rounded-xl text-xs font-bold text-rose-700">
-                  {origemModal.error}
-                </div>
-              )}
-
-              {origemModal.successMessage && (
-                <div className="p-3 bg-emerald-50 border border-emerald-200 rounded-xl text-xs font-bold text-emerald-800 flex items-center gap-2">
-                  <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
-                  <span>{origemModal.successMessage}</span>
-                </div>
-              )}
-            </div>
-
-            {/* Footer Buttons */}
-            <div className="p-4 bg-slate-50 border-t border-slate-100 flex items-center justify-end gap-2.5">
-              <button
-                type="button"
-                onClick={() => setOrigemModal((prev) => ({ ...prev, isOpen: false }))}
-                disabled={origemModal.loading}
-                className="px-4 py-2 text-xs font-bold bg-slate-200 hover:bg-slate-300 text-slate-700 rounded-xl transition-colors cursor-pointer disabled:opacity-50"
-              >
-                Cancelar
-              </button>
-
-              <button
-                type="button"
-                onClick={handleConfirmChangeOrigem}
-                disabled={
-                  origemModal.loading ||
-                  !!origemModal.successMessage ||
-                  origemModal.novaOrigemId === origemModal.origemAtualId
-                }
-                className="px-4 py-2 text-xs font-bold bg-[#2563EB] hover:bg-blue-700 text-white rounded-xl transition-colors shadow-2xs cursor-pointer flex items-center gap-2 disabled:opacity-50 disabled:cursor-not-allowed"
-              >
-                {origemModal.loading ? (
-                  <>
-                    <RefreshCw className="w-3.5 h-3.5 animate-spin" />
-                    <span>Salvando...</span>
-                  </>
-                ) : (
-                  <>
-                    <Check className="w-4 h-4" />
-                    <span>Confirmar Alteração</span>
-                  </>
-                )}
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* Bulk Delete Confirmation Modal */}
-      {bulkDeleteModalOpen && (
-        <div
-          className="fixed inset-0 z-50 bg-black/50 backdrop-blur-xs flex items-center justify-center p-4"
-          onClick={() => {
-            if (!bulkActionRunning) setBulkDeleteModalOpen(false);
-          }}
-        >
-          <div
-            className="bg-white rounded-2xl max-w-md w-full p-5 shadow-2xl border border-slate-200"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div className="flex items-start gap-3">
-              <div className="w-10 h-10 bg-rose-50 border border-rose-100 rounded-xl flex items-center justify-center shrink-0">
-                <Trash2 className="w-5 h-5 text-rose-600" />
-              </div>
-              <div className="min-w-0">
-                <h3 className="text-base font-semibold text-slate-900">
-                  Excluir despesas selecionadas
-                </h3>
-                <p className="text-xs text-slate-600 mt-1 leading-relaxed">
-                  Confirma a exclusão de{' '}
-                  <strong className="text-slate-900">
-                    {bulkEligibility.deletable.length}{' '}
-                    {bulkEligibility.deletable.length === 1 ? 'despesa' : 'despesas'}
-                  </strong>{' '}
-                  ({formatCurrency(bulkEligibility.deletableTotal)}) na Superlógica? Esta ação não poderá ser desfeita.
-                </p>
-              </div>
-            </div>
-
-            {(bulkEligibility.alreadyLiquidatedCount > 0 ||
-              bulkEligibility.closedPeriodDeleteBlockedCount > 0) && (
-              <div className="mt-3.5 px-3 py-2.5 rounded-xl bg-slate-50 border border-slate-200 text-xs text-slate-600 space-y-1">
-                {bulkEligibility.alreadyLiquidatedCount > 0 && (
-                  <p>
-                    • {bulkEligibility.alreadyLiquidatedCount}{' '}
-                    {bulkEligibility.alreadyLiquidatedCount === 1
-                      ? 'item já liquidado será ignorado'
-                      : 'itens já liquidados serão ignorados'}{' '}
-                    (estorne antes para excluir).
-                  </p>
-                )}
-                {bulkEligibility.closedPeriodDeleteBlockedCount > 0 && (
-                  <p>
-                    • {bulkEligibility.closedPeriodDeleteBlockedCount}{' '}
-                    {bulkEligibility.closedPeriodDeleteBlockedCount === 1
-                      ? 'item em período fechado será ignorado'
-                      : 'itens em período fechado serão ignorados'}
-                    .
-                  </p>
-                )}
-              </div>
-            )}
-
-            {bulkProgress && (
-              <div className="mt-3.5 text-xs text-slate-600 flex items-center gap-2 tabular-nums">
-                <Loader2 className="w-3.5 h-3.5 animate-spin text-rose-600" />
-                <span>
-                  Excluindo {bulkProgress.done} de {bulkProgress.total}...
-                </span>
-              </div>
-            )}
-
-            <div className="flex justify-end gap-2.5 mt-5">
-              <button
-                type="button"
-                disabled={bulkActionRunning}
-                onClick={() => setBulkDeleteModalOpen(false)}
-                className="px-4 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-semibold rounded-xl transition-colors cursor-pointer disabled:opacity-50"
-              >
-                Cancelar
-              </button>
-              <button
-                type="button"
-                disabled={bulkActionRunning || bulkEligibility.deletable.length === 0}
-                onClick={() => void handleConfirmBulkDelete()}
-                className="px-4 py-2 bg-rose-600 hover:bg-rose-700 text-white text-xs font-semibold rounded-xl transition-colors cursor-pointer inline-flex items-center gap-1.5 disabled:opacity-50"
-              >
-                {bulkActionRunning ? (
-                  <>
-                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                    <span>Excluindo...</span>
-                  </>
-                ) : (
-                  <span>Confirmar exclusão</span>
-                )}
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* Bulk Liquidate Confirmation Modal */}
-      {bulkLiquidateModalOpen && (
-        <div
-          className="fixed inset-0 z-50 bg-black/50 backdrop-blur-xs flex items-center justify-center p-4"
-          onClick={() => {
-            if (!bulkActionRunning) setBulkLiquidateModalOpen(false);
-          }}
-        >
-          <div
-            className="bg-white rounded-2xl max-w-md w-full p-5 shadow-2xl border border-slate-200"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div className="flex items-start gap-3">
-              <div className="w-10 h-10 bg-emerald-50 border border-emerald-100 rounded-xl flex items-center justify-center shrink-0">
-                <CheckCircle2 className="w-5 h-5 text-emerald-600" />
-              </div>
-              <div className="min-w-0">
-                <h3 className="text-base font-semibold text-slate-900">
-                  Liquidar despesas selecionadas
-                </h3>
-                <p className="text-xs text-slate-600 mt-1 leading-relaxed">
-                  Confirma a liquidação de{' '}
-                  <strong className="text-slate-900">
-                    {bulkEligibility.liquidatable.length}{' '}
-                    {bulkEligibility.liquidatable.length === 1 ? 'despesa em aberto' : 'despesas em aberto'}
-                  </strong>{' '}
-                  totalizando{' '}
-                  <strong className="text-slate-900 tabular-nums">
-                    {formatCurrency(bulkEligibility.liquidatableTotal)}
-                  </strong>
-                  ?
-                </p>
-              </div>
-            </div>
-
-            <div className="mt-4 space-y-3">
-              <div>
-                <label className="block text-[11px] font-medium text-slate-600 mb-1">
-                  Data de pagamento *
-                </label>
-                <input
-                  type="date"
-                  value={bulkLiquidateDate}
-                  onChange={(e) => {
-                    setBulkLiquidateDate(e.target.value);
-                    setBulkModalError(null);
-                  }}
-                  disabled={bulkActionRunning}
-                  className="w-full px-3 py-2 text-xs bg-white border border-slate-200 rounded-xl text-slate-800 focus:outline-none focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-500"
-                />
-              </div>
-
-              {bulkEligibility.singleCondoIdForLiquidate && (
-                <div>
-                  <label className="block text-[11px] font-medium text-slate-600 mb-1">
-                    Conta bancária
-                  </label>
-                  <select
-                    value={bulkLiquidateContaId}
-                    onChange={(e) => setBulkLiquidateContaId(e.target.value)}
-                    disabled={bulkActionRunning || loadingBulkContas}
-                    className="w-full px-3 py-2 text-xs bg-white border border-slate-200 rounded-xl text-slate-800 focus:outline-none focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-500"
-                  >
-                    <option value="">
-                      {loadingBulkContas
-                        ? 'Carregando contas...'
-                        : 'Manter conta padrão de cada despesa'}
-                    </option>
-                    {bulkContasBancarias.map((cb) => (
-                      <option key={cb.id} value={cb.id}>
-                        {cb.descricao}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-              )}
-
-              {bulkEligibility.alreadyLiquidatedCount > 0 && (
-                <div className="px-3 py-2 rounded-xl bg-slate-50 border border-slate-200 text-xs text-slate-600">
-                  {bulkEligibility.alreadyLiquidatedCount}{' '}
-                  {bulkEligibility.alreadyLiquidatedCount === 1
-                    ? 'item já liquidado será ignorado.'
-                    : 'itens já liquidados serão ignorados.'}
-                </div>
-              )}
-
-              {(bulkLiquidateClosedError || bulkModalError) && (
-                <div className="px-3 py-2 rounded-xl bg-rose-50 border border-rose-200 text-xs text-rose-700 flex items-start gap-2">
-                  <Lock className="w-3.5 h-3.5 shrink-0 mt-0.5" />
-                  <span>{bulkLiquidateClosedError || bulkModalError}</span>
-                </div>
-              )}
-
-              {bulkProgress && (
-                <div className="text-xs text-slate-600 flex items-center gap-2 tabular-nums">
-                  <Loader2 className="w-3.5 h-3.5 animate-spin text-emerald-600" />
-                  <span>
-                    Liquidando {bulkProgress.done} de {bulkProgress.total}...
-                  </span>
-                </div>
-              )}
-            </div>
-
-            <div className="flex justify-end gap-2.5 mt-5">
-              <button
-                type="button"
-                disabled={bulkActionRunning}
-                onClick={() => setBulkLiquidateModalOpen(false)}
-                className="px-4 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-semibold rounded-xl transition-colors cursor-pointer disabled:opacity-50"
-              >
-                Cancelar
-              </button>
-              <button
-                type="button"
-                disabled={
-                  bulkActionRunning ||
-                  bulkEligibility.liquidatable.length === 0 ||
-                  Boolean(bulkLiquidateClosedError)
-                }
-                onClick={() => void handleConfirmBulkLiquidate()}
-                className="px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold rounded-xl transition-colors cursor-pointer inline-flex items-center gap-1.5 disabled:opacity-50"
-              >
-                {bulkActionRunning ? (
-                  <>
-                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                    <span>Liquidando...</span>
-                  </>
-                ) : (
-                  <span>Confirmar liquidação</span>
-                )}
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* Delete Confirmation Modal */}
-      {confirmDeleteId && (
-        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="bg-white rounded-2xl max-w-sm w-full p-5 shadow-2xl border border-slate-200 animate-in fade-in zoom-in-95 duration-150">
-            <div className="flex flex-col items-center text-center space-y-3">
-              <div className="w-12 h-12 bg-rose-100 rounded-full flex items-center justify-center mb-1">
-                <Trash2 className="w-6 h-6 text-rose-600" />
-              </div>
-              <h3 className="text-lg font-bold text-slate-900">Excluir Despesa</h3>
-              <p className="text-sm text-slate-500">
-                Tem certeza de que deseja excluir esta despesa na Superlógica? Esta ação não poderá ser desfeita.
-              </p>
-            </div>
-            
-            <div className="flex gap-3 mt-6">
-              <button
-                type="button"
-                onClick={() => {
-                  setConfirmDeleteId(null);
-                  setConfirmDeleteParcelaId(undefined);
-                }}
-                className="flex-1 px-4 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 text-sm font-semibold rounded-xl transition-colors"
-              >
-                Cancelar
-              </button>
-              <button
-                type="button"
-                onClick={confirmDelete}
-                className="flex-1 px-4 py-2 bg-rose-600 hover:bg-rose-700 text-white text-sm font-semibold rounded-xl transition-colors"
-              >
-                Excluir
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* Estorno Confirmation Modal */}
-      {confirmEstornoDespesa && (
-        <div
-          className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4"
-          onClick={() => {
-            if (!estornando) setConfirmEstornoDespesa(null);
-          }}
-        >
-          <div
-            className="bg-white rounded-2xl max-w-md w-full p-5 shadow-2xl border border-slate-200 animate-in fade-in zoom-in-95 duration-150"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div className="flex flex-col items-center text-center space-y-2.5">
-              <div className="w-12 h-12 bg-amber-100 rounded-full flex items-center justify-center mb-1">
-                <Undo2 className="w-6 h-6 text-amber-700" />
-              </div>
-              <h3 className="text-lg font-bold text-slate-900">Confirmar Estorno de Liquidação</h3>
-              <p className="text-xs sm:text-sm text-slate-600">
-                Tem certeza de que deseja estornar a liquidação desta despesa na Superlógica?
-              </p>
-            </div>
-
-            <div className="mt-4 p-3 rounded-xl bg-slate-50 border border-slate-200 text-xs space-y-1.5">
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-slate-500">Fornecedor:</span>
-                <strong className="text-slate-900 truncate max-w-[230px]">
-                  {confirmEstornoDespesa.fornecedor}
-                </strong>
-              </div>
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-slate-500">Valor:</span>
-                <strong className="text-slate-900 font-mono">
-                  {formatCurrency(confirmEstornoDespesa.valor)}
-                </strong>
-              </div>
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-slate-500">Liquidada em:</span>
-                <strong className="text-emerald-700">
-                  {formatDate(confirmEstornoDespesa.dataLiquidacao || '')}
-                </strong>
-              </div>
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-slate-500">Vencimento:</span>
-                <span className="text-slate-700 font-medium">
-                  {formatDate(confirmEstornoDespesa.vencimento)}
-                </span>
-              </div>
-            </div>
-
-            <div className="mt-3 p-3 rounded-xl bg-amber-50 border border-amber-200 flex items-start gap-2 text-xs text-amber-900">
-              <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
-              <span>
-                Ao estornar, o lançamento voltará ao status <strong>Pendente</strong> e a movimentação será removida da conciliação e do demonstrativo do período.
-              </span>
-            </div>
-
-            <div className="flex gap-3 mt-5">
-              <button
-                type="button"
-                onClick={() => setConfirmEstornoDespesa(null)}
-                disabled={estornando}
-                className="flex-1 px-4 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 text-sm font-semibold rounded-xl transition-colors cursor-pointer disabled:opacity-50"
-              >
-                Cancelar
-              </button>
-              <button
-                type="button"
-                onClick={handleConfirmEstorno}
-                disabled={estornando}
-                className="flex-1 px-4 py-2 bg-amber-600 hover:bg-amber-700 text-white text-sm font-semibold rounded-xl transition-colors cursor-pointer flex items-center justify-center gap-1.5 disabled:opacity-50"
-              >
-                {estornando ? (
-                  <>
-                    <Loader2 className="w-4 h-4 animate-spin" />
-                    <span>Estornando...</span>
-                  </>
-                ) : (
-                  <>
-                    <Undo2 className="w-4 h-4" />
-                    <span>Confirmar Estorno</span>
-                  </>
-                )}
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
+      <ExpenseEstornoModal
+        despesa={confirmEstornoDespesa}
+        estornando={estornando}
+        onCancel={() => setConfirmEstornoDespesa(null)}
+        onConfirm={handleConfirmEstorno}
+        formatCurrency={formatCurrency}
+        formatDate={formatDate}
+      />
 
       {/* Modal Liquidar Despesa (estilo Superlógica) */}
       {liquidatingExpense && (
@@ -4620,142 +3556,13 @@ export const ExpenseListView: React.FC<ExpenseListViewProps> = ({
         />
       )}
 
-      {/* Diagnostics Modal */}
-      {showDiagnostics && (
-        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="bg-white rounded-2xl max-w-2xl w-full max-h-[90vh] flex flex-col shadow-2xl border border-slate-200 overflow-hidden animate-in fade-in zoom-in-95 duration-150">
-            {/* Modal Header */}
-            <div className="p-4 border-b border-slate-200 bg-slate-900 text-white flex items-center justify-between">
-              <div className="flex items-center gap-2">
-                <Terminal className="w-5 h-5 text-emerald-400" />
-                <div>
-                  <h3 className="text-sm font-bold">Diagnóstico da API Superlógica</h3>
-                  <p className="text-[11px] text-slate-400">Verificação de despesas liquidadas, pendentes e parâmetros da Edge Function</p>
-                </div>
-              </div>
-              <button
-                type="button"
-                onClick={() => setShowDiagnostics(false)}
-                className="text-slate-400 hover:text-white p-1 rounded-lg hover:bg-slate-800 transition-colors cursor-pointer"
-              >
-                <X className="w-5 h-5" />
-              </button>
-            </div>
-
-            {/* Modal Content */}
-            <div className="p-4 overflow-y-auto space-y-4 text-xs">
-              {/* Summary Stats */}
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
-                <div className="p-3 bg-slate-50 border border-slate-200 rounded-xl">
-                  <div className="text-slate-500 text-[10px] font-medium">Total em Memória</div>
-                  <div className="text-lg font-bold text-slate-900">{despesas.length}</div>
-                </div>
-                <div className="p-3 bg-amber-50 border border-amber-200 rounded-xl">
-                  <div className="text-amber-700 text-[10px] font-medium">A Pagar (Pendentes)</div>
-                  <div className="text-lg font-bold text-amber-900">{despesas.filter(d => !d.liquidada).length}</div>
-                </div>
-                <div className="p-3 bg-emerald-50 border border-emerald-200 rounded-xl">
-                  <div className="text-emerald-700 text-[10px] font-medium">Pagas (Liquidadas)</div>
-                  <div className="text-lg font-bold text-emerald-900">{despesas.filter(d => d.liquidada).length}</div>
-                </div>
-                <div className="p-3 bg-blue-50 border border-blue-200 rounded-xl">
-                  <div className="text-blue-700 text-[10px] font-medium">ID Condomínio Atual</div>
-                  <div className="text-lg font-bold text-blue-900">#{condominioId}</div>
-                </div>
-              </div>
-
-              {/* Edge Function Deployment Notice */}
-              <div className="p-3 bg-blue-50/70 border border-blue-200 rounded-xl text-blue-900 text-xs space-y-1.5">
-                <div className="font-semibold flex items-center gap-1.5 text-blue-950">
-                  <Info className="w-4 h-4 text-blue-600 shrink-0" />
-                  <span>Dica de Implementação no Supabase Edge Functions:</span>
-                </div>
-                <p className="text-[11px] text-blue-800 leading-relaxed">
-                  Para que a Edge Function do Supabase receba as despesas liquidadas, certifique-se de que a função foi implantada com os novos parâmetros:
-                </p>
-                <div className="p-2 bg-slate-900 text-slate-100 rounded-lg font-mono text-[11px] select-all">
-                  supabase functions deploy superlogica-proxy
-                </div>
-              </div>
-
-              {/* Action Buttons to test specific parameters */}
-              <div className="space-y-2">
-                <div className="font-semibold text-slate-800">Testar Requisição Imediata na API:</div>
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setShowDiagnostics(false);
-                      onRefresh({ comStatus: 'todas', fetchAllPages: true, forceRefresh: true });
-                    }}
-                    className="p-2.5 bg-slate-900 hover:bg-slate-800 text-white rounded-xl font-semibold flex items-center justify-center gap-1.5 cursor-pointer text-center"
-                  >
-                    <RefreshCw className="w-3.5 h-3.5" />
-                    <span>Buscar TODAS</span>
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setShowDiagnostics(false);
-                      onRefresh({ comStatus: 'liquidadas', filtrarpor: 'liquidacao', fetchAllPages: true, forceRefresh: true });
-                    }}
-                    className="p-2.5 bg-emerald-700 hover:bg-emerald-800 text-white rounded-xl font-semibold flex items-center justify-center gap-1.5 cursor-pointer text-center"
-                  >
-                    <CheckCircle2 className="w-3.5 h-3.5" />
-                    <span>Apenas LIQUIDADAS</span>
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setShowDiagnostics(false);
-                      onRefresh({ comStatus: 'pendentes', fetchAllPages: true, forceRefresh: true });
-                    }}
-                    className="p-2.5 bg-amber-600 hover:bg-amber-700 text-white rounded-xl font-semibold flex items-center justify-center gap-1.5 cursor-pointer text-center"
-                  >
-                    <Clock className="w-3.5 h-3.5" />
-                    <span>Apenas PENDENTES</span>
-                  </button>
-                </div>
-              </div>
-
-              {/* Current Expenses Sample in Memory */}
-              {despesas.length > 0 && (
-                <div className="space-y-1.5">
-                  <div className="font-semibold text-slate-800">Amostra dos Dados Recebidos (Primeiras 5 despesas):</div>
-                  <div className="bg-slate-900 text-emerald-400 p-3 rounded-xl font-mono text-[10px] max-h-48 overflow-y-auto whitespace-pre-wrap">
-                    {JSON.stringify(
-                      despesas.slice(0, 5).map(d => ({
-                        id: d.id,
-                        fornecedor: d.fornecedor,
-                        valor: d.valor,
-                        vencimento: d.vencimento,
-                        liquidada: d.liquidada,
-                        dataLiquidacao: d.dataLiquidacao,
-                        recorrente: d.recorrente,
-                      })),
-                      null,
-                      2
-                    )}
-                  </div>
-                </div>
-              )}
-            </div>
-
-            {/* Modal Footer */}
-            <div className="p-3 bg-slate-50 border-t border-slate-200 flex justify-end">
-              <button
-                type="button"
-                onClick={() => setShowDiagnostics(false)}
-                className="px-4 py-2 bg-slate-200 hover:bg-slate-300 text-slate-800 rounded-xl font-semibold text-xs transition-colors cursor-pointer"
-              >
-                Fechar
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
+      <ExpenseDiagnosticsModal
+        isOpen={showDiagnostics}
+        onClose={() => setShowDiagnostics(false)}
+        despesas={despesas}
+        condominioId={condominioId}
+        onRefresh={onRefresh}
+      />
     </div>
   );
 };

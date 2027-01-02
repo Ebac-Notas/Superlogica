@@ -58,388 +58,44 @@ import {
   EmptyState,
   SemanticStatus,
 } from './ui/DesignSystem';
+import { addMoney, sumMoney } from '../lib/money';
+import {
+  AuditLiquidationModalState,
+  BatchMarkLiquidatedEntry,
+  BatchMarkMatchedEntry,
+  BatchMarkMultipleEntry,
+  BatchMarkNotFoundEntry,
+  BatchMarkSummary,
+  CondoGroup,
+  LiquidationResultEntry,
+  MONTHS_PT_LIST,
+  OverdueScopeMode,
+  computeFinalValor,
+  formatCurrency,
+  formatDateWeekday,
+  formatIsoToBr,
+  formatMoneyPlain,
+  getDefaultOverdueMonthYear,
+  getTodayLocalIso,
+  isEncargoGovernamental,
+  parseExcelBatchLines,
+  parseMoney,
+  resolveCondominioByCode,
+  shiftIsoDate,
+} from './dailyLiquidation/dailyLiquidationHelpers';
+import {
+  AuditLiquidationModal,
+  BatchMarkModal,
+  DailyBulkDeleteModal,
+  DailySingleDeleteModal,
+  IndeterminateCheckbox,
+} from './dailyLiquidation/DailyLiquidationModals';
 
 interface DailyLiquidationViewProps {
   sessionToken: string;
   condominios: CondominioItem[];
   onDataMutated?: (affectedCondominioIds: string[]) => void;
 }
-
-interface CondoGroup {
-  idCondominio: string;
-  condominioNome: string;
-  items: LiquidacaoDiariaItem[];
-  atrasadasCount: number;
-}
-
-interface LiquidationResultEntry {
-  item: LiquidacaoDiariaItem;
-  valorLiquidado: number;
-  error?: string;
-}
-
-interface AuditLiquidationModalState {
-  isOpen: boolean;
-  dataLiquidacao: string;
-  snapshotItems: LiquidacaoDiariaItem[];
-  includedUids: Set<string>;
-  overrides: Record<string, LiquidacaoDiariaOverride>;
-  expandedOverrideUids: Set<string>;
-  status: 'review' | 'running' | 'done';
-  progress: {
-    current: number;
-    total: number;
-    currentLabel: string;
-  };
-  succeeded: LiquidationResultEntry[];
-  blocked: LiquidationResultEntry[];
-  failed: LiquidationResultEntry[];
-}
-
-interface BatchMarkParsedLine {
-  lineNumber: number;
-  rawCode: string;
-  normalizedCode: string;
-  valor: number;
-  valorCents: number;
-}
-
-interface BatchMarkMatchedEntry {
-  rawCode: string;
-  valor: number;
-  item: LiquidacaoDiariaItem;
-  alreadySelected: boolean;
-}
-
-interface BatchMarkMultipleEntry {
-  key: string;
-  rawCode: string;
-  condominioNome: string;
-  valor: number;
-  pastedCount: number;
-  candidates: LiquidacaoDiariaItem[];
-}
-
-interface BatchMarkLiquidatedEntry {
-  key: string;
-  rawCode: string;
-  condominioNome: string;
-  valor: number;
-  fornecedor: string;
-  dataLiquidacao?: string;
-  count: number;
-}
-
-interface BatchMarkNotFoundEntry {
-  key: string;
-  rawCode: string;
-  condominioNome?: string;
-  valor?: number;
-  rawLine?: string;
-  reason: string;
-  count: number;
-}
-
-interface BatchMarkSummary {
-  totalLines: number;
-  matched: BatchMarkMatchedEntry[];
-  multiple: BatchMarkMultipleEntry[];
-  alreadyLiquidated: BatchMarkLiquidatedEntry[];
-  notFound: BatchMarkNotFoundEntry[];
-}
-
-const parsePastedMoney = (raw: string): number | null => {
-  const cleaned = (raw || '')
-    .replace(/R\$/gi, '')
-    .replace(/[\s\u00A0]/g, '')
-    .trim();
-  if (!cleaned || !/^-?[\d.,]+$/.test(cleaned)) return null;
-
-  let normalized = cleaned;
-  const hasComma = cleaned.includes(',');
-  const hasDot = cleaned.includes('.');
-
-  if (hasComma && hasDot) {
-    if (cleaned.lastIndexOf(',') > cleaned.lastIndexOf('.')) {
-      normalized = cleaned.replace(/\./g, '').replace(',', '.');
-    } else {
-      normalized = cleaned.replace(/,/g, '');
-    }
-  } else if (hasComma) {
-    normalized = cleaned.replace(',', '.');
-  } else if (hasDot) {
-    const parts = cleaned.split('.');
-    if (parts.length === 2 && parts[1].length >= 1 && parts[1].length <= 2) {
-      normalized = cleaned;
-    } else {
-      normalized = cleaned.replace(/\./g, '');
-    }
-  }
-
-  const num = parseFloat(normalized);
-  if (!Number.isFinite(num) || num <= 0) return null;
-  return Math.round((num + Number.EPSILON) * 100) / 100;
-};
-
-const normalizeCondoCode = (raw: string): string => {
-  const trimmed = (raw || '').trim();
-  const digits = trimmed.replace(/\D/g, '');
-  if (!digits) return trimmed.toUpperCase();
-  return digits.length <= 3 ? digits.padStart(3, '0') : digits;
-};
-
-const parseExcelBatchLines = (
-  rawText: string
-): {
-  valid: BatchMarkParsedLine[];
-  invalid: Array<{ lineNumber: number; rawLine: string; reason: string }>;
-} => {
-  const rawLines = (rawText || '').split(/\r?\n/);
-  const valid: BatchMarkParsedLine[] = [];
-  const invalid: Array<{ lineNumber: number; rawLine: string; reason: string }> = [];
-
-  rawLines.forEach((rawLine, idx) => {
-    const trimmed = rawLine.trim();
-    if (!trimmed) return;
-
-    let col1 = '';
-    let col2 = '';
-
-    if (trimmed.includes('\t')) {
-      const parts = rawLine
-        .split('\t')
-        .map((p) => p.trim())
-        .filter((p) => p !== '');
-      col1 = parts[0] || '';
-      col2 = parts[1] || '';
-    } else if (trimmed.includes(';')) {
-      const parts = trimmed
-        .split(';')
-        .map((p) => p.trim())
-        .filter((p) => p !== '');
-      col1 = parts[0] || '';
-      col2 = parts[1] || '';
-    } else {
-      const m = trimmed.match(/^(\S+)\s+(.+)$/);
-      if (m) {
-        col1 = m[1].trim();
-        col2 = m[2].trim();
-      }
-    }
-
-    const valor = parsePastedMoney(col2);
-    const hasDigitsInCode = /\d/.test(col1);
-
-    // Ignora eventual linha de cabeçalho colada do Excel (ex: "Condomínio\tValor")
-    if (valid.length === 0 && !hasDigitsInCode && valor === null) {
-      return;
-    }
-
-    if (!col1 || !hasDigitsInCode) {
-      invalid.push({
-        lineNumber: idx + 1,
-        rawLine: trimmed,
-        reason: 'Código do condomínio não identificado na linha.',
-      });
-      return;
-    }
-
-    if (valor === null) {
-      invalid.push({
-        lineNumber: idx + 1,
-        rawLine: trimmed,
-        reason: 'Valor monetário inválido ou ausente.',
-      });
-      return;
-    }
-
-    valid.push({
-      lineNumber: idx + 1,
-      rawCode: col1,
-      normalizedCode: normalizeCondoCode(col1),
-      valor,
-      valorCents: Math.round(valor * 100),
-    });
-  });
-
-  return { valid, invalid };
-};
-
-const resolveCondominioByCode = (
-  rawCode: string,
-  condos: CondominioItem[]
-): CondominioItem | null => {
-  const digits = (rawCode || '').replace(/\D/g, '');
-  if (!digits) return null;
-  const code3 = digits.length <= 3 ? digits.padStart(3, '0') : digits;
-  const numVal = Number(digits);
-
-  // 1. Prioridade: código de 3 dígitos no início do nome/fantasia (ex: "009 Condomínio...")
-  for (const c of condos) {
-    const cCode3 = extractCondominioCode3(c);
-    if (cCode3 && (cCode3 === code3 || Number(cCode3) === numVal)) {
-      return c;
-    }
-    const prefixMatch = (c.nome || '').trim().match(/^(\d+)(?=\D|$)/);
-    if (prefixMatch && Number(prefixMatch[1]) === numVal) {
-      return c;
-    }
-  }
-
-  // 2. Fallback: ID interno do condomínio na Superlógica
-  for (const c of condos) {
-    const idDigits = String(c.id || '').replace(/\D/g, '');
-    if (idDigits && (idDigits === digits || Number(idDigits) === numVal)) {
-      return c;
-    }
-  }
-
-  return null;
-};
-
-const getTodayLocalIso = (): string => {
-  const now = new Date();
-  const y = now.getFullYear();
-  const m = String(now.getMonth() + 1).padStart(2, '0');
-  const d = String(now.getDate()).padStart(2, '0');
-  return `${y}-${m}-${d}`;
-};
-
-const shiftIsoDate = (isoDate: string, deltaDays: number): string => {
-  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(isoDate || '').trim());
-  const d = m ? new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3])) : new Date();
-  d.setDate(d.getDate() + deltaDays);
-  const y = d.getFullYear();
-  const mo = String(d.getMonth() + 1).padStart(2, '0');
-  const day = String(d.getDate()).padStart(2, '0');
-  return `${y}-${mo}-${day}`;
-};
-
-const MONTHS_PT_LIST = [
-  { value: 1, label: 'Janeiro' },
-  { value: 2, label: 'Fevereiro' },
-  { value: 3, label: 'Março' },
-  { value: 4, label: 'Abril' },
-  { value: 5, label: 'Maio' },
-  { value: 6, label: 'Junho' },
-  { value: 7, label: 'Julho' },
-  { value: 8, label: 'Agosto' },
-  { value: 9, label: 'Setembro' },
-  { value: 10, label: 'Outubro' },
-  { value: 11, label: 'Novembro' },
-  { value: 12, label: 'Dezembro' },
-];
-
-type OverdueScopeMode = 'month' | 'year' | 'days';
-
-const getDefaultOverdueMonthYear = (dayWindowStartIso: string): { year: number; month: number } => {
-  const maxOverdueEnd = shiftIsoDate(dayWindowStartIso, -1);
-  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(maxOverdueEnd);
-  if (m) {
-    return { year: Number(m[1]), month: Number(m[2]) };
-  }
-  const now = new Date();
-  return { year: now.getFullYear(), month: now.getMonth() + 1 };
-};
-
-const formatIsoToBr = (isoDate: string): string => {
-  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(isoDate || '').trim());
-  if (!m) return isoDate || '—';
-  return `${m[3]}/${m[2]}/${m[1]}`;
-};
-
-const formatDateWeekday = (isoDate: string): string => {
-  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(isoDate || '').trim());
-  if (!m) return '';
-  const d = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
-  const weekday = new Intl.DateTimeFormat('pt-BR', { weekday: 'long' }).format(d);
-  return weekday.charAt(0).toUpperCase() + weekday.slice(1);
-};
-
-const formatCurrency = (val: number) =>
-  new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' }).format(val || 0);
-
-const formatMoneyPlain = (val: number): string =>
-  new Intl.NumberFormat('pt-BR', {
-    minimumFractionDigits: 2,
-    maximumFractionDigits: 2,
-  }).format(Number.isFinite(val) ? val : 0);
-
-const parseMoney = (val: string): number => {
-  const rawTrim = (val || '').trim().replace(/\s/g, '');
-  if (!rawTrim) return 0;
-  if (!rawTrim.includes(',') && /^\d+(\.\d{1,2})?$/.test(rawTrim)) {
-    const n = parseFloat(rawTrim);
-    return Number.isFinite(n) ? Math.max(0, n) : 0;
-  }
-  const normalized = rawTrim.replace(/\./g, '').replace(',', '.');
-  const num = parseFloat(normalized);
-  return Number.isFinite(num) ? Math.max(0, num) : 0;
-};
-
-const roundMoney = (val: number) => Math.round((val + Number.EPSILON) * 100) / 100;
-
-const computeFinalValor = (
-  item: LiquidacaoDiariaItem,
-  override?: LiquidacaoDiariaOverride
-): number => {
-  const base = item.valorOriginal ?? item.valor ?? 0;
-  const desconto = override?.valorDesconto ?? item.valorDesconto ?? 0;
-  const juros = override?.valorJuros ?? item.valorJuros ?? 0;
-  const multa = override?.valorMulta ?? item.valorMulta ?? 0;
-  return roundMoney(Math.max(0, base - desconto + juros + multa));
-};
-
-const hasAnyOverride = (override?: LiquidacaoDiariaOverride): boolean => {
-  if (!override) return false;
-  return (
-    (override.valorDesconto !== undefined && override.valorDesconto > 0) ||
-    (override.valorJuros !== undefined && override.valorJuros > 0) ||
-    (override.valorMulta !== undefined && override.valorMulta > 0) ||
-    override.idContaBancaria !== undefined ||
-    override.formaPagamento !== undefined ||
-    (override.numeroCheque !== undefined && override.numeroCheque.trim() !== '')
-  );
-};
-
-const isEncargoGovernamental = (fornecedor: string): boolean => {
-  const norm = normalizeSearchText(fornecedor);
-  return (
-    norm.includes('governo do distrito federal') ||
-    norm.includes('ministerio da fazenda')
-  );
-};
-
-const IndeterminateCheckbox: React.FC<{
-  checked: boolean;
-  indeterminate?: boolean;
-  disabled?: boolean;
-  title?: string;
-  onChange: () => void;
-  ariaLabel: string;
-}> = ({ checked, indeterminate = false, disabled = false, title, onChange, ariaLabel }) => {
-  const ref = useRef<HTMLInputElement>(null);
-  useEffect(() => {
-    if (ref.current) {
-      ref.current.indeterminate = indeterminate;
-    }
-  }, [indeterminate]);
-
-  return (
-    <input
-      ref={ref}
-      type="checkbox"
-      checked={checked}
-      disabled={disabled}
-      title={title}
-      onChange={onChange}
-      aria-label={ariaLabel}
-      className={`w-4 h-4 rounded border-slate-300 text-blue-600 focus:ring-2 focus:ring-blue-500/40 ${
-        disabled ? 'opacity-40 cursor-not-allowed' : 'cursor-pointer'
-      }`}
-    />
-  );
-};
 
 export const DailyLiquidationView: React.FC<DailyLiquidationViewProps> = ({
   sessionToken,
@@ -825,13 +481,25 @@ export const DailyLiquidationView: React.FC<DailyLiquidationViewProps> = ({
     );
   }, [displayedItems]);
 
+  const DAILY_GROUPS_BATCH_SIZE = 20;
+  const [visibleGroupCount, setVisibleGroupCount] = useState<number>(DAILY_GROUPS_BATCH_SIZE);
+
+  useEffect(() => {
+    setVisibleGroupCount(DAILY_GROUPS_BATCH_SIZE);
+  }, [searchQuery, filterCondominioId, filterFormaPagamento, omitEncargos, selectedDate, includeOverdue]);
+
+  const visibleCondoGroups = useMemo(
+    () => condoGroups.slice(0, visibleGroupCount),
+    [condoGroups, visibleGroupCount]
+  );
+
   // Resumo compacto do topo
   const summaryStats = useMemo(() => {
     let valorTotal = 0;
     let atrasadas = 0;
     const condos = new Set<string>();
     for (const it of displayedItems) {
-      valorTotal = roundMoney(valorTotal + (it.valor || 0));
+      valorTotal = addMoney(valorTotal, it.valor || 0);
       if (it.isAtrasada) atrasadas += 1;
       condos.add(it.idCondominio);
     }
@@ -859,7 +527,7 @@ export const DailyLiquidationView: React.FC<DailyLiquidationViewProps> = ({
   );
 
   const selectedTotalValue = useMemo(
-    () => roundMoney(selectedItems.reduce((acc, it) => acc + (it.valor || 0), 0)),
+    () => sumMoney(selectedItems.map((it) => it.valor || 0)),
     [selectedItems]
   );
 
@@ -1608,17 +1276,14 @@ export const DailyLiquidationView: React.FC<DailyLiquidationViewProps> = ({
 
   const modalIncludedTotalValor = useMemo(
     () =>
-      roundMoney(
-        modalIncludedItems.reduce(
-          (acc, it) => acc + computeFinalValor(it, auditModal.overrides[it.uid]),
-          0
-        )
+      sumMoney(
+        modalIncludedItems.map((it) => computeFinalValor(it, auditModal.overrides[it.uid]))
       ),
     [modalIncludedItems, auditModal.overrides]
   );
 
   const doneTotalLiquidado = useMemo(
-    () => roundMoney(auditModal.succeeded.reduce((acc, s) => acc + s.valorLiquidado, 0)),
+    () => sumMoney(auditModal.succeeded.map((s) => s.valorLiquidado)),
     [auditModal.succeeded]
   );
 
@@ -2282,7 +1947,7 @@ export const DailyLiquidationView: React.FC<DailyLiquidationViewProps> = ({
                 </tr>
               </thead>
               <tbody className="text-xs">
-                {condoGroups.map((group) => (
+                {visibleCondoGroups.map((group) => (
                   <React.Fragment key={group.idCondominio}>
                     {/* Cabeçalho do Condomínio */}
                     <tr className="bg-slate-100/90 border-y border-slate-200">
@@ -2512,6 +2177,39 @@ export const DailyLiquidationView: React.FC<DailyLiquidationViewProps> = ({
                 ))}
               </tbody>
             </table>
+            {condoGroups.length > visibleCondoGroups.length && (
+              <div className="px-4 py-3 bg-slate-50/90 border-t border-slate-200 flex flex-wrap items-center justify-between gap-2.5 text-xs">
+                <span className="text-slate-600 tabular-nums">
+                  Exibindo{' '}
+                  <strong className="font-semibold text-slate-800">
+                    {visibleCondoGroups.length}
+                  </strong>{' '}
+                  de{' '}
+                  <strong className="font-semibold text-slate-800">
+                    {condoGroups.length}
+                  </strong>{' '}
+                  condomínios ({displayedItems.length} despesas no total filtrado)
+                </span>
+                <div className="inline-flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setVisibleGroupCount((prev) => prev + DAILY_GROUPS_BATCH_SIZE)
+                    }
+                    className="px-3 py-1.5 text-xs font-semibold text-blue-700 bg-blue-50 hover:bg-blue-100 border border-blue-200 rounded-lg transition-colors cursor-pointer"
+                  >
+                    Mostrar +{Math.min(DAILY_GROUPS_BATCH_SIZE, condoGroups.length - visibleCondoGroups.length)} condomínios
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setVisibleGroupCount(condoGroups.length)}
+                    className="px-3 py-1.5 text-xs font-medium text-slate-700 bg-white hover:bg-slate-100 border border-slate-200 rounded-lg transition-colors cursor-pointer"
+                  >
+                    Exibir todos
+                  </button>
+                </div>
+              </div>
+            )}
           </div>
         )}
 
@@ -2588,1078 +2286,69 @@ export const DailyLiquidationView: React.FC<DailyLiquidationViewProps> = ({
       )}
 
       {/* Modal de Auditoria e Liquidação em Lote (3 Fases — Execução 1 a 1) */}
-      {auditModal.isOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
-          <div
-            className="fixed inset-0 bg-slate-950/55 backdrop-blur-2xs"
-            onClick={closeAuditModal}
-          />
-          <div
-            role="dialog"
-            aria-modal="true"
-            aria-labelledby="daily-liq-modal-title"
-            className="relative z-10 w-full max-w-3xl bg-white rounded-2xl shadow-2xl border border-slate-200 flex flex-col max-h-[90vh] overflow-hidden"
-          >
-            {/* Header do Modal */}
-            <div className="px-5 py-4 border-b border-slate-100 flex items-start justify-between gap-3">
-              <div className="min-w-0">
-                <h2
-                  id="daily-liq-modal-title"
-                  className="text-base font-bold text-slate-900 flex items-center gap-2"
-                >
-                  <ShieldCheck className="w-4 h-4 text-blue-600 shrink-0" />
-                  <span>Auditoria de Liquidação em Lote</span>
-                </h2>
-                <p className="text-xs text-slate-500 mt-0.5">
-                  Confira a data de pagamento, os valores e os condomínios antes de confirmar a baixa
-                  individual na Superlógica.
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={closeAuditModal}
-                disabled={auditModal.status === 'running'}
-                className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100 disabled:opacity-40 cursor-pointer disabled:cursor-not-allowed"
-                aria-label="Fechar modal"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
+      <AuditLiquidationModal
+        auditModal={auditModal}
+        modalIncludedItems={modalIncludedItems}
+        modalIncludedCondosCount={modalIncludedCondosCount}
+        modalIncludedTotalValor={modalIncludedTotalValor}
+        doneTotalLiquidado={doneTotalLiquidado}
+        bankAccountsByCondo={bankAccountsByCondo}
+        loadingBankCondos={loadingBankCondos}
+        moneyInputs={moneyInputs}
+        onClose={closeAuditModal}
+        onChangeDataLiquidacao={(isoDate) =>
+          setAuditModal((prev) => ({
+            ...prev,
+            dataLiquidacao: isoDate,
+          }))
+        }
+        onToggleItemIncluded={toggleModalItemIncluded}
+        onToggleItemAdjust={toggleModalItemAdjust}
+        onMoneyInputChange={handleMoneyInputChange}
+        onUpdateItemOverride={updateModalItemOverride}
+        onConfirmBatchLiquidation={handleConfirmBatchLiquidation}
+      />
 
-            {/* Corpo do Modal */}
-            <div className="flex-1 overflow-y-auto p-5 space-y-4">
-              {/* FASE 1: REVISÃO EXPLÍCITA + DATA EDITÁVEL + AJUSTE OPCIONAL POR ITEM */}
-              {auditModal.status === 'review' && (
-                <>
-                  <div className="grid grid-cols-1 sm:grid-cols-12 gap-3 items-stretch">
-                    <div className="sm:col-span-4 rounded-xl border border-slate-200 bg-slate-50 p-3">
-                      <label
-                        htmlFor="batch-liq-date"
-                        className="block text-[11px] font-semibold text-slate-600 mb-1.5"
-                      >
-                        Data de Liquidação (Superlógica)
-                      </label>
-                      <input
-                        id="batch-liq-date"
-                        type="date"
-                        value={auditModal.dataLiquidacao}
-                        onChange={(e) => {
-                          if (e.target.value) {
-                            setAuditModal((prev) => ({
-                              ...prev,
-                              dataLiquidacao: e.target.value,
-                            }));
-                          }
-                        }}
-                        className="w-full px-2.5 py-1.5 text-xs font-semibold text-slate-900 bg-white border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500 tabular-nums"
-                      />
-                    </div>
-
-                    <div className="sm:col-span-8 rounded-xl border border-slate-200 bg-slate-50 p-3 text-xs space-y-1 flex flex-col justify-center">
-                      <p className="font-semibold text-slate-900 tabular-nums">
-                        Resumo da baixa: {modalIncludedItems.length}{' '}
-                        {modalIncludedItems.length === 1 ? 'despesa' : 'despesas'} em{' '}
-                        {modalIncludedCondosCount}{' '}
-                        {modalIncludedCondosCount === 1 ? 'condomínio' : 'condomínios'} · Total{' '}
-                        <span className="font-mono text-blue-700">
-                          {formatCurrency(modalIncludedTotalValor)}
-                        </span>
-                      </p>
-                      <p className="text-[11px] text-slate-500">
-                        Cada despesa será pré-verificada na Superlógica (Condomínio + ID + Fornecedor
-                        + Status Pendente) e liquidada individualmente. Use{' '}
-                        <strong>Ajustar</strong> em qualquer linha para editar desconto, juros, multa
-                        ou conta bancária.
-                      </p>
-                    </div>
-                  </div>
-
-                  <div className="border border-slate-200 rounded-xl overflow-hidden">
-                    <div className="bg-slate-50 px-3.5 py-2 border-b border-slate-200 flex items-center justify-between text-[11px] font-semibold text-slate-500">
-                      <span>
-                        Itens incluídos nesta baixa ({modalIncludedItems.length} de{' '}
-                        {auditModal.snapshotItems.length})
-                      </span>
-                      <span>Valor Final</span>
-                    </div>
-
-                    <div className="divide-y divide-slate-100 max-h-[340px] overflow-y-auto">
-                      {auditModal.snapshotItems.map((item) => {
-                        const included = auditModal.includedUids.has(item.uid);
-                        const ov = auditModal.overrides[item.uid];
-                        const expanded = auditModal.expandedOverrideUids.has(item.uid);
-                        const valorFinal = computeFinalValor(item, ov);
-                        const adjusted = hasAnyOverride(ov);
-                        const condoBanks = bankAccountsByCondo[item.idCondominio] || [];
-                        const loadingBanks = Boolean(loadingBankCondos[item.idCondominio]);
-                        const currentBankId = ov?.idContaBancaria ?? item.idContaBancaria ?? '';
-                        const currentForma = ov?.formaPagamento ?? item.formaPagamento ?? '0';
-                        const currentCheque = ov?.numeroCheque ?? item.numeroCheque ?? '';
-                        const hasBankInList =
-                          !currentBankId || condoBanks.some((cb) => cb.id === currentBankId);
-
-                        return (
-                          <div
-                            key={item.uid}
-                            className={`transition-colors ${
-                              included ? 'bg-white' : 'bg-slate-50/70 opacity-55'
-                            }`}
-                          >
-                            <div className="px-3.5 py-2.5 flex items-start justify-between gap-3 text-xs">
-                              <div className="flex items-start gap-2.5 min-w-0 flex-1">
-                                <input
-                                  type="checkbox"
-                                  checked={included}
-                                  onChange={() => toggleModalItemIncluded(item.uid)}
-                                  className="mt-0.5 w-4 h-4 rounded border-slate-300 text-blue-600 focus:ring-2 focus:ring-blue-500/40 cursor-pointer shrink-0"
-                                />
-                                <div className="min-w-0 flex-1">
-                                  <div className="font-semibold text-slate-900 truncate">
-                                    {item.fornecedor}
-                                  </div>
-                                  <div className="text-[11px] text-slate-500 tabular-nums truncate">
-                                    Cond. #{item.idCondominio} · {item.condominioNome}
-                                  </div>
-                                  <div className="text-[11px] text-slate-400 tabular-nums flex flex-wrap items-center gap-x-1.5">
-                                    <span>
-                                      {item.idDespesa ? `Despesa #${item.idDespesa}` : ''}
-                                      {item.idDespesa && item.idParcela ? ' · ' : ''}
-                                      {item.idParcela ? `Parc. #${item.idParcela}` : ''}
-                                    </span>
-                                    <span aria-hidden="true">·</span>
-                                    <span>Venc. {formatIsoToBr(item.vencimento)}</span>
-                                    {adjusted && (
-                                      <>
-                                        <span aria-hidden="true">·</span>
-                                        <span className="text-blue-700 font-semibold">
-                                          Valores/conta ajustados
-                                        </span>
-                                      </>
-                                    )}
-                                  </div>
-                                </div>
-                              </div>
-
-                              <div className="flex items-center gap-2.5 shrink-0">
-                                <button
-                                  type="button"
-                                  onClick={() => toggleModalItemAdjust(item)}
-                                  className={`px-2 py-1 text-[11px] font-medium rounded-md border inline-flex items-center gap-1 transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
-                                    expanded || adjusted
-                                      ? 'border-blue-200 bg-blue-50 text-blue-700'
-                                      : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
-                                  }`}
-                                >
-                                  <SlidersHorizontal className="w-3 h-3" />
-                                  <span>{expanded ? 'Ocultar' : 'Ajustar'}</span>
-                                </button>
-                                <div className="text-right font-mono tabular-nums font-semibold text-slate-900 min-w-[88px]">
-                                  {formatCurrency(valorFinal)}
-                                </div>
-                              </div>
-                            </div>
-
-                            {/* Painel Opcional de Edição (Desconto / Juros / Multa / Forma / Conta / Cheque) */}
-                            {expanded && (
-                              <div className="px-10 pb-3 pt-1">
-                                <div className="p-3 rounded-lg bg-slate-50 border border-slate-200 space-y-2.5">
-                                  <div className="grid grid-cols-3 gap-2.5">
-                                    <div>
-                                      <label className="block text-[11px] font-medium text-emerald-700 mb-1">
-                                        Desconto (-)
-                                      </label>
-                                      <input
-                                        type="text"
-                                        inputMode="decimal"
-                                        value={moneyInputs[item.uid]?.desconto ?? ''}
-                                        onChange={(e) =>
-                                          handleMoneyInputChange(item.uid, 'desconto', e.target.value)
-                                        }
-                                        placeholder="0,00"
-                                        className="w-full px-2 py-1.5 text-xs font-mono tabular-nums bg-white border border-slate-200 rounded-md focus:outline-none focus:ring-2 focus:ring-emerald-500/40"
-                                      />
-                                    </div>
-                                    <div>
-                                      <label className="block text-[11px] font-medium text-amber-700 mb-1">
-                                        Juros (+)
-                                      </label>
-                                      <input
-                                        type="text"
-                                        inputMode="decimal"
-                                        value={moneyInputs[item.uid]?.juros ?? ''}
-                                        onChange={(e) =>
-                                          handleMoneyInputChange(item.uid, 'juros', e.target.value)
-                                        }
-                                        placeholder="0,00"
-                                        className="w-full px-2 py-1.5 text-xs font-mono tabular-nums bg-white border border-slate-200 rounded-md focus:outline-none focus:ring-2 focus:ring-amber-500/40"
-                                      />
-                                    </div>
-                                    <div>
-                                      <label className="block text-[11px] font-medium text-rose-700 mb-1">
-                                        Multa (+)
-                                      </label>
-                                      <input
-                                        type="text"
-                                        inputMode="decimal"
-                                        value={moneyInputs[item.uid]?.multa ?? ''}
-                                        onChange={(e) =>
-                                          handleMoneyInputChange(item.uid, 'multa', e.target.value)
-                                        }
-                                        placeholder="0,00"
-                                        className="w-full px-2 py-1.5 text-xs font-mono tabular-nums bg-white border border-slate-200 rounded-md focus:outline-none focus:ring-2 focus:ring-rose-500/40"
-                                      />
-                                    </div>
-                                  </div>
-
-                                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
-                                    <div>
-                                      <label className="block text-[11px] font-medium text-slate-600 mb-1">
-                                        Forma de pagamento
-                                      </label>
-                                      <select
-                                        value={currentForma}
-                                        onChange={(e) =>
-                                          updateModalItemOverride(item.uid, {
-                                            formaPagamento: e.target.value,
-                                          })
-                                        }
-                                        className="w-full px-2 py-1.5 text-xs bg-white border border-slate-200 rounded-md focus:outline-none focus:ring-2 focus:ring-blue-500/40"
-                                      >
-                                        {FORMAS_PAGAMENTO.map((fp) => (
-                                          <option key={fp.id} value={fp.id}>
-                                            {fp.nome.replace(/^\d+\s*-\s*/, '')}
-                                          </option>
-                                        ))}
-                                      </select>
-                                    </div>
-
-                                    <div>
-                                      <label className="block text-[11px] font-medium text-slate-600 mb-1">
-                                        Conta bancária
-                                      </label>
-                                      <select
-                                        value={currentBankId}
-                                        disabled={loadingBanks}
-                                        onChange={(e) =>
-                                          updateModalItemOverride(item.uid, {
-                                            idContaBancaria: e.target.value,
-                                          })
-                                        }
-                                        className="w-full px-2 py-1.5 text-xs bg-white border border-slate-200 rounded-md focus:outline-none focus:ring-2 focus:ring-blue-500/40 disabled:bg-slate-100"
-                                      >
-                                        {loadingBanks && condoBanks.length === 0 ? (
-                                          <option value={currentBankId}>Carregando contas...</option>
-                                        ) : (
-                                          <>
-                                            {!currentBankId && (
-                                              <option value="">Conta vinculada (padrão)</option>
-                                            )}
-                                            {!hasBankInList && currentBankId && (
-                                              <option value={currentBankId}>
-                                                {item.descricaoContaBancaria ||
-                                                  `Conta #${currentBankId}`}
-                                              </option>
-                                            )}
-                                            {condoBanks.map((cb) => (
-                                              <option key={cb.id} value={cb.id}>
-                                                {cb.descricao || `Conta #${cb.id}`}
-                                              </option>
-                                            ))}
-                                          </>
-                                        )}
-                                      </select>
-                                    </div>
-
-                                    <div>
-                                      <label className="block text-[11px] font-medium text-slate-600 mb-1">
-                                        Nº Cheque (opcional)
-                                      </label>
-                                      <input
-                                        type="text"
-                                        value={currentCheque}
-                                        onChange={(e) =>
-                                          updateModalItemOverride(item.uid, {
-                                            numeroCheque: e.target.value,
-                                          })
-                                        }
-                                        placeholder="—"
-                                        className="w-full px-2 py-1.5 text-xs bg-white border border-slate-200 rounded-md focus:outline-none focus:ring-2 focus:ring-blue-500/40"
-                                      />
-                                    </div>
-                                  </div>
-                                </div>
-                              </div>
-                            )}
-                          </div>
-                        );
-                      })}
-                    </div>
-                  </div>
-                </>
-              )}
-
-              {/* FASE 2: EXECUÇÃO SEQUENCIAL (1 A 1) */}
-              {auditModal.status === 'running' && (
-                <div className="py-6 space-y-4">
-                  <div className="flex items-center justify-between text-xs">
-                    <span className="font-semibold text-slate-900 inline-flex items-center gap-2">
-                      <Loader2 className="w-4 h-4 animate-spin text-blue-600" />
-                      <span className="tabular-nums">
-                        Liquidando {auditModal.progress.current} de {auditModal.progress.total}...
-                      </span>
-                    </span>
-                    <span className="text-slate-500 tabular-nums">
-                      {auditModal.progress.total > 0
-                        ? Math.round(
-                            (auditModal.progress.current / auditModal.progress.total) * 100
-                          )
-                        : 0}
-                      %
-                    </span>
-                  </div>
-
-                  <div className="w-full h-2 bg-slate-100 rounded-full overflow-hidden">
-                    <div
-                      className="h-full bg-blue-600 transition-all duration-150"
-                      style={{
-                        width: `${
-                          auditModal.progress.total > 0
-                            ? Math.round(
-                                (auditModal.progress.current / auditModal.progress.total) * 100
-                              )
-                            : 0
-                        }%`,
-                      }}
-                    />
-                  </div>
-
-                  <p className="text-xs text-slate-600 truncate">
-                    Validando e baixando: <strong>{auditModal.progress.currentLabel}</strong>
-                  </p>
-                  <p className="text-[11px] text-slate-400">
-                    Aguarde a conclusão. Cada despesa é pré-verificada e liquidada individualmente na
-                    Superlógica com data {formatIsoToBr(auditModal.dataLiquidacao)}.
-                  </p>
-                </div>
-              )}
-
-              {/* FASE 3: RELATÓRIO AUDITÁVEL PÓS-EXECUÇÃO */}
-              {auditModal.status === 'done' && (() => {
-                const hasBlocked = auditModal.blocked.length > 0;
-                const hasFailed = auditModal.failed.length > 0;
-                const summaryCols =
-                  1 + (hasBlocked ? 1 : 0) + (hasFailed ? 1 : 0);
-                const gridClass =
-                  summaryCols === 3
-                    ? 'grid-cols-3'
-                    : summaryCols === 2
-                    ? 'grid-cols-2'
-                    : 'grid-cols-1';
-
-                return (
-                <div className="space-y-4">
-                  <div className={`grid ${gridClass} gap-3 text-center`}>
-                    <div className="rounded-xl border border-emerald-200 bg-emerald-50/70 p-3">
-                      <div className="text-lg font-bold text-emerald-700 tabular-nums">
-                        {auditModal.succeeded.length}
-                      </div>
-                      <div className="text-[11px] font-medium text-emerald-800">
-                        {auditModal.succeeded.length === 1 ? 'Liquidada' : 'Liquidadas'}
-                      </div>
-                    </div>
-                    {hasBlocked && (
-                      <div className="rounded-xl border border-amber-200 bg-amber-50/70 p-3">
-                        <div className="text-lg font-bold text-amber-700 tabular-nums">
-                          {auditModal.blocked.length}
-                        </div>
-                        <div className="text-[11px] font-medium text-amber-800">
-                          Bloqueadas (Segurança)
-                        </div>
-                      </div>
-                    )}
-                    {hasFailed && (
-                      <div className="rounded-xl border border-rose-200 bg-rose-50/70 p-3">
-                        <div className="text-lg font-bold text-rose-700 tabular-nums">
-                          {auditModal.failed.length}
-                        </div>
-                        <div className="text-[11px] font-medium text-rose-800">Falhas da API</div>
-                      </div>
-                    )}
-                  </div>
-
-                  {auditModal.blocked.length > 0 && (
-                    <div className="border border-amber-200 rounded-xl overflow-hidden">
-                      <div className="px-3.5 py-2 bg-amber-50 text-xs font-semibold text-amber-900 flex items-center gap-1.5">
-                        <ShieldAlert className="w-3.5 h-3.5" />
-                        <span>Bloqueadas pela pré-verificação (nenhuma baixa enviada)</span>
-                      </div>
-                      <div className="divide-y divide-amber-100 max-h-40 overflow-y-auto text-xs bg-white">
-                        {auditModal.blocked.map((entry) => (
-                          <div key={entry.item.uid} className="px-3.5 py-2 space-y-0.5">
-                            <div className="font-semibold text-slate-900">
-                              {entry.item.fornecedor} · Cond. #{entry.item.idCondominio} ·{' '}
-                              {formatCurrency(entry.valorLiquidado)}
-                            </div>
-                            <div className="text-[11px] text-amber-800">{entry.error}</div>
-                          </div>
-                        ))}
-                      </div>
-                    </div>
-                  )}
-
-                  {auditModal.failed.length > 0 && (
-                    <div className="border border-rose-200 rounded-xl overflow-hidden">
-                      <div className="px-3.5 py-2 bg-rose-50 text-xs font-semibold text-rose-900 flex items-center gap-1.5">
-                        <AlertTriangle className="w-3.5 h-3.5" />
-                        <span>Falhas retornadas pela Superlógica</span>
-                      </div>
-                      <div className="divide-y divide-rose-100 max-h-40 overflow-y-auto text-xs bg-white">
-                        {auditModal.failed.map((entry) => (
-                          <div key={entry.item.uid} className="px-3.5 py-2 space-y-0.5">
-                            <div className="font-semibold text-slate-900">
-                              {entry.item.fornecedor} · Cond. #{entry.item.idCondominio} ·{' '}
-                              {formatCurrency(entry.valorLiquidado)}
-                            </div>
-                            <div className="text-[11px] text-rose-700">{entry.error}</div>
-                          </div>
-                        ))}
-                      </div>
-                    </div>
-                  )}
-
-                  {auditModal.succeeded.length > 0 && (
-                    <div className="border border-emerald-200 rounded-xl overflow-hidden">
-                      <div className="px-3.5 py-2 bg-emerald-50/80 text-xs font-semibold text-emerald-900 flex items-center justify-between gap-2">
-                        <span className="inline-flex items-center gap-1.5">
-                          <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" />
-                          <span>
-                            Baixas confirmadas em {formatIsoToBr(auditModal.dataLiquidacao)}
-                          </span>
-                        </span>
-                        <span className="font-mono tabular-nums text-emerald-800">
-                          {formatCurrency(doneTotalLiquidado)}
-                        </span>
-                      </div>
-                      <div className="divide-y divide-emerald-100 max-h-40 overflow-y-auto text-xs bg-white">
-                        {auditModal.succeeded.map((entry) => (
-                          <div
-                            key={entry.item.uid}
-                            className="px-3.5 py-2 flex items-center justify-between gap-3"
-                          >
-                            <div className="min-w-0">
-                              <div className="font-semibold text-slate-900 truncate">
-                                {entry.item.fornecedor}
-                              </div>
-                              <div className="text-[11px] text-slate-500 tabular-nums truncate">
-                                Cond. #{entry.item.idCondominio} · {entry.item.condominioNome} ·{' '}
-                                {entry.item.idDespesa ? `Despesa #${entry.item.idDespesa}` : ''}
-                                {entry.item.idParcela ? ` Parc. #${entry.item.idParcela}` : ''}
-                              </div>
-                            </div>
-                            <span className="font-mono tabular-nums font-semibold text-emerald-700 shrink-0">
-                              {formatCurrency(entry.valorLiquidado)}
-                            </span>
-                          </div>
-                        ))}
-                      </div>
-                    </div>
-                  )}
-                </div>
-                );
-              })()}
-            </div>
-
-            {/* Rodapé do Modal */}
-            <div className="px-5 py-3.5 border-t border-slate-100 bg-slate-50/70 flex items-center justify-end gap-2">
-              {auditModal.status === 'review' && (
-                <>
-                  <button
-                    type="button"
-                    onClick={closeAuditModal}
-                    className="px-4 py-2 text-xs font-semibold rounded-lg border border-slate-200 bg-white text-slate-700 hover:bg-slate-50 cursor-pointer"
-                  >
-                    Cancelar
-                  </button>
-                  <button
-                    type="button"
-                    disabled={
-                      modalIncludedItems.length === 0 ||
-                      !/^\d{4}-\d{2}-\d{2}$/.test(auditModal.dataLiquidacao)
-                    }
-                    onClick={handleConfirmBatchLiquidation}
-                    className="px-4 py-2 text-xs font-semibold rounded-lg bg-blue-600 hover:bg-blue-700 text-white transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed whitespace-nowrap"
-                  >
-                    Confirmar Liquidação ({modalIncludedItems.length})
-                  </button>
-                </>
-              )}
-
-              {auditModal.status === 'running' && (
-                <button
-                  type="button"
-                  disabled
-                  className="px-4 py-2 text-xs font-semibold rounded-lg bg-slate-200 text-slate-500 cursor-not-allowed"
-                >
-                  Processando...
-                </button>
-              )}
-
-              {auditModal.status === 'done' && (
-                <button
-                  type="button"
-                  onClick={closeAuditModal}
-                  className="px-4 py-2 text-xs font-semibold rounded-lg bg-slate-900 hover:bg-slate-800 text-white cursor-pointer"
-                >
-                  Concluir
-                </button>
-              )}
-            </div>
-          </div>
-        </div>
-      )}
       {/* Modal de Marcação em Lote (Colagem de 2 colunas do Excel) */}
-      {isBatchMarkModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
-          <div
-            className="fixed inset-0 bg-slate-950/55 backdrop-blur-2xs"
-            onClick={closeBatchMarkModal}
-          />
-          <div
-            role="dialog"
-            aria-modal="true"
-            aria-labelledby="batch-mark-modal-title"
-            className="relative z-10 w-full max-w-2xl bg-white rounded-2xl shadow-2xl border border-slate-200 flex flex-col max-h-[90vh] overflow-hidden"
-          >
-            {/* Header */}
-            <div className="px-5 py-4 border-b border-slate-100 flex items-start justify-between gap-3">
-              <div className="min-w-0">
-                <h2
-                  id="batch-mark-modal-title"
-                  className="text-base font-bold text-slate-900 flex items-center gap-2"
-                >
-                  <ListChecks className="w-4 h-4 text-blue-600 shrink-0" />
-                  <span>Marcação em Lote</span>
-                </h2>
-                <p className="text-xs text-slate-500 mt-0.5">
-                  Cole duas colunas do Excel (<strong>Código do Condomínio</strong> e{' '}
-                  <strong>Valor</strong>) para marcar automaticamente as despesas de{' '}
-                  <span className="font-semibold text-slate-700 tabular-nums">
-                    {formatIsoToBr(selectedDate)}
-                  </span>
-                  .
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={closeBatchMarkModal}
-                disabled={batchMarkProcessing}
-                className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100 disabled:opacity-40 cursor-pointer disabled:cursor-not-allowed"
-                aria-label="Fechar modal"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-
-            {/* Corpo */}
-            <div className="flex-1 overflow-y-auto p-5 space-y-4">
-              {!batchMarkSummary ? (
-                <div className="space-y-3">
-                  <div>
-                    <div className="flex items-center justify-between gap-2 mb-1.5">
-                      <label
-                        htmlFor="batch-mark-textarea"
-                        className="text-xs font-semibold text-slate-700"
-                      >
-                        Colar dados do Excel (Condomínio e Valor)
-                      </label>
-                      {batchMarkText.trim() !== '' && (
-                        <button
-                          type="button"
-                          onClick={() => setBatchMarkText('')}
-                          className="text-[11px] font-medium text-slate-500 hover:text-slate-800 cursor-pointer"
-                        >
-                          Limpar texto
-                        </button>
-                      )}
-                    </div>
-                    <textarea
-                      id="batch-mark-textarea"
-                      rows={11}
-                      value={batchMarkText}
-                      onChange={(e) => setBatchMarkText(e.target.value)}
-                      disabled={batchMarkProcessing}
-                      placeholder={'009\t33,43\n009\t111,64\n011\t66,24\n100\t2.079,76'}
-                      className="w-full px-3 py-2.5 text-xs font-mono tabular-nums bg-slate-50 border border-slate-200 rounded-xl text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500 focus:bg-white resize-y"
-                      autoFocus
-                    />
-                  </div>
-
-                  <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500">
-                    <span>
-                      Separação automática por tabulação (Excel), ponto e vírgula ou espaços.
-                    </span>
-                    <span className="font-semibold text-slate-700 tabular-nums">
-                      {parsedBatchPreview.valid.length}{' '}
-                      {parsedBatchPreview.valid.length === 1 ? 'linha válida' : 'linhas válidas'}
-                      {parsedBatchPreview.invalid.length > 0 && (
-                        <span className="text-rose-600 ml-1.5">
-                          · {parsedBatchPreview.invalid.length}{' '}
-                          {parsedBatchPreview.invalid.length === 1 ? 'inválida' : 'inválidas'}
-                        </span>
-                      )}
-                    </span>
-                  </div>
-                </div>
-              ) : (
-                <div className="space-y-4">
-                  {/* Cards de Contagem do Resumo */}
-                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 text-center">
-                    <div className="rounded-xl border border-emerald-200 bg-emerald-50/70 p-2.5">
-                      <div className="text-lg font-bold text-emerald-700 tabular-nums">
-                        {batchMarkSummary.matched.length}
-                      </div>
-                      <div className="text-[11px] font-medium text-emerald-800">Marcadas</div>
-                    </div>
-                    <div className="rounded-xl border border-amber-200 bg-amber-50/70 p-2.5">
-                      <div className="text-lg font-bold text-amber-700 tabular-nums">
-                        {batchMarkSummary.multiple.length}
-                      </div>
-                      <div className="text-[11px] font-medium text-amber-800">Múltiplas boxes</div>
-                    </div>
-                    <div className="rounded-xl border border-blue-200 bg-blue-50/70 p-2.5">
-                      <div className="text-lg font-bold text-blue-700 tabular-nums">
-                        {batchMarkSummary.alreadyLiquidated.length}
-                      </div>
-                      <div className="text-[11px] font-medium text-blue-800">Já liquidadas</div>
-                    </div>
-                    <div className="rounded-xl border border-rose-200 bg-rose-50/70 p-2.5">
-                      <div className="text-lg font-bold text-rose-700 tabular-nums">
-                        {batchMarkSummary.notFound.length}
-                      </div>
-                      <div className="text-[11px] font-medium text-rose-800">Não encontradas</div>
-                    </div>
-                  </div>
-
-                  {/* 1. Múltiplas boxes para o mesmo condomínio e valor */}
-                  {batchMarkSummary.multiple.length > 0 && (
-                    <div className="border border-amber-200 rounded-xl overflow-hidden">
-                      <div className="px-3.5 py-2 bg-amber-50 text-xs font-semibold text-amber-900 flex items-center gap-1.5">
-                        <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
-                        <span>
-                          Mais de uma despesa para o mesmo condomínio e valor (selecione manualmente)
-                        </span>
-                      </div>
-                      <div className="divide-y divide-amber-100 max-h-56 overflow-y-auto bg-white">
-                        {batchMarkSummary.multiple.map((entry) => (
-                          <div key={entry.key} className="p-3 space-y-2 text-xs">
-                            <div className="flex flex-wrap items-center justify-between gap-2">
-                              <div className="font-semibold text-slate-900 min-w-0 truncate">
-                                <span className="font-mono text-amber-800 mr-1.5">
-                                  {entry.rawCode}
-                                </span>
-                                {entry.condominioNome}
-                              </div>
-                              <div className="flex items-center gap-2 shrink-0 tabular-nums">
-                                <span className="text-[11px] text-amber-800 font-medium">
-                                  {entry.candidates.length} boxes
-                                  {entry.pastedCount > 1
-                                    ? ` · ${entry.pastedCount}x na lista`
-                                    : ''}
-                                </span>
-                                <span className="font-mono font-bold text-slate-900">
-                                  {formatCurrency(entry.valor)}
-                                </span>
-                              </div>
-                            </div>
-                            <div className="space-y-1 pl-2 border-l-2 border-amber-200">
-                              {entry.candidates.map((cand) => {
-                                const isChecked = selectedUids.has(cand.uid);
-                                return (
-                                  <label
-                                    key={cand.uid}
-                                    className={`flex items-center justify-between gap-2 px-2 py-1.5 rounded-lg border text-[11px] transition-colors ${
-                                      cand.canLiquidate
-                                        ? isChecked
-                                          ? 'bg-blue-50/70 border-blue-200 cursor-pointer'
-                                          : 'bg-slate-50/70 border-slate-200/70 hover:bg-slate-100/70 cursor-pointer'
-                                        : 'bg-slate-50 border-slate-200 opacity-60 cursor-not-allowed'
-                                    }`}
-                                  >
-                                    <div className="flex items-center gap-2 min-w-0">
-                                      <input
-                                        type="checkbox"
-                                        checked={isChecked}
-                                        disabled={!cand.canLiquidate}
-                                        onChange={() => toggleItemSelection(cand)}
-                                        className="w-3.5 h-3.5 rounded border-slate-300 text-blue-600 focus:ring-2 focus:ring-blue-500/40 cursor-pointer shrink-0"
-                                      />
-                                      <div className="min-w-0 truncate">
-                                        <span className="font-semibold text-slate-800">
-                                          {cand.fornecedor}
-                                        </span>
-                                        {cand.descricao && cand.descricao !== cand.fornecedor && (
-                                          <span className="text-slate-500">
-                                            {' '}
-                                            · {cand.descricao}
-                                          </span>
-                                        )}
-                                      </div>
-                                    </div>
-                                    <span className="text-slate-500 tabular-nums whitespace-nowrap shrink-0">
-                                      Venc. {formatIsoToBr(cand.vencimento)}
-                                    </span>
-                                  </label>
-                                );
-                              })}
-                            </div>
-                          </div>
-                        ))}
-                      </div>
-                    </div>
-                  )}
-
-                  {/* 2. Já liquidadas */}
-                  {batchMarkSummary.alreadyLiquidated.length > 0 && (
-                    <div className="border border-blue-200 rounded-xl overflow-hidden">
-                      <div className="px-3.5 py-2 bg-blue-50 text-xs font-semibold text-blue-900 flex items-center gap-1.5">
-                        <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
-                        <span>Despesas já liquidadas</span>
-                      </div>
-                      <div className="divide-y divide-blue-100 max-h-48 overflow-y-auto text-xs bg-white">
-                        {batchMarkSummary.alreadyLiquidated.map((entry) => (
-                          <div
-                            key={entry.key}
-                            className="px-3.5 py-2 flex items-center justify-between gap-3"
-                          >
-                            <div className="min-w-0">
-                              <div className="font-semibold text-slate-900 truncate">
-                                <span className="font-mono text-blue-700 mr-1.5">
-                                  {entry.rawCode}
-                                </span>
-                                {entry.condominioNome}
-                                {entry.count > 1 && (
-                                  <span className="ml-1.5 text-[11px] font-medium text-blue-700">
-                                    ({entry.count}x)
-                                  </span>
-                                )}
-                              </div>
-                              <div className="text-[11px] text-slate-500 truncate">
-                                {entry.fornecedor}
-                                {entry.dataLiquidacao
-                                  ? ` · Liquidada em ${formatIsoToBr(entry.dataLiquidacao)}`
-                                  : ' · Já liquidada'}
-                              </div>
-                            </div>
-                            <span className="font-mono tabular-nums font-semibold text-blue-800 shrink-0">
-                              {formatCurrency(entry.valor)}
-                            </span>
-                          </div>
-                        ))}
-                      </div>
-                    </div>
-                  )}
-
-                  {/* 3. Não encontradas */}
-                  {batchMarkSummary.notFound.length > 0 && (
-                    <div className="border border-rose-200 rounded-xl overflow-hidden">
-                      <div className="px-3.5 py-2 bg-rose-50 text-xs font-semibold text-rose-900 flex items-center gap-1.5">
-                        <ShieldAlert className="w-3.5 h-3.5 shrink-0" />
-                        <span>Não encontradas</span>
-                      </div>
-                      <div className="divide-y divide-rose-100 max-h-48 overflow-y-auto text-xs bg-white">
-                        {batchMarkSummary.notFound.map((entry) => (
-                          <div
-                            key={entry.key}
-                            className="px-3.5 py-2 flex items-center justify-between gap-3"
-                          >
-                            <div className="min-w-0">
-                              <div className="font-semibold text-slate-900 truncate">
-                                <span className="font-mono text-rose-700 mr-1.5">
-                                  {entry.rawCode}
-                                </span>
-                                {entry.condominioNome || entry.rawLine || '—'}
-                                {entry.count > 1 && (
-                                  <span className="ml-1.5 text-[11px] font-medium text-rose-700">
-                                    ({entry.count}x)
-                                  </span>
-                                )}
-                              </div>
-                              <div className="text-[11px] text-rose-700">{entry.reason}</div>
-                            </div>
-                            {entry.valor !== undefined && (
-                              <span className="font-mono tabular-nums font-semibold text-slate-900 shrink-0">
-                                {formatCurrency(entry.valor)}
-                              </span>
-                            )}
-                          </div>
-                        ))}
-                      </div>
-                    </div>
-                  )}
-
-                  {/* 4. Marcadas automaticamente */}
-                  {batchMarkSummary.matched.length > 0 && (
-                    <div className="border border-emerald-200 rounded-xl overflow-hidden">
-                      <div className="px-3.5 py-2 bg-emerald-50/80 text-xs font-semibold text-emerald-900 flex items-center justify-between gap-2">
-                        <span className="inline-flex items-center gap-1.5">
-                          <Check className="w-3.5 h-3.5 text-emerald-600" />
-                          <span>Boxes marcadas automaticamente</span>
-                        </span>
-                        <span className="font-mono tabular-nums text-emerald-800">
-                          {formatCurrency(
-                            roundMoney(
-                              batchMarkSummary.matched.reduce((acc, m) => acc + m.valor, 0)
-                            )
-                          )}
-                        </span>
-                      </div>
-                      <div className="divide-y divide-emerald-100 max-h-40 overflow-y-auto text-xs bg-white">
-                        {batchMarkSummary.matched.map((entry) => (
-                          <div
-                            key={entry.item.uid}
-                            className="px-3.5 py-2 flex items-center justify-between gap-3"
-                          >
-                            <div className="min-w-0">
-                              <div className="font-semibold text-slate-900 truncate">
-                                <span className="font-mono text-emerald-700 mr-1.5">
-                                  {entry.rawCode}
-                                </span>
-                                {entry.item.fornecedor}
-                              </div>
-                              <div className="text-[11px] text-slate-500 truncate">
-                                {entry.item.condominioNome} · Venc.{' '}
-                                {formatIsoToBr(entry.item.vencimento)}
-                              </div>
-                            </div>
-                            <span className="font-mono tabular-nums font-semibold text-emerald-700 shrink-0">
-                              {formatCurrency(entry.valor)}
-                            </span>
-                          </div>
-                        ))}
-                      </div>
-                    </div>
-                  )}
-                </div>
-              )}
-            </div>
-
-            {/* Rodapé */}
-            <div className="px-5 py-3.5 border-t border-slate-100 bg-slate-50/70 flex items-center justify-between gap-2">
-              {!batchMarkSummary ? (
-                <>
-                  <button
-                    type="button"
-                    onClick={closeBatchMarkModal}
-                    disabled={batchMarkProcessing}
-                    className="px-4 py-2 text-xs font-semibold rounded-lg border border-slate-200 bg-white text-slate-700 hover:bg-slate-50 cursor-pointer disabled:opacity-40"
-                  >
-                    Cancelar
-                  </button>
-                  <button
-                    type="button"
-                    disabled={
-                      batchMarkProcessing ||
-                      (parsedBatchPreview.valid.length === 0 &&
-                        parsedBatchPreview.invalid.length === 0)
-                    }
-                    onClick={handleProcessBatchMark}
-                    className="px-4 py-2 text-xs font-semibold rounded-lg bg-blue-600 hover:bg-blue-700 text-white inline-flex items-center gap-1.5 transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed whitespace-nowrap"
-                  >
-                    {batchMarkProcessing ? (
-                      <>
-                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                        <span>Verificando e marcando...</span>
-                      </>
-                    ) : (
-                      <>
-                        <ListChecks className="w-3.5 h-3.5" />
-                        <span>
-                          Processar e Marcar ({parsedBatchPreview.valid.length})
-                        </span>
-                      </>
-                    )}
-                  </button>
-                </>
-              ) : (
-                <>
-                  <button
-                    type="button"
-                    onClick={() => setBatchMarkSummary(null)}
-                    className="px-3.5 py-2 text-xs font-semibold rounded-lg border border-slate-200 bg-white text-slate-700 hover:bg-slate-50 cursor-pointer"
-                  >
-                    Editar / Nova colagem
-                  </button>
-                  <button
-                    type="button"
-                    onClick={closeBatchMarkModal}
-                    className="px-4 py-2 text-xs font-semibold rounded-lg bg-slate-900 hover:bg-slate-800 text-white cursor-pointer"
-                  >
-                    Concluir
-                  </button>
-                </>
-              )}
-            </div>
-          </div>
-        </div>
-      )}
+      <BatchMarkModal
+        isOpen={isBatchMarkModalOpen}
+        selectedDate={selectedDate}
+        batchMarkText={batchMarkText}
+        batchMarkProcessing={batchMarkProcessing}
+        batchMarkSummary={batchMarkSummary}
+        parsedBatchPreview={parsedBatchPreview}
+        selectedUids={selectedUids}
+        onClose={closeBatchMarkModal}
+        onChangeText={setBatchMarkText}
+        onProcessBatchMark={handleProcessBatchMark}
+        onResetSummary={() => setBatchMarkSummary(null)}
+        onToggleItemSelection={toggleItemSelection}
+      />
 
       {/* Modal de Confirmação de Exclusão Individual */}
-      {confirmDeleteItem && (
-        <div
-          className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4"
-          onClick={() => {
-            if (!singleDeleting) {
-              setConfirmDeleteItem(null);
-              setSingleDeleteError(null);
-            }
-          }}
-        >
-          <div
-            className="bg-white rounded-2xl max-w-sm w-full p-5 shadow-2xl border border-slate-200 animate-in fade-in zoom-in-95 duration-150"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div className="flex flex-col items-center text-center space-y-2.5">
-              <div className="w-12 h-12 bg-rose-100 rounded-full flex items-center justify-center mb-1">
-                <Trash2 className="w-6 h-6 text-rose-600" />
-              </div>
-              <h3 className="text-base font-bold text-slate-900">Excluir Despesa</h3>
-              <p className="text-xs text-slate-600 leading-relaxed">
-                Tem certeza de que deseja excluir esta despesa na Superlógica? Esta ação não poderá ser desfeita.
-              </p>
-              <div className="w-full mt-1 px-3 py-2.5 rounded-xl bg-slate-50 border border-slate-200 text-left text-xs space-y-0.5">
-                <p className="font-semibold text-slate-900 truncate">{confirmDeleteItem.fornecedor}</p>
-                <p className="text-[11px] text-slate-500 truncate">{confirmDeleteItem.condominioNome}</p>
-                <p className="text-[11px] text-slate-600 tabular-nums">
-                  Venc. {formatIsoToBr(confirmDeleteItem.vencimento)} ·{' '}
-                  <strong className="text-slate-900">{formatCurrency(confirmDeleteItem.valor)}</strong>
-                </p>
-              </div>
-              {singleDeleteError && (
-                <div className="w-full px-3 py-2 rounded-lg bg-rose-50 border border-rose-200 text-xs text-rose-700 text-left">
-                  {singleDeleteError}
-                </div>
-              )}
-            </div>
-
-            <div className="flex gap-3 mt-5">
-              <button
-                type="button"
-                disabled={singleDeleting}
-                onClick={() => {
-                  setConfirmDeleteItem(null);
-                  setSingleDeleteError(null);
-                }}
-                className="flex-1 px-4 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-semibold rounded-xl transition-colors cursor-pointer disabled:opacity-50"
-              >
-                Cancelar
-              </button>
-              <button
-                type="button"
-                disabled={singleDeleting}
-                onClick={handleConfirmSingleDelete}
-                className="flex-1 px-4 py-2 bg-rose-600 hover:bg-rose-700 text-white text-xs font-semibold rounded-xl transition-colors inline-flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50"
-              >
-                {singleDeleting ? (
-                  <>
-                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                    <span>Excluindo...</span>
-                  </>
-                ) : (
-                  <span>Excluir</span>
-                )}
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
+      <DailySingleDeleteModal
+        item={confirmDeleteItem}
+        deleting={singleDeleting}
+        error={singleDeleteError}
+        onClose={() => {
+          setConfirmDeleteItem(null);
+          setSingleDeleteError(null);
+        }}
+        onConfirm={handleConfirmSingleDelete}
+      />
 
       {/* Modal de Confirmação de Exclusão em Lote */}
-      {bulkDeleteModalOpen && (
-        <div
-          className="fixed inset-0 z-50 bg-black/50 backdrop-blur-xs flex items-center justify-center p-4"
-          onClick={() => {
-            if (!bulkDeleting) setBulkDeleteModalOpen(false);
-          }}
-        >
-          <div
-            className="bg-white rounded-2xl max-w-md w-full p-5 shadow-2xl border border-slate-200 animate-in fade-in zoom-in-95 duration-150"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div className="flex items-start gap-3">
-              <div className="w-10 h-10 bg-rose-50 border border-rose-100 rounded-xl flex items-center justify-center shrink-0">
-                <Trash2 className="w-5 h-5 text-rose-600" />
-              </div>
-              <div className="min-w-0">
-                <h3 className="text-base font-semibold text-slate-900">
-                  Excluir despesas selecionadas
-                </h3>
-                <p className="text-xs text-slate-600 mt-1 leading-relaxed">
-                  Confirma a exclusão de{' '}
-                  <strong className="text-slate-900">
-                    {selectedItems.length}{' '}
-                    {selectedItems.length === 1 ? 'despesa' : 'despesas'}
-                  </strong>{' '}
-                  ({formatCurrency(selectedTotalValue)}) em {selectedCondosCount}{' '}
-                  {selectedCondosCount === 1 ? 'condomínio' : 'condomínios'} na Superlógica? Esta
-                  ação não poderá ser desfeita.
-                </p>
-              </div>
-            </div>
-
-            {bulkDeleteProgress && (
-              <div className="mt-3.5 text-xs text-slate-600 flex items-center gap-2 tabular-nums">
-                {bulkDeleting && <Loader2 className="w-3.5 h-3.5 animate-spin text-rose-600 shrink-0" />}
-                <span className="truncate">
-                  Excluindo {bulkDeleteProgress.done} de {bulkDeleteProgress.total}
-                  {bulkDeleteProgress.currentLabel ? ` — ${bulkDeleteProgress.currentLabel}` : ''}...
-                </span>
-              </div>
-            )}
-
-            {bulkDeleteErrors.length > 0 && (
-              <div className="mt-3.5 max-h-36 overflow-y-auto px-3 py-2.5 rounded-xl bg-rose-50 border border-rose-200 text-xs text-rose-800 space-y-1">
-                <p className="font-semibold">Não foi possível excluir alguns itens:</p>
-                {bulkDeleteErrors.map((errMsg, idx) => (
-                  <p key={idx} className="text-[11px] leading-snug">
-                    • {errMsg}
-                  </p>
-                ))}
-              </div>
-            )}
-
-            <div className="flex items-center justify-end gap-2.5 mt-5">
-              <button
-                type="button"
-                disabled={bulkDeleting}
-                onClick={() => setBulkDeleteModalOpen(false)}
-                className="px-4 py-2 text-xs font-semibold text-slate-600 hover:bg-slate-100 rounded-xl transition-colors cursor-pointer disabled:opacity-50"
-              >
-                {bulkDeleteErrors.length > 0 ? 'Fechar' : 'Cancelar'}
-              </button>
-              {selectedItems.length > 0 && (
-                <button
-                  type="button"
-                  disabled={bulkDeleting}
-                  onClick={handleConfirmBulkDelete}
-                  className="px-4 py-2 text-xs font-semibold bg-rose-600 hover:bg-rose-700 text-white rounded-xl transition-colors inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
-                >
-                  {bulkDeleting ? (
-                    <>
-                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                      <span>Excluindo...</span>
-                    </>
-                  ) : (
-                    <>
-                      <Trash2 className="w-3.5 h-3.5" />
-                      <span>Confirmar Exclusão ({selectedItems.length})</span>
-                    </>
-                  )}
-                </button>
-              )}
-            </div>
-          </div>
-        </div>
-      )}
+      <DailyBulkDeleteModal
+        isOpen={bulkDeleteModalOpen}
+        selectedCount={selectedItems.length}
+        selectedTotalValue={selectedTotalValue}
+        selectedCondosCount={selectedCondosCount}
+        bulkDeleting={bulkDeleting}
+        bulkDeleteProgress={bulkDeleteProgress}
+        bulkDeleteErrors={bulkDeleteErrors}
+        onClose={() => setBulkDeleteModalOpen(false)}
+        onConfirm={handleConfirmBulkDelete}
+      />
     </div>
   );
 };

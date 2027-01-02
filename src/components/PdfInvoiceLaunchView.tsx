@@ -113,61 +113,25 @@ import { MaskedDateInput } from './MaskedDateInput';
 import { PdfLayoutLearningDrawer } from './PdfLayoutLearningDrawer';
 import { PdfPreviewPane, PdfTabDocument } from './PdfPreviewPane';
 import { QuickRegisterSupplierModal } from './QuickRegisterSupplierModal';
+import { subMoney, sumMoney } from '../lib/money';
+import {
+  DEFAULT_IMPOSTOS,
+  QueueFilterTab,
+  addMonthsIso,
+  computeDraftMetrics,
+  distributeNetEvenly,
+  formatExtractionOriginShort,
+} from './pdfInvoiceLaunch/pdfInvoiceLaunchHelpers';
+import { PdfInvoiceQueueSidebar } from './pdfInvoiceLaunch/PdfInvoiceQueueSidebar';
+import {
+  PdfInvoiceParcelasSection,
+  PdfInvoiceRetencoesSection,
+} from './pdfInvoiceLaunch/PdfInvoiceTaxAndParcelasSections';
 
 interface PdfInvoiceLaunchViewProps {
   sessionToken: string;
   condominios: CondominioItem[];
   onExpenseCreated?: (condominioId: string) => void;
-}
-
-type QueueFilterTab = 'todos' | 'pendentes' | 'pendencia' | 'lancados';
-
-const DEFAULT_IMPOSTOS: ImpostoItem[] = [
-  { id: '2', nome: '1. ISS' },
-  { id: '3', nome: '2. PIS/COFINS/CSLL' },
-  { id: '1', nome: '3. INSS' },
-  { id: '5', nome: '4. IRRF' },
-];
-
-function distributeNetEvenly(total: number, count: number): number[] {
-  if (count <= 0) return [];
-  const totalCents = Math.max(0, Math.round(total * 100));
-  const baseCents = Math.floor(totalCents / count);
-  const remainder = totalCents - baseCents * count;
-  return Array.from({ length: count }, (_, idx) => (baseCents + (idx === 0 ? remainder : 0)) / 100);
-}
-
-function addMonthsIso(isoDate: string, months: number): string {
-  const m = isoDate.match(/^(\d{4})-(\d{2})-(\d{2})$/);
-  if (!m) return isoDate;
-  const year = Number(m[1]);
-  const monthIdx = Number(m[2]) - 1;
-  const day = Number(m[3]);
-  const total = year * 12 + monthIdx + months;
-  const ty = Math.floor(total / 12);
-  const tm = total % 12;
-  const maxDay = new Date(ty, tm + 1, 0).getDate();
-  return `${ty}-${String(tm + 1).padStart(2, '0')}-${String(Math.min(day, maxDay)).padStart(2, '0')}`;
-}
-
-function formatImpostoOptionLabel(imp: ImpostoItem): string {
-  const nome = (imp.nome || '').trim();
-  if (/^\d+(\.\d+)*\s*[-.]/.test(nome)) return nome;
-  return `${imp.id}. ${nome}`;
-}
-
-function formatExtractionOriginShort(origin?: ExtractionOrigin): string {
-  switch (origin) {
-    case 'regra_layout':
-      return 'Layout aprendido';
-    case 'ocr_local':
-      return 'OCR local';
-    case 'ia_fallback':
-      return 'IA (fallback)';
-    case 'parser_local':
-    default:
-      return 'Leitura local';
-  }
 }
 
 export const PdfInvoiceLaunchView: React.FC<PdfInvoiceLaunchViewProps> = ({
@@ -1048,10 +1012,10 @@ export const PdfInvoiceLaunchView: React.FC<PdfInvoiceLaunchViewProps> = ({
       if (nextModo === draft.modoLancamento) return draft;
       if (nextModo === 'parcelada') {
         const bruto = parseMoneyPtBr(draft.valorBruto);
-        const retSum = draft.retencoes
-          .filter((r) => r.reter)
-          .reduce((acc, r) => acc + parseMoneyPtBr(r.valor), 0);
-        const liquido = Math.max(0, Math.round((bruto - retSum) * 100) / 100);
+        const retSum = sumMoney(
+          draft.retencoes.filter((r) => r.reter).map((r) => parseMoneyPtBr(r.valor))
+        );
+        const liquido = Math.max(0, subMoney(bruto, retSum));
         if (draft.parcelas.length >= 2) {
           return { ...draft, modoLancamento: 'parcelada' };
         }
@@ -1107,23 +1071,10 @@ export const PdfInvoiceLaunchView: React.FC<PdfInvoiceLaunchViewProps> = ({
   }, [selectedItem]);
 
   // Cálculos numéricos em tempo real do item selecionado
-  const draftMetrics = useMemo(() => {
-    if (!selectedItem) {
-      return { bruto: 0, totalRetido: 0, liquido: 0, somaParcelas: 0, parcelasDiff: 0 };
-    }
-    const d = selectedItem.draft;
-    const bruto = parseMoneyPtBr(d.valorBruto);
-    const totalRetido = d.retencoes
-      .filter((r) => r.reter)
-      .reduce((acc, r) => Math.round((acc + parseMoneyPtBr(r.valor)) * 100) / 100, 0);
-    const liquido = Math.max(0, Math.round((bruto - totalRetido) * 100) / 100);
-    const somaParcelas = d.parcelas.reduce(
-      (acc, p) => Math.round((acc + parseMoneyPtBr(p.valor)) * 100) / 100,
-      0
-    );
-    const parcelasDiff = Math.round((somaParcelas - liquido) * 100) / 100;
-    return { bruto, totalRetido, liquido, somaParcelas, parcelasDiff };
-  }, [selectedItem]);
+  const draftMetrics = useMemo(
+    () => computeDraftMetrics(selectedItem?.draft),
+    [selectedItem]
+  );
 
   useEffect(() => {
     if (!selectedItem || selectedItem.draft.modoLancamento !== 'parcelada') {
@@ -1917,178 +1868,16 @@ export const PdfInvoiceLaunchView: React.FC<PdfInvoiceLaunchViewProps> = ({
         >
           {/* ZONA 1: Coluna Esquerda Recolhível — Fila Ordenada por Código do Condomínio */}
           {!queueCollapsed && (
-            <aside className="w-full lg:w-[250px] xl:w-[265px] shrink-0 border-b lg:border-b-0 lg:border-r border-slate-200 flex flex-col bg-slate-50/50 max-h-[320px] lg:max-h-none">
-              {/* Filtros segmentados */}
-              <div className="p-2.5 border-b border-slate-200 bg-white">
-                <div className="grid grid-cols-4 gap-1 bg-slate-100 p-0.5 rounded-lg text-[11px]">
-                  {(
-                    [
-                      { id: 'todos', label: 'Todos', count: counts.total },
-                      { id: 'pendentes', label: 'Pend.', count: counts.pendentes },
-                      { id: 'pendencia', label: 'Alertas', count: counts.pendencia },
-                      { id: 'lancados', label: 'OK', count: counts.lancados },
-                    ] as Array<{ id: QueueFilterTab; label: string; count: number }>
-                  ).map((tab) => (
-                    <button
-                      key={tab.id}
-                      type="button"
-                      onClick={() => setFilterTab(tab.id)}
-                      className={`py-1 px-1 rounded-md font-medium transition-colors cursor-pointer truncate ${
-                        filterTab === tab.id
-                          ? 'bg-white text-slate-900 font-semibold shadow-2xs'
-                          : 'text-slate-600 hover:text-slate-900'
-                      }`}
-                    >
-                      {tab.label} ({tab.count})
-                    </button>
-                  ))}
-                </div>
-              </div>
-
-              {/* Lista ordenada */}
-              <div className="flex-1 overflow-y-auto divide-y divide-slate-200/80">
-                {filteredQueue.length === 0 ? (
-                  <div className="p-6 text-center text-xs text-slate-400">
-                    Nenhum item neste filtro.
-                  </div>
-                ) : (
-                  filteredQueue.map((item) => {
-                    const isSelected = selectedItem?.id === item.id;
-                    const allBols = getAllBoletosForItem(item);
-                    const bruto = parseMoneyPtBr(item.draft.valorBruto);
-                    const isExtracting = item.status === 'extraindo';
-                    const isWaiting = item.status === 'aguardando';
-                    const isLaunched = item.status === 'lancado';
-                    const isError = item.status === 'erro';
-                    const hasAlert = item.status === 'pendencia';
-
-                    const docTag =
-                      item.extraction?.tipoArquivo === 'boleto'
-                        ? 'Boleto avulso'
-                        : allBols.length >= 2
-                          ? `NF + ${allBols.length} boletos · Parcelada`
-                          : allBols.length === 1
-                            ? 'NF + 1 boleto'
-                            : item.extraction
-                              ? 'NF isolada · Pix'
-                              : '';
-
-                    return (
-                      <div
-                        key={item.id}
-                        onClick={() => setSelectedItemId(item.id)}
-                        className={`px-3 py-2.5 transition-colors cursor-pointer border-l-2 ${
-                          isSelected
-                            ? 'bg-blue-50/70 border-l-blue-600'
-                            : 'bg-white hover:bg-slate-50 border-l-transparent'
-                        }`}
-                      >
-                        <div className="flex items-start justify-between gap-2">
-                          <div className="min-w-0 flex-1">
-                            <div className="flex items-center gap-1.5 text-xs">
-                              <span
-                                className={`font-mono tabular-nums font-bold shrink-0 ${
-                                  item.codigoCondominio3
-                                    ? 'text-slate-900'
-                                    : 'text-amber-700'
-                                }`}
-                              >
-                                {item.codigoCondominio3 || '---'}
-                              </span>
-                              <span className="text-slate-300">·</span>
-                              <span className="font-medium text-slate-800 truncate">
-                                {item.draft.fornecedorNome || item.fileName}
-                              </span>
-                            </div>
-
-                            <div className="mt-1 flex items-center gap-1.5 text-[11px] text-slate-500 flex-wrap">
-                              {bruto > 0 && (
-                                <span className="font-mono tabular-nums font-semibold text-slate-700">
-                                  R$ {formatNumberPtBr(bruto)}
-                                </span>
-                              )}
-                              {bruto > 0 && docTag && <span className="text-slate-300">·</span>}
-                              {docTag && <span className="truncate">{docTag}</span>}
-                            </div>
-
-                            <div className="mt-1 flex items-center gap-1.5 text-[11px]">
-                              {isWaiting && (
-                                <span className="text-slate-500">Na fila...</span>
-                              )}
-                              {isExtracting && (
-                                <span className="inline-flex items-center gap-1 text-blue-700 font-medium truncate">
-                                  <Loader2 className="w-3 h-3 animate-spin shrink-0" />
-                                  <span className="truncate">
-                                    {item.extractionStageLabel || 'Lendo PDF...'}
-                                  </span>
-                                </span>
-                              )}
-                              {isLaunched && (
-                                <span className="inline-flex items-center gap-1 text-emerald-700 font-medium">
-                                  <CheckCircle2 className="w-3 h-3" />
-                                  Lançado
-                                </span>
-                              )}
-                              {isError && (
-                                <span className="inline-flex items-center gap-1 text-rose-700 font-medium truncate">
-                                  <AlertCircle className="w-3 h-3 shrink-0" />
-                                  Erro na leitura
-                                </span>
-                              )}
-                              {hasAlert && (
-                                <span className="inline-flex items-center gap-1 text-amber-700 font-medium truncate">
-                                  <AlertTriangle className="w-3 h-3 shrink-0" />
-                                  {item.pendingReasons[0] || 'Revisar pendência'}
-                                </span>
-                              )}
-                              {item.status === 'pronto' && (
-                                <span className="text-slate-600 font-medium">
-                                  Pronto para revisar
-                                </span>
-                              )}
-                            </div>
-
-                            {item.extraction && !isExtracting && !isWaiting && (
-                              <div className="mt-1 flex items-center gap-1.5 text-[10px] text-slate-500">
-                                <span>{formatExtractionOriginShort(item.extractionOrigin)}</span>
-                                <span className="text-slate-300">·</span>
-                                <span className="font-mono tabular-nums">
-                                  {formatConfidencePercent(item.extraction.confianca)}%
-                                </span>
-                              </div>
-                            )}
-                          </div>
-
-                          <div
-                            className="flex items-center gap-0.5 shrink-0"
-                            onClick={(e) => e.stopPropagation()}
-                          >
-                            {!isLaunched && !isExtracting && (
-                              <button
-                                type="button"
-                                onClick={() => handleReprocessItem(item.id, 'standard')}
-                                className="p-1 text-slate-400 hover:text-slate-700 rounded cursor-pointer"
-                                title="Reprocessar leitura"
-                              >
-                                <RefreshCw className="w-3.5 h-3.5" />
-                              </button>
-                            )}
-                            <button
-                              type="button"
-                              onClick={() => handleRemoveItem(item.id)}
-                              className="p-1 text-slate-400 hover:text-rose-600 rounded cursor-pointer"
-                              title="Remover da fila"
-                            >
-                              <Trash2 className="w-3.5 h-3.5" />
-                            </button>
-                          </div>
-                        </div>
-                      </div>
-                    );
-                  })
-                )}
-              </div>
-            </aside>
+            <PdfInvoiceQueueSidebar
+              counts={counts}
+              filterTab={filterTab}
+              filteredQueue={filteredQueue}
+              selectedItemId={selectedItem?.id || null}
+              onChangeFilterTab={setFilterTab}
+              onSelectItem={setSelectedItemId}
+              onReprocessItem={(id) => handleReprocessItem(id, 'standard')}
+              onRemoveItem={handleRemoveItem}
+            />
           )}
 
           {/* ZONA 2: Painel Central — Visualizador PDF */}
@@ -2863,435 +2652,27 @@ export const PdfInvoiceLaunchView: React.FC<PdfInvoiceLaunchViewProps> = ({
                   </div>
 
                   {/* SEÇÃO 4: Impostos a Recolher (ISS, PIS/COFINS/CSLL, INSS, IR) */}
-                  <div className="space-y-2.5 pt-3 border-t border-slate-100">
-                    <div className="flex items-center justify-between">
-                      <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
-                        Retenções de Impostos ({selectedItem.draft.retencoes.length})
-                      </span>
-                      <button
-                        type="button"
-                        onClick={() =>
-                          updateSelectedDraft((d) => {
-                            const defaultImpId = impostosList[0]?.id || '2';
-                            const nextRow: DraftRetencaoRow = {
-                              id: `ret_add_${Date.now()}`,
-                              imposto: defaultImpId,
-                              aliquota: '',
-                              vencimento: calcularVencimentoRetencao(
-                                defaultImpId,
-                                d.dataEmissao,
-                                d.vencimento || d.parcelas[0]?.vencimento || d.dataEmissao,
-                                impostosList
-                              ),
-                              valor: '',
-                              reter: true,
-                              complemento: '',
-                            };
-                            return { ...d, retencoes: [...d.retencoes, nextRow] };
-                          })
-                        }
-                        className="text-xs font-medium text-blue-600 hover:text-blue-800 inline-flex items-center gap-1 cursor-pointer"
-                      >
-                        <Plus className="w-3.5 h-3.5" />
-                        <span>Adicionar imposto</span>
-                      </button>
-                    </div>
-
-                    {selectedItem.draft.retencoes.length === 0 ? (
-                      <p className="text-xs text-slate-400">
-                        Nenhuma retenção identificada nesta nota.
-                      </p>
-                    ) : (
-                      <div className="space-y-2">
-                        {selectedItem.draft.retencoes.map((ret) => (
-                          <div
-                            key={ret.id}
-                            className="p-2.5 rounded-lg border border-slate-200 bg-slate-50/50 space-y-2"
-                          >
-                            <div className="grid grid-cols-12 gap-2 items-center">
-                              <div className="col-span-5">
-                                <select
-                                  value={ret.imposto}
-                                  onChange={(e) => {
-                                    const newImpId = e.target.value;
-                                    updateSelectedDraft((d) => {
-                                      const nextRets = d.retencoes.map((r) =>
-                                        r.id === ret.id
-                                          ? {
-                                              ...r,
-                                              imposto: newImpId,
-                                              vencimento: calcularVencimentoRetencao(
-                                                newImpId,
-                                                d.dataEmissao,
-                                                d.vencimento || d.parcelas[0]?.vencimento || d.dataEmissao,
-                                                impostosList
-                                              ),
-                                            }
-                                          : r
-                                      );
-                                      const hasPcc = nextRets.some((r) =>
-                                        isImpostoPcc(r.imposto, impostosList)
-                                      );
-                                      return {
-                                        ...d,
-                                        retencoes: nextRets,
-                                        naturezaRendimento:
-                                          hasPcc && !d.naturezaRendimento
-                                            ? NATUREZA_RENDIMENTO_PCC_PADRAO
-                                            : d.naturezaRendimento,
-                                      };
-                                    });
-                                  }}
-                                  className="w-full px-2 py-1.5 text-xs border border-slate-200 rounded-md bg-white text-slate-800"
-                                >
-                                  {impostosList.map((imp) => (
-                                    <option key={imp.id} value={imp.id}>
-                                      {formatImpostoOptionLabel(imp)}
-                                    </option>
-                                  ))}
-                                </select>
-                              </div>
-
-                              <div className="col-span-3">
-                                <input
-                                  type="text"
-                                  value={ret.valor}
-                                  onChange={(e) =>
-                                    updateSelectedDraft((d) => ({
-                                      ...d,
-                                      retencoes: d.retencoes.map((r) =>
-                                        r.id === ret.id ? { ...r, valor: e.target.value } : r
-                                      ),
-                                    }))
-                                  }
-                                  placeholder="Valor R$"
-                                  className="w-full px-2 py-1.5 text-xs font-mono tabular-nums border border-slate-200 rounded-md bg-white"
-                                />
-                              </div>
-
-                              <div className="col-span-3">
-                                <MaskedDateInput
-                                  value={ret.vencimento}
-                                  onChange={(iso) =>
-                                    updateSelectedDraft((d) => ({
-                                      ...d,
-                                      retencoes: d.retencoes.map((r) =>
-                                        r.id === ret.id ? { ...r, vencimento: iso } : r
-                                      ),
-                                    }))
-                                  }
-                                  className="w-full px-2 py-1.5 text-xs font-mono tabular-nums border border-slate-200 rounded-md bg-white"
-                                />
-                              </div>
-
-                              <div className="col-span-1 flex justify-end">
-                                <button
-                                  type="button"
-                                  onClick={() =>
-                                    updateSelectedDraft((d) => ({
-                                      ...d,
-                                      retencoes: d.retencoes.filter((r) => r.id !== ret.id),
-                                    }))
-                                  }
-                                  className="p-1 text-slate-400 hover:text-rose-600 cursor-pointer"
-                                  title="Remover retenção"
-                                >
-                                  <Trash2 className="w-3.5 h-3.5" />
-                                </button>
-                              </div>
-                            </div>
-
-                            <div className="flex items-center justify-between gap-2 text-[11px] text-slate-600">
-                              <label className="inline-flex items-center gap-1.5 cursor-pointer">
-                                <input
-                                  type="checkbox"
-                                  checked={ret.reter}
-                                  onChange={(e) =>
-                                    updateSelectedDraft((d) => ({
-                                      ...d,
-                                      retencoes: d.retencoes.map((r) =>
-                                        r.id === ret.id ? { ...r, reter: e.target.checked } : r
-                                      ),
-                                    }))
-                                  }
-                                  className="rounded border-slate-300 text-blue-600"
-                                />
-                                <span>Reter (abater do líquido)</span>
-                              </label>
-                              {ret.aliquota && (
-                                <span className="font-mono tabular-nums text-slate-500">
-                                  Alíquota: {ret.aliquota}%
-                                </span>
-                              )}
-                            </div>
-                          </div>
-                        ))}
-                      </div>
-                    )}
-
-                    {/* Tributação EFD-Reinf (exibida quando houver PCC/INSS ou expandida manualmente) */}
-                    {(hasPccRetencao || hasInssRetencao || showTributacao) && (
-                      <div className="border border-slate-200 rounded-lg overflow-hidden">
-                        <button
-                          type="button"
-                          onClick={() => setShowTributacao((v) => !v)}
-                          className="w-full px-3 py-2 bg-slate-50 flex items-center justify-between text-xs font-medium text-slate-700 cursor-pointer"
-                        >
-                          <span className="flex items-center gap-1.5">
-                            <span>Tributação EFD-Reinf</span>
-                            {(isNaturezaMissing || isServicoMissingForInss) && (
-                              <span className="text-[11px] text-amber-700 font-semibold">
-                                · Atenção: preencher dados fiscais
-                              </span>
-                            )}
-                          </span>
-                          {showTributacao ? (
-                            <ChevronUp className="w-3.5 h-3.5 text-slate-400" />
-                          ) : (
-                            <ChevronDown className="w-3.5 h-3.5 text-slate-400" />
-                          )}
-                        </button>
-
-                        {(showTributacao || isNaturezaMissing || isServicoMissingForInss) && (
-                          <div className="p-3 space-y-2.5 bg-white border-t border-slate-200">
-                            <div>
-                              <label className="block text-[11px] font-medium text-slate-700 mb-1">
-                                Natureza de Rendimento
-                              </label>
-                              <select
-                                value={selectedItem.draft.naturezaRendimento}
-                                onChange={(e) =>
-                                  updateSelectedDraft((d) => ({
-                                    ...d,
-                                    naturezaRendimento: e.target.value,
-                                  }))
-                                }
-                                className="w-full px-2 py-1.5 text-xs border border-slate-200 rounded-md bg-white"
-                              >
-                                <option value="">Selecionar...</option>
-                                {NATUREZAS_RENDIMENTO.map((n) => (
-                                  <option key={n.codigo} value={n.codigo}>
-                                    {n.codigo} - {n.descricao}
-                                  </option>
-                                ))}
-                              </select>
-                            </div>
-
-                            {hasInssRetencao && (
-                              <div>
-                                <label className="block text-[11px] font-medium text-slate-700 mb-1">
-                                  Serviço Prestado (INSS / Cessão de Mão de Obra)
-                                </label>
-                                <select
-                                  value={selectedItem.draft.servicoPrestado}
-                                  onChange={(e) =>
-                                    updateSelectedDraft((d) => ({
-                                      ...d,
-                                      servicoPrestado: e.target.value,
-                                    }))
-                                  }
-                                  className="w-full px-2 py-1.5 text-xs border border-slate-200 rounded-md bg-white"
-                                >
-                                  <option value="">Selecionar...</option>
-                                  {SERVICOS_PRESTADOS.map((s) => (
-                                    <option key={s.codigo} value={s.codigo}>
-                                      {s.codigo} - {s.descricao}
-                                    </option>
-                                  ))}
-                                </select>
-                              </div>
-                            )}
-
-                            <div>
-                              <label className="block text-[11px] font-medium text-slate-700 mb-1">
-                                Classificação Tributária (opcional)
-                              </label>
-                              <select
-                                value={selectedItem.draft.classificacaoTributaria}
-                                onChange={(e) =>
-                                  updateSelectedDraft((d) => ({
-                                    ...d,
-                                    classificacaoTributaria: e.target.value,
-                                  }))
-                                }
-                                className="w-full px-2 py-1.5 text-xs border border-slate-200 rounded-md bg-white"
-                              >
-                                <option value="">Selecionar...</option>
-                                {CLASSIFICACOES_TRIBUTARIAS.map((c) => (
-                                  <option key={c.codigo} value={c.codigo}>
-                                    {c.codigo} - {c.descricao}
-                                  </option>
-                                ))}
-                              </select>
-                            </div>
-                          </div>
-                        )}
-                      </div>
-                    )}
-                  </div>
+                  <PdfInvoiceRetencoesSection
+                    draft={selectedItem.draft}
+                    impostosList={impostosList}
+                    hasPccRetencao={hasPccRetencao}
+                    hasInssRetencao={hasInssRetencao}
+                    showTributacao={showTributacao}
+                    isNaturezaMissing={isNaturezaMissing}
+                    isServicoMissingForInss={isServicoMissingForInss}
+                    onToggleShowTributacao={() => setShowTributacao((v) => !v)}
+                    onUpdateDraft={updateSelectedDraft}
+                  />
 
                   {/* SEÇÃO 5: Grade de Parcelas (quando modoLancamento === 'parcelada') */}
-                  {selectedItem.draft.modoLancamento === 'parcelada' && (
-                    <div className="space-y-2.5 pt-3 border-t border-slate-100">
-                      <div className="flex items-end justify-between gap-3">
-                        <div>
-                          <label
-                            htmlFor="pdf-num-parcelas-input"
-                            className="block text-xs font-medium text-slate-700 mb-1"
-                          >
-                            Nº de Parcelas
-                          </label>
-                          <input
-                            id="pdf-num-parcelas-input"
-                            type="text"
-                            inputMode="numeric"
-                            value={parcelasCountInput}
-                            onChange={(e) => handleParcelasCountChange(e.target.value)}
-                            onBlur={() => {
-                              const parsed = parseInt(parcelasCountInput, 10);
-                              if (!Number.isFinite(parsed) || parsed < 2) {
-                                setParcelasCountInput(
-                                  String(selectedItem.draft.parcelas.length || 2)
-                                );
-                              } else if (parsed > 60) {
-                                handleParcelasCountChange('60');
-                              }
-                            }}
-                            placeholder="Ex: 3"
-                            className="w-24 px-2.5 py-1.5 text-xs font-mono tabular-nums border border-slate-200 rounded-lg bg-white text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-600"
-                          />
-                        </div>
-                        <button
-                          type="button"
-                          onClick={() =>
-                            updateSelectedDraft((d) => {
-                              const values = distributeNetEvenly(
-                                draftMetrics.liquido,
-                                d.parcelas.length || 2
-                              );
-                              return {
-                                ...d,
-                                parcelas: d.parcelas.map((p, idx) => ({
-                                  ...p,
-                                  valor: formatNumberPtBr(values[idx] ?? 0),
-                                })),
-                              };
-                            })
-                          }
-                          className="text-xs font-medium text-blue-600 hover:text-blue-800 pb-1.5 cursor-pointer"
-                        >
-                          Dividir igualmente
-                        </button>
-                      </div>
-
-                      <div className="space-y-2">
-                        {selectedItem.draft.parcelas.map((parc, idx) => (
-                          <div
-                            key={parc.id}
-                            className="p-2.5 rounded-lg border border-slate-200 bg-slate-50/50 space-y-2"
-                          >
-                            <div className="flex items-center justify-between text-[11px] font-medium text-slate-600">
-                              <span className="font-mono tabular-nums">
-                                Parcela {idx + 1} de {selectedItem.draft.parcelas.length}
-                              </span>
-                              {selectedItem.draft.parcelas.length > 2 && (
-                                <button
-                                  type="button"
-                                  onClick={() =>
-                                    updateSelectedDraft((d) => ({
-                                      ...d,
-                                      parcelas: d.parcelas
-                                        .filter((p) => p.id !== parc.id)
-                                        .map((p, i, arr) => ({
-                                          ...p,
-                                          numeroParcela: i + 1,
-                                          totalParcelas: arr.length,
-                                        })),
-                                    }))
-                                  }
-                                  className="text-slate-400 hover:text-rose-600 cursor-pointer"
-                                >
-                                  Remover
-                                </button>
-                              )}
-                            </div>
-                            <div className="grid grid-cols-3 gap-2">
-                              <MaskedDateInput
-                                value={parc.vencimento}
-                                onChange={(iso) =>
-                                  updateSelectedDraft((d) => ({
-                                    ...d,
-                                    parcelas: d.parcelas.map((p) =>
-                                      p.id === parc.id ? { ...p, vencimento: iso } : p
-                                    ),
-                                  }))
-                                }
-                                className="w-full px-2 py-1.5 text-xs font-mono tabular-nums border border-slate-200 rounded-md bg-white"
-                              />
-                              <input
-                                type="text"
-                                value={parc.valor}
-                                onChange={(e) =>
-                                  updateSelectedDraft((d) => ({
-                                    ...d,
-                                    parcelas: d.parcelas.map((p) =>
-                                      p.id === parc.id ? { ...p, valor: e.target.value } : p
-                                    ),
-                                  }))
-                                }
-                                placeholder="Valor líquido"
-                                className="w-full px-2 py-1.5 text-xs font-mono tabular-nums border border-slate-200 rounded-md bg-white"
-                              />
-                              <select
-                                value={parc.formaPagamento}
-                                onChange={(e) =>
-                                  updateSelectedDraft((d) => ({
-                                    ...d,
-                                    parcelas: d.parcelas.map((p) =>
-                                      p.id === parc.id
-                                        ? { ...p, formaPagamento: e.target.value }
-                                        : p
-                                    ),
-                                  }))
-                                }
-                                className="w-full px-2 py-1.5 text-xs border border-slate-200 rounded-md bg-white"
-                              >
-                                {FORMAS_PAGAMENTO.map((fp) => (
-                                  <option key={fp.id} value={fp.id}>
-                                    {fp.nome}
-                                  </option>
-                                ))}
-                              </select>
-                            </div>
-                            {parc.formaPagamento === '0' && (
-                              <input
-                                type="text"
-                                value={formatLinhaDigitavelDisplay(parc.codigoBarras)}
-                                onChange={(e) =>
-                                  updateSelectedDraft((d) => ({
-                                    ...d,
-                                    parcelas: d.parcelas.map((p) =>
-                                      p.id === parc.id
-                                        ? { ...p, codigoBarras: onlyDigits(e.target.value) }
-                                        : p
-                                    ),
-                                  }))
-                                }
-                                placeholder="Linha digitável desta parcela"
-                                className="w-full px-2 py-1.5 text-[11px] font-mono tabular-nums border border-slate-200 rounded-md bg-white"
-                              />
-                            )}
-                          </div>
-                        ))}
-                      </div>
-
-                      {Math.abs(draftMetrics.parcelasDiff) >= 0.01 && (
-                        <div className="p-2 rounded-md bg-amber-50 border border-amber-200 text-[11px] font-mono tabular-nums text-amber-900">
-                          Soma das parcelas: R$ {formatNumberPtBr(draftMetrics.somaParcelas)} · Líquido esperado: R$ {formatNumberPtBr(draftMetrics.liquido)} (Dif.: R$ {formatNumberPtBr(draftMetrics.parcelasDiff)})
-                        </div>
-                      )}
-                    </div>
-                  )}
+                  <PdfInvoiceParcelasSection
+                    draft={selectedItem.draft}
+                    draftMetrics={draftMetrics}
+                    parcelasCountInput={parcelasCountInput}
+                    onParcelasCountChange={handleParcelasCountChange}
+                    onSetParcelasCountInput={setParcelasCountInput}
+                    onUpdateDraft={updateSelectedDraft}
+                  />
 
                   {/* Observações */}
                   <div className="pt-2 border-t border-slate-100">

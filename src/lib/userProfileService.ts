@@ -44,9 +44,24 @@ export async function fetchIsCurrentUserAdmin(userId: string): Promise<boolean> 
   }
 }
 
-function isMissingAdminRpc(error: any): boolean {
-  const code = String(error?.code || '');
-  const msg = String(error?.message || '').toLowerCase();
+interface SupabaseErrorLike {
+  code?: unknown;
+  message?: unknown;
+}
+
+function getErrorMessage(err: unknown, fallback: string): string {
+  if (err instanceof Error && err.message) return err.message;
+  if (typeof err === 'object' && err !== null && 'message' in err) {
+    const msg = String((err as { message?: unknown }).message || '').trim();
+    if (msg) return msg;
+  }
+  return fallback;
+}
+
+function isMissingAdminRpc(error: unknown): boolean {
+  const errObj = (typeof error === 'object' && error !== null ? error : {}) as SupabaseErrorLike;
+  const code = String(errObj.code || '');
+  const msg = String(errObj.message || '').toLowerCase();
   return (
     code === '42883' ||
     code === 'PGRST202' ||
@@ -89,20 +104,23 @@ export async function fetchAdminUsersList(): Promise<{
       };
     }
 
-    const users: AdminUserItem[] = (Array.isArray(data) ? data : []).map((row: any) => ({
-      user_id: String(row.user_id || ''),
-      email: String(row.email || ''),
-      nome: typeof row.nome === 'string' && row.nome.trim() ? row.nome.trim() : null,
-      role: String(row.role || '').toLowerCase() === 'admin' ? 'admin' : 'operador',
-      created_at: row.created_at || null,
-      last_sign_in_at: row.last_sign_in_at || null,
-    }));
+    const users: AdminUserItem[] = (Array.isArray(data) ? data : []).map((rawRow: unknown) => {
+      const row = (typeof rawRow === 'object' && rawRow !== null ? rawRow : {}) as Record<string, unknown>;
+      return {
+        user_id: String(row.user_id || ''),
+        email: String(row.email || ''),
+        nome: typeof row.nome === 'string' && row.nome.trim() ? row.nome.trim() : null,
+        role: String(row.role || '').toLowerCase() === 'admin' ? 'admin' : 'operador',
+        created_at: typeof row.created_at === 'string' ? row.created_at : null,
+        last_sign_in_at: typeof row.last_sign_in_at === 'string' ? row.last_sign_in_at : null,
+      };
+    });
 
     return { users, currentUserId };
-  } catch (err: any) {
+  } catch (err: unknown) {
     return {
       users: [],
-      error: err?.message || 'Erro inesperado ao consultar usuários.',
+      error: getErrorMessage(err, 'Erro inesperado ao consultar usuários.'),
     };
   }
 }
@@ -131,10 +149,10 @@ export async function updateAdminUserProfile(params: {
 
     clearDespesaAuditoriaCache();
     return { ok: true };
-  } catch (err: any) {
+  } catch (err: unknown) {
     return {
       ok: false,
-      error: err?.message || 'Erro inesperado ao salvar alterações do usuário.',
+      error: getErrorMessage(err, 'Erro inesperado ao salvar alterações do usuário.'),
     };
   }
 }

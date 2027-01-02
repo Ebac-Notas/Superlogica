@@ -33,11 +33,30 @@ const MONTHS_PT_FULL = [
 // Cache em memória: idCondominio -> data de fechamento ISO (YYYY-MM-DD) ou '' quando confirmado sem fechamento
 const closingDateRegistry = new Map<string, string>();
 
+export type DateFormatHint = 'AUTO_API' | 'MDY' | 'DMY' | 'ISO';
+
+function buildValidatedIsoDate(year: number, month: number, day: number): string {
+  if (year < 1990 || month < 1 || month > 12 || day < 1 || day > 31) return '';
+  const dt = new Date(year, month - 1, day);
+  if (
+    dt.getFullYear() !== year ||
+    dt.getMonth() !== month - 1 ||
+    dt.getDate() !== day
+  ) {
+    return '';
+  }
+  return `${String(year).padStart(4, '0')}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+}
+
 /**
- * Converte uma data vinda da API Superlógica (MM/DD/AAAA, YYYY-MM-DD ou DD/MM/AAAA)
- * para formato ISO estrito YYYY-MM-DD. Retorna '' para datas vazias ou inválidas.
+ * Converte uma data para formato ISO estrito YYYY-MM-DD com validação real de calendário.
+ * Aceita `formatHint` explícito ('MDY' para API Superlógica Condor, 'DMY' para padrão brasileiro,
+ * 'ISO' para YYYY-MM-DD, ou 'AUTO_API' para manter compatibilidade com payloads da API).
  */
-export function parseClosingOrApiDateToIso(raw?: string | null): string {
+export function parseClosingOrApiDateToIso(
+  raw?: string | null,
+  formatHint: DateFormatHint = 'AUTO_API'
+): string {
   if (!raw) return '';
   const trimmed = String(raw).trim();
   if (
@@ -56,17 +75,27 @@ export function parseClosingOrApiDateToIso(raw?: string | null): string {
     const year = parseInt(isoMatch[1], 10);
     const month = parseInt(isoMatch[2], 10);
     const day = parseInt(isoMatch[3], 10);
-    if (year < 1990 || month < 1 || month > 12 || day < 1 || day > 31) return '';
-    return `${String(year).padStart(4, '0')}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+    return buildValidatedIsoDate(year, month, day);
   }
 
-  // Formato com barra ou hífen: MM/DD/AAAA (padrão oficial Superlógica) ou DD/MM/AAAA
+  if (formatHint === 'ISO') {
+    return '';
+  }
+
+  // Formato com barra ou hífen: MM/DD/AAAA (API Superlógica) ou DD/MM/AAAA (BR)
   const slashMatch = trimmed.match(/^(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{4})/);
   if (slashMatch) {
     const p1 = parseInt(slashMatch[1], 10);
     const p2 = parseInt(slashMatch[2], 10);
     const year = parseInt(slashMatch[3], 10);
     if (year < 1990) return '';
+
+    if (formatHint === 'DMY') {
+      return buildValidatedIsoDate(year, p2, p1);
+    }
+    if (formatHint === 'MDY') {
+      return buildValidatedIsoDate(year, p1, p2);
+    }
 
     let month: number;
     let day: number;
@@ -84,32 +113,66 @@ export function parseClosingOrApiDateToIso(raw?: string | null): string {
       day = p2;
     }
 
-    if (month < 1 || month > 12 || day < 1 || day > 31) return '';
-    return `${String(year).padStart(4, '0')}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+    return buildValidatedIsoDate(year, month, day);
   }
 
   return '';
 }
 
 /**
+ * Converte explicitamente uma data no padrão da API Superlógica Condor (MM/DD/AAAA ou ISO).
+ */
+export function parseSuperlogicaApiDateToIso(raw?: string | null): string {
+  return parseClosingOrApiDateToIso(raw, 'MDY');
+}
+
+/**
+ * Converte explicitamente uma data no padrão brasileiro (DD/MM/AAAA ou ISO),
+ * sem jamais inverter dia e mês quando ambos são <= 12.
+ */
+export function parseBrazilianDateToIso(raw?: string | null): string {
+  return parseClosingOrApiDateToIso(raw, 'DMY');
+}
+
+/**
+ * Converte uma data válida para o padrão MM/DD/AAAA exigido pela API Superlógica Condor.
+ * Usa validação estrita de calendário para impedir datas impossíveis (ex.: 31/02) ou inversões silenciosas.
+ */
+export function formatIsoToSuperlogicaMdy(
+  raw?: string | null,
+  formatHint: DateFormatHint = 'AUTO_API'
+): string {
+  const iso = parseClosingOrApiDateToIso(raw, formatHint);
+  if (!iso) return '';
+  const [y, m, d] = iso.split('-');
+  return `${m}/${d}/${y}`;
+}
+
+function asStringField(obj: Record<string, unknown>, key: string): string | undefined {
+  const v = obj[key];
+  return typeof v === 'string' ? v : undefined;
+}
+
+/**
  * Extrai a data de fechamento contábil/financeiro (ISO YYYY-MM-DD) de um CondominioItem ou payload bruto.
  */
 export function extractCondominioClosingDateIso(
-  condominio?: CondominioItem | Record<string, any> | null
+  condominio?: CondominioItem | Record<string, unknown> | null
 ): string {
   if (!condominio || typeof condominio !== 'object') return '';
-  const c = condominio as any;
-  const raw = c.raw && typeof c.raw === 'object' ? c.raw : c;
+  const c = condominio as unknown as Record<string, unknown>;
+  const raw =
+    c.raw && typeof c.raw === 'object' ? (c.raw as Record<string, unknown>) : c;
 
-  const candidates = [
-    c.fechamento,
-    raw.dt_fechamento_cond,
-    raw.DT_FECHAMENTO_COND,
-    raw.dt_ultimofechamento_cond,
-    raw.DT_ULTIMOFECHAMENTO_COND,
-    raw.dt_fechamentomes_cond,
-    raw.DT_FECHAMENTOMES_COND,
-    raw.fechamento,
+  const candidates: Array<string | undefined> = [
+    asStringField(c, 'fechamento'),
+    asStringField(raw, 'dt_fechamento_cond'),
+    asStringField(raw, 'DT_FECHAMENTO_COND'),
+    asStringField(raw, 'dt_ultimofechamento_cond'),
+    asStringField(raw, 'DT_ULTIMOFECHAMENTO_COND'),
+    asStringField(raw, 'dt_fechamentomes_cond'),
+    asStringField(raw, 'DT_FECHAMENTOMES_COND'),
+    asStringField(raw, 'fechamento'),
   ];
 
   for (const cand of candidates) {
@@ -218,11 +281,12 @@ export function getNextOpenDateIso(closingDateIso?: string | null): string {
  */
 export function isDateInClosedPeriod(
   dateStr?: string | null,
-  closingDateIso?: string | null
+  closingDateIso?: string | null,
+  targetFormatHint: DateFormatHint = 'AUTO_API'
 ): boolean {
   const closingIso = parseClosingOrApiDateToIso(closingDateIso);
   if (!closingIso) return false;
-  const targetIso = parseClosingOrApiDateToIso(dateStr);
+  const targetIso = parseClosingOrApiDateToIso(dateStr, targetFormatHint);
   if (!targetIso) return false;
   return targetIso <= closingIso;
 }
@@ -262,7 +326,7 @@ export function isInstallmentExpense(
   if (numStr && /\d+\s*(?:\/|de)\s*[2-9]|\d+\s*(?:\/|de)\s*\d{2,}/i.test(numStr)) {
     return true;
   }
-  const raw = (despesa.raw || {}) as Record<string, any>;
+  const raw = (despesa.raw || {}) as Record<string, unknown>;
   const rawTotal = Number(raw.nm_totalparcelas_des ?? raw.nm_parcelas_des ?? 0);
   if (Number.isFinite(rawTotal) && rawTotal > 1) return true;
   return false;
@@ -297,17 +361,20 @@ export function getDespesaClosedPeriodBlockReason(
 
   const closingBR = formatIsoDateBR(closingIso);
   const closingMonth = formatClosingMonthShort(closingIso);
-  const raw = (despesa.raw || {}) as Record<string, any>;
+  const raw = (despesa.raw || {}) as Record<string, unknown>;
 
   const dtLiq = parseClosingOrApiDateToIso(
     despesa.dataLiquidacao ||
-      raw.dt_liquidacao_pdes ||
-      raw.DT_LIQUIDACAO_PDES ||
-      raw.dt_liquidacao_des ||
-      raw.dt_pagamento_pdes
+      asStringField(raw, 'dt_liquidacao_pdes') ||
+      asStringField(raw, 'DT_LIQUIDACAO_PDES') ||
+      asStringField(raw, 'dt_liquidacao_des') ||
+      asStringField(raw, 'dt_pagamento_pdes')
   );
   const dtVenc = parseClosingOrApiDateToIso(
-    despesa.vencimento || raw.dt_vencimento_pdes || raw.DT_VENCIMENTO_PDES || raw.dt_vencimento_des
+    despesa.vencimento ||
+      asStringField(raw, 'dt_vencimento_pdes') ||
+      asStringField(raw, 'DT_VENCIMENTO_PDES') ||
+      asStringField(raw, 'dt_vencimento_des')
   );
   const isLiq = Boolean(despesa.liquidada || dtLiq);
 
@@ -393,12 +460,13 @@ export function getParcelaClosedPeriodBlockReason(
 export function checkDateAgainstClosingPeriod(
   dateStr: string | null | undefined,
   closingDateIso: string | null | undefined,
-  fieldLabel: string
+  fieldLabel: string,
+  targetFormatHint: DateFormatHint = 'AUTO_API'
 ): string | null {
   const closingIso = parseClosingOrApiDateToIso(closingDateIso);
   if (!closingIso) return null;
 
-  const targetIso = parseClosingOrApiDateToIso(dateStr);
+  const targetIso = parseClosingOrApiDateToIso(dateStr, targetFormatHint);
   if (!targetIso) return null;
 
   if (targetIso <= closingIso) {

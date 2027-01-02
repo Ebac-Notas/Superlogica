@@ -469,8 +469,43 @@ function groupWordsToLines(words: PositionalWord[], yTolerance = 0.0045): Positi
     .sort((a, b) => (a.page !== b.page ? a.page - b.page : a.y - b.y));
 }
 
+type PdfJsPageLike = Awaited<
+  ReturnType<Awaited<ReturnType<typeof getDocument>['promise']>['getPage']>
+>;
+
+interface TesseractWordLike {
+  text?: string;
+  bbox?: { x0?: number; y0?: number; x1?: number; y1?: number };
+}
+
+interface TesseractRecognizeResultLike {
+  data?: {
+    words?: TesseractWordLike[];
+    text?: string;
+  };
+}
+
+interface TesseractWorkerLike {
+  recognize: (image: HTMLCanvasElement) => Promise<TesseractRecognizeResultLike>;
+  terminate: () => Promise<unknown>;
+}
+
+interface TesseractModuleLike {
+  createWorker?: (lang: string) => Promise<TesseractWorkerLike>;
+  default?: {
+    createWorker?: (lang: string) => Promise<TesseractWorkerLike>;
+  };
+}
+
+interface PdfJsTextItemLike {
+  str?: string;
+  transform?: number[];
+  width?: number;
+  height?: number;
+}
+
 async function runOcrOnPdfPage(
-  page: any,
+  page: PdfJsPageLike,
   pageNumber: number
 ): Promise<PositionalWord[]> {
   if (typeof document === 'undefined') return [];
@@ -485,16 +520,16 @@ async function runOcrOnPdfPage(
   ctx.fillStyle = '#ffffff';
   ctx.fillRect(0, 0, canvas.width, canvas.height);
 
-  await page.render({ canvasContext: ctx, viewport }).promise;
+  await page.render({ canvasContext: ctx, canvas, viewport }).promise;
 
-  const tesseractMod: any = await import('tesseract.js');
+  const tesseractMod = (await import('tesseract.js')) as unknown as TesseractModuleLike;
   const createWorker = tesseractMod.createWorker || tesseractMod.default?.createWorker;
   if (!createWorker) return [];
 
   const worker = await createWorker('por');
   try {
     const result = await worker.recognize(canvas);
-    const ocrWords: any[] = result?.data?.words || [];
+    const ocrWords: TesseractWordLike[] = result?.data?.words || [];
     const out: PositionalWord[] = [];
 
     if (ocrWords.length > 0) {
@@ -800,7 +835,7 @@ export async function extractPositionalDocument(
     const textContent = await page.getTextContent();
     const pageWords: PositionalWord[] = [];
 
-    for (const item of textContent.items as any[]) {
+    for (const item of textContent.items as PdfJsTextItemLike[]) {
       if (!item || typeof item.str !== 'string') continue;
       const txt = item.str.trim();
       if (!txt) continue;

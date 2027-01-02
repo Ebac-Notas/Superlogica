@@ -64,10 +64,27 @@ function aistudioMediaPlugin(): Plugin {
 }
 // LINT.ThenChange(//depot/google3/java/com/google/alkali/boq/makersuite/applet_dev_service/templates/initializers/react_theme/vite.config.ts:aistudio_media_plugin)
 
+function excludeAistudioAssetsOnBuild(): Plugin {
+  return {
+    name: 'vite-plugin-exclude-aistudio-build',
+    apply: 'build',
+    closeBundle() {
+      const target = path.resolve(__dirname, 'dist', 'assets', 'aistudio');
+      try {
+        if (fs.existsSync(target)) {
+          fs.rmSync(target, { recursive: true, force: true });
+        }
+      } catch {
+        // ignore cleanup errors
+      }
+    },
+  };
+}
+
 export default defineConfig(({ command }) => {
   return {
     base: process.env.VITE_BASE_PATH || '/',
-    plugins: [react(), tailwindcss(), aistudioMediaPlugin()],
+    plugins: [react(), tailwindcss(), aistudioMediaPlugin(), excludeAistudioAssetsOnBuild()],
     resolve: {
       alias: {
         '@': path.resolve(__dirname, '.'),
@@ -84,6 +101,34 @@ export default defineConfig(({ command }) => {
           entryFileNames: 'assets/[hash].js',
           chunkFileNames: 'assets/p/[hash].js',
           assetFileNames: 'assets/[hash][extname]',
+          manualChunks(id) {
+            if (!id.includes('node_modules')) return undefined;
+            if (id.includes('/react-dom/') || id.includes('/react/') || id.includes('/scheduler/')) {
+              return 'vendor-react';
+            }
+            if (id.includes('/@supabase/')) {
+              return 'vendor-supabase';
+            }
+            if (id.includes('/lucide-react/')) {
+              return 'vendor-icons';
+            }
+            if (id.includes('/xlsx/')) {
+              return 'vendor-excel';
+            }
+            if (id.includes('/jspdf') || id.includes('/html2canvas') || id.includes('/canvg')) {
+              return 'vendor-pdf-export';
+            }
+            if (id.includes('/pdfjs-dist/')) {
+              return 'vendor-pdf-reader';
+            }
+            if (id.includes('/tesseract.js')) {
+              return 'vendor-ocr';
+            }
+            if (id.includes('/@tanstack/')) {
+              return 'vendor-virtual';
+            }
+            return undefined;
+          },
         },
       },
     },

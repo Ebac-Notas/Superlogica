@@ -1,4 +1,4 @@
-import React, { useState, useRef, useEffect } from 'react';
+import React, { useState, useRef, useEffect, lazy, Suspense } from 'react';
 import * as XLSX from 'xlsx';
 import {
   FileSpreadsheet,
@@ -21,8 +21,13 @@ import {
   Info,
 } from 'lucide-react';
 import { ContaAnalitica, FavorecidoItem, ContaBancariaItem, CondominioItem, resolveGrupoSaldo } from '../types';
-import { DarfBatchImportView } from './DarfBatchImportView';
-import { FgtsBatchImportView } from './FgtsBatchImportView';
+
+const DarfBatchImportView = lazy(() =>
+  import('./DarfBatchImportView').then((m) => ({ default: m.DarfBatchImportView }))
+);
+const FgtsBatchImportView = lazy(() =>
+  import('./FgtsBatchImportView').then((m) => ({ default: m.FgtsBatchImportView }))
+);
 import {
   submitDespesa,
   fetchFavorecidos,
@@ -131,6 +136,18 @@ export const BatchExpenseImport: React.FC<BatchExpenseImportProps> = ({
 }) => {
   // Mode: 'excel' (Spreadsheet) vs 'darf_pdf' (DARF / DCTFWeb PDF) vs 'fgts_pdf' (FGTS Digital PDF)
   const [importMode, setImportMode] = useState<'excel' | 'darf_pdf' | 'fgts_pdf'>('excel');
+  const [mountedModes, setMountedModes] = useState<{ darf_pdf: boolean; fgts_pdf: boolean }>({
+    darf_pdf: false,
+    fgts_pdf: false,
+  });
+
+  useEffect(() => {
+    if (importMode === 'darf_pdf' && !mountedModes.darf_pdf) {
+      setMountedModes((prev) => ({ ...prev, darf_pdf: true }));
+    } else if (importMode === 'fgts_pdf' && !mountedModes.fgts_pdf) {
+      setMountedModes((prev) => ({ ...prev, fgts_pdf: true }));
+    }
+  }, [importMode, mountedModes.darf_pdf, mountedModes.fgts_pdf]);
 
   // Config
   const [preValidarEmTela, setPreValidarEmTela] = useState<boolean>(true);
@@ -1478,31 +1495,53 @@ export const BatchExpenseImport: React.FC<BatchExpenseImportProps> = ({
         }
       />
 
-      {/* Visualização de DARFs (Preservado para não perder arquivos carregados ao alternar) */}
-      <div className={importMode === 'darf_pdf' ? 'block' : 'hidden'}>
-        <DarfBatchImportView
-          sessionToken={sessionToken}
-          condominios={condominios}
-          contas={contas}
-          activeCondominioId={activeCondominioId}
-          activeCondominioNome={activeCondominioNome}
-          onExpenseCreated={onExpenseCreated}
-          onNavigateToList={onNavigateToList}
-        />
-      </div>
+      {/* Visualização de DARFs (Carregada sob demanda na primeira abertura e preservada ao alternar) */}
+      {(mountedModes.darf_pdf || importMode === 'darf_pdf') && (
+        <div className={importMode === 'darf_pdf' ? 'block' : 'hidden'}>
+          <Suspense
+            fallback={
+              <div className="bg-white border border-slate-200 rounded-xl p-10 flex items-center justify-center gap-2 text-sm text-slate-500">
+                <RefreshCw className="w-4 h-4 animate-spin text-blue-600" />
+                <span>Carregando importador de DARFs...</span>
+              </div>
+            }
+          >
+            <DarfBatchImportView
+              sessionToken={sessionToken}
+              condominios={condominios}
+              contas={contas}
+              activeCondominioId={activeCondominioId}
+              activeCondominioNome={activeCondominioNome}
+              onExpenseCreated={onExpenseCreated}
+              onNavigateToList={onNavigateToList}
+            />
+          </Suspense>
+        </div>
+      )}
 
-      {/* Visualização de FGTS Digital (Preservado para não perder arquivos carregados ao alternar) */}
-      <div className={importMode === 'fgts_pdf' ? 'block' : 'hidden'}>
-        <FgtsBatchImportView
-          sessionToken={sessionToken}
-          condominios={condominios}
-          contas={contas}
-          activeCondominioId={activeCondominioId}
-          activeCondominioNome={activeCondominioNome}
-          onExpenseCreated={onExpenseCreated}
-          onNavigateToList={onNavigateToList}
-        />
-      </div>
+      {/* Visualização de FGTS Digital (Carregada sob demanda na primeira abertura e preservada ao alternar) */}
+      {(mountedModes.fgts_pdf || importMode === 'fgts_pdf') && (
+        <div className={importMode === 'fgts_pdf' ? 'block' : 'hidden'}>
+          <Suspense
+            fallback={
+              <div className="bg-white border border-slate-200 rounded-xl p-10 flex items-center justify-center gap-2 text-sm text-slate-500">
+                <RefreshCw className="w-4 h-4 animate-spin text-blue-600" />
+                <span>Carregando importador de FGTS Digital...</span>
+              </div>
+            }
+          >
+            <FgtsBatchImportView
+              sessionToken={sessionToken}
+              condominios={condominios}
+              contas={contas}
+              activeCondominioId={activeCondominioId}
+              activeCondominioNome={activeCondominioNome}
+              onExpenseCreated={onExpenseCreated}
+              onNavigateToList={onNavigateToList}
+            />
+          </Suspense>
+        </div>
+      )}
 
       {/* Visualização de Importação Excel */}
       <div className={importMode === 'excel' ? 'block' : 'hidden'}>

@@ -1,10 +1,9 @@
 import React, { useState, useEffect, useCallback, useRef, lazy, Suspense } from 'react';
 import { supabase } from './lib/supabase';
 import { SidebarDrawer } from './components/SidebarDrawer';
-import { AppView } from './components/Navbar';
+import { AppView } from './types';
 import { CondominioHeader } from './components/CondominioHeader';
 import { ExpenseListView } from './components/ExpenseListView';
-import { PendingRecurrentExpensesView } from './components/PendingRecurrentExpensesView';
 import { CheckCircle2, X } from 'lucide-react';
 import {
   fetchCondominios,
@@ -27,6 +26,8 @@ import {
   markRecurrentOccurrenceLaunched,
   getLaunchedRecurrentMap,
   isRecurrentOccurrenceLaunched,
+  hydrateLaunchedRecurrentFromSupabase,
+  subscribeLaunchedRecurrentRealtime,
 } from './lib/recurrentExpensesService';
 import {
   extractCondominioCode3,
@@ -37,8 +38,19 @@ import {
   subscribeLembretesRealtime,
 } from './lib/lembretesService';
 import { fetchIsCurrentUserAdmin } from './lib/userProfileService';
+import {
+  readCurrentAppRoute,
+  syncBrowserHash,
+  isAdminOnlyView,
+  DEFAULT_APP_VIEW,
+} from './lib/appRouter';
 
 // Carregamento sob demanda dos módulos secundários (e painel admin somente quando autorizado)
+const PendingRecurrentExpensesView = lazy(() =>
+  import('./components/PendingRecurrentExpensesView').then((m) => ({
+    default: m.PendingRecurrentExpensesView,
+  }))
+);
 const ExpenseForm = lazy(() =>
   import('./components/ExpenseForm').then((m) => ({ default: m.ExpenseForm }))
 );
@@ -136,12 +148,19 @@ export default function AuthenticatedApp({
   const [isSidebarOpen, setIsSidebarOpen] = useState<boolean>(false);
   const [isFavorecidosModalOpen, setIsFavorecidosModalOpen] = useState<boolean>(false);
 
-  // Active View — entra direto na listagem de despesas (estilo Superlógica Condor)
-  const [activeView, setActiveView] = useState<AppView>('list_all');
+  // Rota inicial lida da URL hash (#/despesas?condo=...&mes=AAAA-MM)
+  const initialRouteRef = useRef(readCurrentAppRoute());
+  const initialCondoFromUrlRef = useRef<string>(initialRouteRef.current.condominioId || '');
+  const lastSyncedViewRef = useRef<AppView>(initialRouteRef.current.view);
+  const lastSyncedHashRef = useRef<string>('');
+  const isApplyingHashRef = useRef<boolean>(false);
+
+  // Active View — entra direto na listagem de despesas (ou restaura rota da URL no F5)
+  const [activeView, setActiveView] = useState<AppView>(() => initialRouteRef.current.view);
   const [isNewExpenseModalOpen, setIsNewExpenseModalOpen] = useState<boolean>(false);
   const [globalToast, setGlobalToast] = useState<string | null>(initialToast);
 
-  // Condominiums & Active Selection (sempre inicia no condomínio 003 ao abrir o programa)
+  // Condominiums & Active Selection (sempre inicia no condomínio da URL ou 003 ao abrir o programa)
   const [condominios, setCondominios] = useState<CondominioItem[]>([]);
   const [selectedCondominioId, setSelectedCondominioId] = useState<string>('');
   const [lastSpecificCondominioId, setLastSpecificCondominioId] = useState<string>('');
@@ -167,6 +186,9 @@ export default function AuthenticatedApp({
 
   // Mês de referência e busca textual compartilhados entre Geral, Despesas e Recorrentes a Lançar
   const [sharedMonthRef, setSharedMonthRef] = useState<{ year: number; month: number }>(() => {
+    if (initialRouteRef.current.monthRef) {
+      return initialRouteRef.current.monthRef;
+    }
     const now = new Date();
     return { year: now.getFullYear(), month: now.getMonth() };
   });
@@ -176,17 +198,21 @@ export default function AuthenticatedApp({
   );
   const [urgentLembretesCount, setUrgentLembretesCount] = useState<number>(0);
   const [isAdmin, setIsAdmin] = useState<boolean>(false);
+  const [adminCheckLoaded, setAdminCheckLoaded] = useState<boolean>(false);
 
-  // Refs para sincronização sem race conditions (inicializa no mês atual)
+  // Refs para sincronização sem race conditions (inicializa no mês da URL ou atual)
   const despesasReqIdRef = useRef<number>(0);
   const despesasAbortRef = useRef<AbortController | null>(null);
   const condominiosRef = useRef<CondominioItem[]>(condominios);
   condominiosRef.current = condominios;
   const lastFetchOptionsRef = useRef<FetchDespesasOptions | undefined>(
     (() => {
-      const now = new Date();
-      const firstDay = new Date(now.getFullYear(), now.getMonth(), 1);
-      const lastDay = new Date(now.getFullYear(), now.getMonth() + 1, 0);
+      const baseMonth = initialRouteRef.current.monthRef || {
+        year: new Date().getFullYear(),
+        month: new Date().getMonth(),
+      };
+      const firstDay = new Date(baseMonth.year, baseMonth.month, 1);
+      const lastDay = new Date(baseMonth.year, baseMonth.month + 1, 0);
       const fmt = (d: Date) =>
         `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(
           d.getDate()
@@ -219,12 +245,15 @@ export default function AuthenticatedApp({
   useEffect(() => {
     if (!sessionUserId) {
       setIsAdmin(false);
+      setAdminCheckLoaded(false);
       return;
     }
     let cancelled = false;
+    setAdminCheckLoaded(false);
     fetchIsCurrentUserAdmin(sessionUserId).then((allowed) => {
       if (!cancelled) {
         setIsAdmin(allowed);
+        setAdminCheckLoaded(true);
       }
     });
     return () => {
@@ -232,12 +261,86 @@ export default function AuthenticatedApp({
     };
   }, [sessionUserId]);
 
-  // Garante que usuários sem permissão admin nunca permaneçam na aba privada
+  // Garante que usuários sem permissão admin nunca permaneçam em abas administrativas ou técnicas
   useEffect(() => {
-    if (!isAdmin && activeView === 'admin_privado') {
-      setActiveView('list_all');
+    if (adminCheckLoaded && !isAdmin && isAdminOnlyView(activeView)) {
+      setActiveView(DEFAULT_APP_VIEW);
     }
-  }, [isAdmin, activeView]);
+  }, [adminCheckLoaded, isAdmin, activeView]);
+
+  // Sincroniza estado -> URL hash (push em mudança de tela, replace em troca de condomínio/mês)
+  useEffect(() => {
+    if (isApplyingHashRef.current) {
+      isApplyingHashRef.current = false;
+      lastSyncedViewRef.current = activeView;
+      return;
+    }
+    if (adminCheckLoaded && !isAdmin && isAdminOnlyView(activeView)) {
+      return;
+    }
+    const viewChanged = lastSyncedViewRef.current !== activeView;
+    lastSyncedViewRef.current = activeView;
+    const effectiveCondo = selectedCondominioId || initialCondoFromUrlRef.current || undefined;
+    const nextHash = syncBrowserHash(
+      {
+        view: activeView,
+        condominioId: effectiveCondo,
+        monthRef: sharedMonthRef,
+      },
+      viewChanged ? 'push' : 'replace'
+    );
+    lastSyncedHashRef.current = nextHash;
+  }, [activeView, selectedCondominioId, sharedMonthRef, adminCheckLoaded, isAdmin]);
+
+  // Escuta botão Voltar / Avançar do navegador e edição direta da URL hash
+  useEffect(() => {
+    const handleHashChange = () => {
+      if (typeof window === 'undefined') return;
+      if (window.location.hash && window.location.hash === lastSyncedHashRef.current) {
+        return;
+      }
+      const parsed = readCurrentAppRoute();
+      const targetView =
+        adminCheckLoaded && !isAdmin && isAdminOnlyView(parsed.view)
+          ? DEFAULT_APP_VIEW
+          : parsed.view;
+
+      isApplyingHashRef.current = true;
+      lastSyncedHashRef.current = window.location.hash;
+      lastSyncedViewRef.current = targetView;
+
+      setActiveView((prev) => (prev === targetView ? prev : targetView));
+
+      if (parsed.monthRef) {
+        setSharedMonthRef((prev) =>
+          prev.year === parsed.monthRef!.year && prev.month === parsed.monthRef!.month
+            ? prev
+            : parsed.monthRef!
+        );
+      }
+
+      if (parsed.condominioId) {
+        const list = condominiosRef.current;
+        if (
+          parsed.condominioId === '-1' ||
+          list.some((c) => String(c.id) === String(parsed.condominioId))
+        ) {
+          setSelectedCondominioId((prev) =>
+            prev === parsed.condominioId ? prev : parsed.condominioId!
+          );
+          if (parsed.condominioId !== '-1') {
+            setLastSpecificCondominioId(parsed.condominioId);
+          }
+          sessionStorage.setItem('sl_active_condominio_id', parsed.condominioId);
+        }
+      }
+    };
+
+    window.addEventListener('hashchange', handleHashChange);
+    return () => {
+      window.removeEventListener('hashchange', handleHashChange);
+    };
+  }, [adminCheckLoaded, isAdmin]);
 
   // Carregar contagem leve de lembretes vencendo hoje / vencidos direto do Supabase
   useEffect(() => {
@@ -253,6 +356,26 @@ export default function AuthenticatedApp({
     };
     refreshUrgentCount();
     const unsubscribe = subscribeLembretesRealtime(refreshUrgentCount);
+    return () => {
+      cancelled = true;
+      unsubscribe();
+    };
+  }, [sessionUserId]);
+
+  // Hidrata e escuta baixas cirúrgicas de despesas recorrentes em tempo real (multi-operador)
+  useEffect(() => {
+    if (!sessionUserId) return;
+    let cancelled = false;
+    void hydrateLaunchedRecurrentFromSupabase(true).then(() => {
+      if (!cancelled) {
+        setRecurrentBaixaVersion((v) => v + 1);
+      }
+    });
+    const unsubscribe = subscribeLaunchedRecurrentRealtime(() => {
+      if (!cancelled) {
+        setRecurrentBaixaVersion((v) => v + 1);
+      }
+    });
     return () => {
       cancelled = true;
       unsubscribe();
@@ -356,7 +479,22 @@ export default function AuthenticatedApp({
             sortedCondominios[0];
           const defaultId = defaultCondo.id;
 
+          const requestedUrlCondo = initialCondoFromUrlRef.current;
+          initialCondoFromUrlRef.current = '';
+
           setSelectedCondominioId((prev) => {
+            if (requestedUrlCondo) {
+              if (
+                requestedUrlCondo === '-1' ||
+                sortedCondominios.some((c) => String(c.id) === String(requestedUrlCondo))
+              ) {
+                sessionStorage.setItem('sl_active_condominio_id', requestedUrlCondo);
+                if (requestedUrlCondo !== '-1') {
+                  setLastSpecificCondominioId(requestedUrlCondo);
+                }
+                return requestedUrlCondo;
+              }
+            }
             if (prev === '-1') {
               return prev;
             }
@@ -371,6 +509,13 @@ export default function AuthenticatedApp({
           });
           setLastSpecificCondominioId((prev) => {
             if (prev && sortedCondominios.some((c) => c.id === prev)) return prev;
+            if (
+              requestedUrlCondo &&
+              requestedUrlCondo !== '-1' &&
+              sortedCondominios.some((c) => String(c.id) === String(requestedUrlCondo))
+            ) {
+              return requestedUrlCondo;
+            }
             return defaultId;
           });
         } else if (res.error) {
@@ -693,7 +838,12 @@ export default function AuthenticatedApp({
         onClose={() => setIsSidebarOpen(false)}
         activeView={activeView}
         onSelectView={(view) => {
-          if (view === 'admin_privado' && !isAdmin) {
+          if (
+            (view === 'admin_privado' ||
+              view === 'test_condominios' ||
+              view === 'debug_proxy') &&
+            !isAdmin
+          ) {
             return;
           }
           if (view === 'form') {
@@ -724,7 +874,7 @@ export default function AuthenticatedApp({
         onRefresh={() => loadCondominios(true)}
         onSearchLive={handleSearchLive}
         onAddCustom={handleAddCustomCondominio}
-        onOpenApiTest={() => setActiveView('test_condominios')}
+        onOpenApiTest={isAdmin ? () => setActiveView('test_condominios') : undefined}
         onOpenSidebar={() => setIsSidebarOpen(true)}
         loading={loadingCondominios}
         error={condominiosError}
@@ -806,9 +956,9 @@ export default function AuthenticatedApp({
         <Suspense fallback={<ModuleLoadingFallback />}>
           {activeView === 'admin_privado' && isAdmin ? (
             <AdminPrivateView sessionToken={session.access_token} condominios={condominios} />
-          ) : activeView === 'debug_proxy' ? (
+          ) : activeView === 'debug_proxy' && isAdmin ? (
             <DebugPanel />
-          ) : activeView === 'test_condominios' ? (
+          ) : activeView === 'test_condominios' && isAdmin ? (
             <CondominiosApiTestView
               onSelectCondominioForApp={(cond) => {
                 handleAddCustomCondominio(cond);
@@ -992,81 +1142,75 @@ export default function AuthenticatedApp({
               onExpenseCreated={() => loadDespesasData(true)}
               onNavigateToList={() => setActiveView('list_all')}
             />
+          ) : activeView === 'pending_recurrent' ? (
+            <PendingRecurrentExpensesView
+              despesas={despesas}
+              condominios={condominios}
+              contas={contas}
+              selectedCondominioId={selectedCondominioId}
+              sessionToken={session.access_token}
+              onSelectCondominio={handleSelectCondominio}
+              onRefresh={() => loadDespesasData(true)}
+              onOpenNewExpense={() => openNewExpenseModal(null, 'single')}
+              onOpenWhatsAppReminders={() => setActiveView('whatsapp_reminders')}
+              loading={loadingDespesas}
+              baixaVersion={recurrentBaixaVersion}
+              refreshTrigger={pendingRecurrentSyncTick}
+              activeMonthRef={sharedMonthRef}
+              onChangeActiveMonthRef={setSharedMonthRef}
+              sharedSearchTerm={sharedSearchTerm}
+              onSharedSearchTermChange={setSharedSearchTerm}
+              onPendingCountChange={setOfficialPendingRecurrentCount}
+              onLaunchRecurrent={(prefill) => {
+                if (prefill.idCondominio && prefill.idCondominio !== selectedCondominioId) {
+                  handleSelectCondominio(prefill.idCondominio);
+                }
+                openNewExpenseModal(prefill);
+              }}
+            />
           ) : (
-            <>
-              <div className={activeView === 'pending_recurrent' ? 'hidden' : ''}>
-                <ExpenseListView
-                  workspaceSection={activeView === 'expenses_overview' ? 'geral' : 'despesas'}
-                  onOpenDespesasTab={() => setActiveView('list_all')}
-                  despesas={despesas}
-                  contas={contas}
-                  condominios={condominios}
-                  condominioNome={activeCondominioNome}
-                  condominioId={selectedCondominioId}
-                  lastSpecificCondominio={lastSpecificCondominioObj}
-                  onSelectCondominio={handleSelectCondominio}
-                  accessToken={session.access_token}
-                  onRefresh={(opts) => loadDespesasData(opts || true)}
-                  onNavigateToForm={() => openNewExpenseModal(null, 'single')}
-                  onOpenInstallmentForm={() => openNewExpenseModal(null, 'installment')}
-                  onDuplicateExpense={(prefill) => {
-                    if (
-                      prefill.idCondominio &&
-                      selectedCondominioId !== '-1' &&
-                      prefill.idCondominio !== selectedCondominioId
-                    ) {
-                      handleSelectCondominio(prefill.idCondominio);
-                    }
-                    openNewExpenseModal(prefill, 'single');
-                  }}
-                  onOpenBatchImport={() => setActiveView('batch_import')}
-                  onOpenPendingRecurrent={() => setActiveView('pending_recurrent')}
-                  countPendingRecurrent={countPendingRecurrent}
-                  loading={loadingDespesas}
-                  loadingProgress={loadingDespesasProgress}
-                  initialTab={
-                    activeView === 'list_recorrentes'
-                      ? 'recorrentes'
-                      : activeView === 'list_avulsas'
-                        ? 'avulsas'
-                        : 'todas'
-                  }
-                  onExpenseUpdatedOptimistic={handleExpenseUpdatedOptimistic}
-                  activeMonthRef={sharedMonthRef}
-                  onChangeActiveMonthRef={setSharedMonthRef}
-                  sharedSearchTerm={sharedSearchTerm}
-                  onSharedSearchTermChange={setSharedSearchTerm}
-                />
-              </div>
-
-              <div className={activeView === 'pending_recurrent' ? '' : 'hidden'}>
-                <PendingRecurrentExpensesView
-                  despesas={despesas}
-                  condominios={condominios}
-                  contas={contas}
-                  selectedCondominioId={selectedCondominioId}
-                  sessionToken={session.access_token}
-                  onSelectCondominio={handleSelectCondominio}
-                  onRefresh={() => loadDespesasData(true)}
-                  onOpenNewExpense={() => openNewExpenseModal(null, 'single')}
-                  onOpenWhatsAppReminders={() => setActiveView('whatsapp_reminders')}
-                  loading={loadingDespesas}
-                  baixaVersion={recurrentBaixaVersion}
-                  refreshTrigger={pendingRecurrentSyncTick}
-                  activeMonthRef={sharedMonthRef}
-                  onChangeActiveMonthRef={setSharedMonthRef}
-                  sharedSearchTerm={sharedSearchTerm}
-                  onSharedSearchTermChange={setSharedSearchTerm}
-                  onPendingCountChange={setOfficialPendingRecurrentCount}
-                  onLaunchRecurrent={(prefill) => {
-                    if (prefill.idCondominio && prefill.idCondominio !== selectedCondominioId) {
-                      handleSelectCondominio(prefill.idCondominio);
-                    }
-                    openNewExpenseModal(prefill);
-                  }}
-                />
-              </div>
-            </>
+            <ExpenseListView
+              workspaceSection={activeView === 'expenses_overview' ? 'geral' : 'despesas'}
+              onOpenDespesasTab={() => setActiveView('list_all')}
+              despesas={despesas}
+              contas={contas}
+              condominios={condominios}
+              condominioNome={activeCondominioNome}
+              condominioId={selectedCondominioId}
+              lastSpecificCondominio={lastSpecificCondominioObj}
+              onSelectCondominio={handleSelectCondominio}
+              accessToken={session.access_token}
+              onRefresh={(opts) => loadDespesasData(opts || true)}
+              onNavigateToForm={() => openNewExpenseModal(null, 'single')}
+              onOpenInstallmentForm={() => openNewExpenseModal(null, 'installment')}
+              onDuplicateExpense={(prefill) => {
+                if (
+                  prefill.idCondominio &&
+                  selectedCondominioId !== '-1' &&
+                  prefill.idCondominio !== selectedCondominioId
+                ) {
+                  handleSelectCondominio(prefill.idCondominio);
+                }
+                openNewExpenseModal(prefill, 'single');
+              }}
+              onOpenBatchImport={() => setActiveView('batch_import')}
+              onOpenPendingRecurrent={() => setActiveView('pending_recurrent')}
+              countPendingRecurrent={countPendingRecurrent}
+              loading={loadingDespesas}
+              loadingProgress={loadingDespesasProgress}
+              initialTab={
+                activeView === 'list_recorrentes'
+                  ? 'recorrentes'
+                  : activeView === 'list_avulsas'
+                    ? 'avulsas'
+                    : 'todas'
+              }
+              onExpenseUpdatedOptimistic={handleExpenseUpdatedOptimistic}
+              activeMonthRef={sharedMonthRef}
+              onChangeActiveMonthRef={setSharedMonthRef}
+              sharedSearchTerm={sharedSearchTerm}
+              onSharedSearchTermChange={setSharedSearchTerm}
+            />
           )}
         </Suspense>
       </main>

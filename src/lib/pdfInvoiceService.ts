@@ -296,74 +296,103 @@ export async function fileToPdfBase64(file: File): Promise<string> {
   return btoa(binary);
 }
 
-function normalizeExtractionData(raw: any): PdfExtractionPayload {
-  const safeNum = (v: any): number => {
-    const n = typeof v === 'number' ? v : parseMoneyPtBr(v);
-    return Number.isFinite(n) && n >= 0 ? Math.round(n * 100) / 100 : 0;
-  };
-  const safeTax = (t: any): ExtractedTaxField => ({
-    valor: safeNum(t?.valor),
-    aliquota: Number.isFinite(Number(t?.aliquota)) ? Number(t.aliquota) : 0,
-    retido: Boolean(t?.retido) && safeNum(t?.valor) > 0,
-  });
+function asRecord(value: unknown): Record<string, unknown> {
+  return typeof value === 'object' && value !== null ? (value as Record<string, unknown>) : {};
+}
 
-  const tipoRaw = String(raw?.tipoArquivo || 'nota_fiscal').trim();
+function getErrNameAndMessage(err: unknown): { name: string; message: string } {
+  if (err instanceof Error) {
+    return { name: err.name || '', message: err.message || '' };
+  }
+  const obj = asRecord(err);
+  return {
+    name: typeof obj.name === 'string' ? obj.name : '',
+    message: typeof obj.message === 'string' ? obj.message : '',
+  };
+}
+
+function normalizeExtractionData(rawInput: unknown): PdfExtractionPayload {
+  const raw = asRecord(rawInput);
+  const safeNum = (v: unknown): number => {
+    const n =
+      typeof v === 'number'
+        ? v
+        : parseMoneyPtBr(typeof v === 'string' || typeof v === 'number' ? v : '');
+    return Number.isFinite(n) && n >= 0 ? Math.round((n + Number.EPSILON) * 100) / 100 : 0;
+  };
+  const safeTax = (tInput: unknown): ExtractedTaxField => {
+    const t = asRecord(tInput);
+    const val = safeNum(t.valor);
+    return {
+      valor: val,
+      aliquota: Number.isFinite(Number(t.aliquota)) ? Number(t.aliquota) : 0,
+      retido: Boolean(t.retido) && val > 0,
+    };
+  };
+
+  const tipoRaw = String(raw.tipoArquivo || 'nota_fiscal').trim();
   const tipoArquivo: PdfDocumentType =
     tipoRaw === 'nota_fiscal' || tipoRaw === 'boleto' || tipoRaw === 'nf_com_boleto' || tipoRaw === 'outro'
       ? tipoRaw
       : 'nota_fiscal';
 
-  const boletosRaw: any[] = Array.isArray(raw?.boletos) ? raw.boletos : [];
+  const boletosRaw: unknown[] = Array.isArray(raw.boletos) ? raw.boletos : [];
   const boletos: ExtractedBoletoInfo[] = boletosRaw
-    .filter((b) => b && (b.linhaDigitavel || b.vencimento || safeNum(b.valor) > 0))
+    .map((item) => asRecord(item))
+    .filter((b) => Boolean(b.linhaDigitavel || b.vencimento || safeNum(b.valor) > 0))
     .map((b) => ({
-      vencimento: sanitizeIsoDate(b.vencimento),
+      vencimento: sanitizeIsoDate(String(b.vencimento || '')),
       valor: safeNum(b.valor),
-      linhaDigitavel: onlyDigits(b.linhaDigitavel),
+      linhaDigitavel: onlyDigits(String(b.linhaDigitavel || '')),
       nossoNumero: String(b.nossoNumero || '').trim(),
       numeroDocumentoRef: String(b.numeroDocumentoRef || '').trim(),
       parcelaLabel: String(b.parcelaLabel || '').trim(),
     }));
 
-  const rawEmissorNome = String(raw?.emissor?.razaoSocial || '').trim();
-  const rawEmissorFantasia = String(raw?.emissor?.nomeFantasia || '').trim();
+  const rawEmissor = asRecord(raw.emissor);
+  const rawTomador = asRecord(raw.tomador);
+  const rawDocumento = asRecord(raw.documento);
+  const rawImpostos = asRecord(raw.impostos);
 
-  const iss = safeTax(raw?.impostos?.iss);
-  const pcc = safeTax(raw?.impostos?.pcc);
-  const inss = safeTax(raw?.impostos?.inss);
-  const ir = safeTax(raw?.impostos?.ir);
+  const rawEmissorNome = String(rawEmissor.razaoSocial || '').trim();
+  const rawEmissorFantasia = String(rawEmissor.nomeFantasia || '').trim();
 
-  const valorBruto = safeNum(raw?.documento?.valorBruto);
-  const totalRet =
-    (iss.retido ? iss.valor : 0) +
-    (pcc.retido ? pcc.valor : 0) +
-    (inss.retido ? inss.valor : 0) +
-    (ir.retido ? ir.valor : 0);
-  let valorLiquido = safeNum(raw?.documento?.valorLiquido);
+  const iss = safeTax(rawImpostos.iss);
+  const pcc = safeTax(rawImpostos.pcc);
+  const inss = safeTax(rawImpostos.inss);
+  const ir = safeTax(rawImpostos.ir);
+
+  const valorBruto = safeNum(rawDocumento.valorBruto);
+  const totalRetCents =
+    Math.round((iss.retido ? iss.valor : 0) * 100) +
+    Math.round((pcc.retido ? pcc.valor : 0) * 100) +
+    Math.round((inss.retido ? inss.valor : 0) * 100) +
+    Math.round((ir.retido ? ir.valor : 0) * 100);
+  let valorLiquido = safeNum(rawDocumento.valorLiquido);
   if (valorLiquido <= 0 && valorBruto > 0) {
-    valorLiquido = Math.max(0, Math.round((valorBruto - totalRet) * 100) / 100);
+    valorLiquido = Math.max(0, Math.round(valorBruto * 100) - totalRetCents) / 100;
   }
 
   return {
     tipoArquivo,
-    confianca: Number.isFinite(Number(raw?.confianca)) ? Number(raw.confianca) : 85,
-    resumoAlerta: String(raw?.resumoAlerta || '').trim(),
+    confianca: Number.isFinite(Number(raw.confianca)) ? Number(raw.confianca) : 85,
+    resumoAlerta: String(raw.resumoAlerta || '').trim(),
     tomador: {
-      cnpj: onlyDigits(raw?.tomador?.cnpj),
-      razaoSocial: String(raw?.tomador?.razaoSocial || '').trim(),
+      cnpj: onlyDigits(String(rawTomador.cnpj || '')),
+      razaoSocial: String(rawTomador.razaoSocial || '').trim(),
     },
     emissor: {
-      cpfCnpj: onlyDigits(raw?.emissor?.cpfCnpj),
+      cpfCnpj: onlyDigits(String(rawEmissor.cpfCnpj || '')),
       razaoSocial: formatSupplierNamePtBr(rawEmissorNome),
       nomeFantasia: formatSupplierNamePtBr(rawEmissorFantasia),
-      uf: String(raw?.emissor?.uf || '').trim().toUpperCase().slice(0, 2),
+      uf: String(rawEmissor.uf || '').trim().toUpperCase().slice(0, 2),
     },
     documento: {
-      tipoDocumento: String(raw?.documento?.tipoDocumento || 'Nota Fiscal').trim(),
-      numero: String(raw?.documento?.numero || '').trim(),
-      dataEmissao: sanitizeIsoDate(raw?.documento?.dataEmissao),
-      dataVencimentoNota: sanitizeIsoDate(raw?.documento?.dataVencimentoNota),
-      descricaoServicos: String(raw?.documento?.descricaoServicos || '').trim(),
+      tipoDocumento: String(rawDocumento.tipoDocumento || 'Nota Fiscal').trim(),
+      numero: String(rawDocumento.numero || '').trim(),
+      dataEmissao: sanitizeIsoDate(String(rawDocumento.dataEmissao || '')),
+      dataVencimentoNota: sanitizeIsoDate(String(rawDocumento.dataVencimentoNota || '')),
+      descricaoServicos: String(rawDocumento.descricaoServicos || '').trim(),
       valorBruto,
       valorLiquido,
     },
@@ -455,8 +484,8 @@ async function callSingleExtractionAttempt(params: {
       if (isEdgeNotUpdatedOrUnconfigured) {
         shouldFallbackToLocal = true;
       }
-    } catch (err: any) {
-      if (err?.name === 'AbortError') throw err;
+    } catch (err: unknown) {
+      if (getErrNameAndMessage(err).name === 'AbortError') throw err;
       shouldFallbackToLocal = true;
     }
   } else {
@@ -530,8 +559,8 @@ async function callSingleExtractionAttempt(params: {
       code: localCode || (localRes.status === 429 ? 'RATE_LIMIT' : 'LOCAL_ERROR'),
       status: localRes.status,
     };
-  } catch (err: any) {
-    if (err?.name === 'AbortError') throw err;
+  } catch (err: unknown) {
+    if (getErrNameAndMessage(err).name === 'AbortError') throw err;
     return {
       success: false,
       error:
@@ -622,12 +651,13 @@ export async function extractInvoicePdfDeterministic(params: {
       mathValidation: parsed.mathValidation,
       autoQueuedForLearning,
     };
-  } catch (err: any) {
-    if (err?.name === 'AbortError') throw err;
+  } catch (err: unknown) {
+    const info = getErrNameAndMessage(err);
+    if (info.name === 'AbortError') throw err;
     return {
       success: false,
       source: 'deterministic_local',
-      error: err?.message || 'Falha ao ler o documento PDF localmente.',
+      error: info.message || 'Falha ao ler o documento PDF localmente.',
       code: 'LOCAL_PARSE_ERROR',
     };
   }
@@ -646,10 +676,10 @@ export async function extractInvoicePdfWithAiFallback(params: {
   let pdfBase64: string;
   try {
     pdfBase64 = await fileToPdfBase64(params.file);
-  } catch (err: any) {
+  } catch (err: unknown) {
     return {
       success: false,
-      error: err?.message || 'Falha ao ler arquivo PDF.',
+      error: getErrNameAndMessage(err).message || 'Falha ao ler arquivo PDF.',
       code: 'INVALID_PDF',
     };
   }

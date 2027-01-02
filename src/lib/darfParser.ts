@@ -1,5 +1,18 @@
 import * as pdfjsLib from 'pdfjs-dist';
 import { CondominioItem } from '../types';
+import {
+  parseMoneyBr,
+  formatMoneyBr,
+  addMoney,
+  absDiffMoney,
+  toCents,
+  fromCents,
+} from './money';
+
+interface PdfTextItemLike {
+  str?: string;
+  transform: number[];
+}
 
 if (typeof window !== 'undefined') {
   try {
@@ -108,21 +121,17 @@ export interface PersonaSqlRelatorio {
 }
 
 /**
- * Converte valor formatado brasileiro (ex: '8.275,81', '250,47') em float number
+ * Converte valor formatado brasileiro (ex: '8.275,81', '250,47') em reais com precisão de centavos
  */
 export function parseMoedaBr(val: string | undefined | null): number {
-  if (!val) return 0;
-  const clean = val.trim().replace(/[R$\s]/g, '').replace(/\./g, '').replace(',', '.');
-  const num = parseFloat(clean);
-  return isNaN(num) ? 0 : Math.round(num * 100) / 100;
+  return parseMoneyBr(val);
 }
 
 /**
  * Formata número em moeda brasileira R$ 1.234,56
  */
 export function formatMoedaBr(val: number | undefined | null): string {
-  if (val === undefined || val === null || isNaN(val)) return 'R$ 0,00';
-  return val.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' });
+  return formatMoneyBr(val);
 }
 
 /**
@@ -179,7 +188,7 @@ async function extrairLinhasTextoPdf(pdfDoc: pdfjsLib.PDFDocumentProxy): Promise
   for (let numPag = 1; numPag <= pdfDoc.numPages; numPag++) {
     const page = await pdfDoc.getPage(numPag);
     const textContent = await page.getTextContent();
-    const items = textContent.items as any[];
+    const items = textContent.items as PdfTextItemLike[];
 
     // Agrupa itens em linhas com base na coordenada Y (transform[5])
     const lineBuckets: { y: number; items: { x: number; text: string }[] }[] = [];
@@ -494,16 +503,16 @@ export async function parseDarfPdf(
     }
   }
 
-  // 10. Agrupamento e Totais por Código
+  // 10. Agrupamento e Totais por Código (acumulação em centavos inteiros)
   const mapaTotais = new Map<string, DarfCodigoTotal>();
-  let somaItens = 0;
+  let somaItensCents = 0;
 
   for (const item of itens) {
-    somaItens += item.total;
+    somaItensCents += toCents(item.total);
     const existente = mapaTotais.get(item.codigo);
     if (existente) {
       existente.quantidadeItens += 1;
-      existente.valorTotal = Math.round((existente.valorTotal + item.total) * 100) / 100;
+      existente.valorTotal = addMoney(existente.valorTotal, item.total);
       existente.itens.push(item);
     } else {
       mapaTotais.set(item.codigo, {
@@ -516,14 +525,14 @@ export async function parseDarfPdf(
     }
   }
 
-  somaItens = Math.round(somaItens * 100) / 100;
+  const somaItens = fromCents(somaItensCents);
 
   // Se o valor total do documento não foi pego no header, usa a soma ou a linha de totais
   if (valorTotal === 0 && somaItens > 0) {
     valorTotal = somaItens;
   }
 
-  const diferenca = Math.round(Math.abs(valorTotal - somaItens) * 100) / 100;
+  const diferenca = absDiffMoney(valorTotal, somaItens);
   const isValido = diferenca < 0.05 && itens.length > 0;
 
   let status: 'valido' | 'divergente' | 'erro' = isValido ? 'valido' : 'divergente';
@@ -709,7 +718,7 @@ export async function parsePersonaSqlReport(file: File): Promise<PersonaSqlRelat
       inssSeguradosIndividuais = parseMoedaBr(inssSegMatch[1]);
     }
 
-    const inssTotalIndividuais = Math.round((inssContribuicaoIndividuais + inssSeguradosIndividuais) * 100) / 100;
+    const inssTotalIndividuais = addMoney(inssContribuicaoIndividuais, inssSeguradosIndividuais);
 
     // 8. INSS: (+) Contribuição Sobre Funcionários
     let inssContribuicaoFuncionarios = 0;
@@ -843,8 +852,9 @@ export async function parseLoteDarfPdfs(
         processados++;
         if (onProgress) onProgress(processados, total, doc);
         return doc;
-      } catch (err: any) {
+      } catch (err: unknown) {
         processados++;
+        const errMessage = err instanceof Error ? err.message : String(err || '');
         const erroDoc: DarfDocumento = {
           id: `darf_err_${Date.now()}_${Math.random().toString(36).substr(2, 6)}`,
           nomeArquivo: file.name,
@@ -863,7 +873,7 @@ export async function parseLoteDarfPdfs(
           somaItens: 0,
           diferenca: 0,
           status: 'erro',
-          mensagemStatus: `Erro ao processar PDF: ${err?.message || 'Arquivo corrompido ou formato não suportado'}`,
+          mensagemStatus: `Erro ao processar PDF: ${errMessage || 'Arquivo corrompido ou formato não suportado'}`,
           criadoEm: new Date().toISOString(),
         };
         if (onProgress) onProgress(processados, total, erroDoc);

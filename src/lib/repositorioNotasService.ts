@@ -60,9 +60,21 @@ const LIGHTWEIGHT_SELECT_COLUMNS = [
   'protocolo_cancelamento',
 ].join(',');
 
-function isMissingColumnError(err: any): boolean {
-  const code = String(err?.code || '').toUpperCase();
-  const msg = String(err?.message || '').toLowerCase();
+function extractErrorInfo(err: unknown): { code: string; message: string } {
+  if (!err || typeof err !== 'object') {
+    return { code: '', message: typeof err === 'string' ? err : '' };
+  }
+  const obj = err as { code?: unknown; message?: unknown };
+  return {
+    code: typeof obj.code === 'string' || typeof obj.code === 'number' ? String(obj.code) : '',
+    message: typeof obj.message === 'string' ? obj.message : '',
+  };
+}
+
+function isMissingColumnError(err: unknown): boolean {
+  const { code: rawCode, message } = extractErrorInfo(err);
+  const code = rawCode.toUpperCase();
+  const msg = message.toLowerCase();
   return code === '42703' || (msg.includes('status_nota') && msg.includes('does not exist'));
 }
 
@@ -97,13 +109,14 @@ function cachePayload(notaId: string, payload: RepositorioNotaPayload): void {
   payloadCache.set(notaId, payload);
 }
 
-export function isMissingRepositorioTableError(err: any): boolean {
-  const code = String(err?.code || '').toUpperCase();
-  const msg = String(err?.message || '').toLowerCase();
+export function isMissingRepositorioTableError(err: unknown): boolean {
+  const { code: rawCode, message } = extractErrorInfo(err);
+  const code = rawCode.toUpperCase();
+  const msg = message.toLowerCase();
   return (
     code === '42P01' ||
     code === 'PGRST205' ||
-    msg.includes('repositorio_notas') && (msg.includes('does not exist') || msg.includes('could not find the table'))
+    (msg.includes('repositorio_notas') && (msg.includes('does not exist') || msg.includes('could not find the table')))
   );
 }
 
@@ -119,6 +132,31 @@ export interface FetchRepositorioNotasParams {
 // difere do mês de emissão (ex.: emissão retroativa no mês seguinte), sem baixar XMLs.
 let reconcileCompetenciaPromise: Promise<void> | null = null;
 
+async function fetchAllPaginatedRows<T>(
+  table: string,
+  columns: string,
+  orderColumn: string,
+  pageSize = 1000
+): Promise<T[] | null> {
+  const all: T[] = [];
+  for (let from = 0; from < 50000; from += pageSize) {
+    const { data, error } = await supabase
+      .from(table)
+      .select(columns)
+      .order(orderColumn, { ascending: true })
+      .range(from, from + pageSize - 1);
+
+    if (error || !Array.isArray(data)) {
+      return null;
+    }
+    all.push(...(data as T[]));
+    if (data.length < pageSize) {
+      break;
+    }
+  }
+  return all;
+}
+
 async function reconcileNotasCompetenciaOnce(): Promise<void> {
   if (reconcileCompetenciaPromise) {
     return reconcileCompetenciaPromise;
@@ -126,24 +164,49 @@ async function reconcileNotasCompetenciaOnce(): Promise<void> {
 
   reconcileCompetenciaPromise = (async () => {
     try {
-      const [notasRes, xmlRes] = await Promise.all([
-        supabase.from(TABLE_NOTAS).select('id, mes_emissao'),
-        supabase.from(TABLE_XML).select('nota_id, comp:dados_fiscais->>competencia'),
+      // Caminho principal (escala ilimitada no PostgreSQL, sem limite de 1.000 linhas do PostgREST)
+      const rpcRes = await supabase.rpc('reconciliar_competencia_repositorio_notas');
+      if (!rpcRes.error) {
+        return;
+      }
+
+      const code = String(rpcRes.error.code || '').toUpperCase();
+      const msg = String(rpcRes.error.message || '').toLowerCase();
+      const rpcMissing =
+        code === '42883' ||
+        code === 'PGRST202' ||
+        msg.includes('reconciliar_competencia_repositorio_notas');
+      if (!rpcMissing) {
+        return;
+      }
+
+      // Fallback paginado seguro caso a RPC SQL ainda não tenha sido aplicada no Supabase
+      const [notasRows, xmlRows] = await Promise.all([
+        fetchAllPaginatedRows<{ id: string; mes_emissao: string }>(
+          TABLE_NOTAS,
+          'id, mes_emissao',
+          'id'
+        ),
+        fetchAllPaginatedRows<{ nota_id: string; comp: string | null }>(
+          TABLE_XML,
+          'nota_id, comp:dados_fiscais->>competencia',
+          'nota_id'
+        ),
       ]);
 
-      if (notasRes.error || xmlRes.error || !notasRes.data || !xmlRes.data) {
+      if (!notasRows || !xmlRows) {
         return;
       }
 
       const currentMonthById = new Map<string, string>();
-      for (const row of notasRes.data as Array<{ id: string; mes_emissao: string }>) {
+      for (const row of notasRows) {
         if (row?.id && row?.mes_emissao) {
           currentMonthById.set(String(row.id), String(row.mes_emissao));
         }
       }
 
       const updates: Array<{ id: string; targetMonth: string }> = [];
-      for (const row of xmlRes.data as Array<{ nota_id: string; comp: string | null }>) {
+      for (const row of xmlRows) {
         const comp = typeof row?.comp === 'string' ? row.comp.trim() : '';
         if (!/^\d{4}-\d{2}$/.test(comp)) continue;
         const currentMonth = currentMonthById.get(String(row.nota_id));
@@ -154,7 +217,6 @@ async function reconcileNotasCompetenciaOnce(): Promise<void> {
 
       if (updates.length === 0) return;
 
-      // Agrupa atualizações por mês de destino para minimizar chamadas ao Supabase
       const idsByTargetMonth = new Map<string, string[]>();
       for (const u of updates) {
         const list = idsByTargetMonth.get(u.targetMonth) || [];
@@ -312,11 +374,14 @@ export async function fetchRepositorioNotas(
     }));
 
     return { items };
-  } catch (err: any) {
+  } catch (err: unknown) {
     if (isMissingRepositorioTableError(err)) {
       return { items: [], missingTable: true };
     }
-    return { items: [], error: err?.message || 'Erro inesperado ao consultar o repositório.' };
+    return {
+      items: [],
+      error: extractErrorInfo(err).message || 'Erro inesperado ao consultar o repositório.',
+    };
   }
 }
 
@@ -378,8 +443,10 @@ export async function fetchRepositorioNotaPayload(
 
     cachePayload(notaId, payload);
     return { payload };
-  } catch (err: any) {
-    return { error: err?.message || 'Erro ao carregar dados completos da nota.' };
+  } catch (err: unknown) {
+    return {
+      error: extractErrorInfo(err).message || 'Erro ao carregar dados completos da nota.',
+    };
   }
 }
 
@@ -408,8 +475,11 @@ export async function downloadOriginalXml(nota: RepositorioNotaResumo): Promise<
     document.body.removeChild(a);
     setTimeout(() => URL.revokeObjectURL(url), 1000);
     return { ok: true };
-  } catch (err: any) {
-    return { ok: false, error: err?.message || 'Falha ao descomprimir o arquivo XML.' };
+  } catch (err: unknown) {
+    return {
+      ok: false,
+      error: extractErrorInfo(err).message || 'Falha ao descomprimir o arquivo XML.',
+    };
   }
 }
 
@@ -430,8 +500,8 @@ export async function vincularNotaCondominio(
       return { ok: false, error: error.message };
     }
     return { ok: true };
-  } catch (err: any) {
-    return { ok: false, error: err?.message || 'Erro ao vincular condomínio.' };
+  } catch (err: unknown) {
+    return { ok: false, error: extractErrorInfo(err).message || 'Erro ao vincular condomínio.' };
   }
 }
 
@@ -443,8 +513,8 @@ export async function excluirNotaRepositorio(notaId: string): Promise<{ ok: bool
     }
     payloadCache.delete(notaId);
     return { ok: true };
-  } catch (err: any) {
-    return { ok: false, error: err?.message || 'Erro ao excluir nota.' };
+  } catch (err: unknown) {
+    return { ok: false, error: extractErrorInfo(err).message || 'Erro ao excluir nota.' };
   }
 }
 
@@ -548,11 +618,11 @@ export async function importXmlBatchToRepositorio(
           nota: cand.nota,
         });
       }
-    } catch (err: any) {
+    } catch (err: unknown) {
       items.push({
         fileName: file.name,
         status: 'error',
-        reason: err?.message || 'Não foi possível ler este arquivo XML.',
+        reason: extractErrorInfo(err).message || 'Não foi possível ler este arquivo XML.',
       });
     }
   }
@@ -582,19 +652,22 @@ export async function importXmlBatchToRepositorio(
       total: allCandidates.length,
     });
     const keys = slice.map((c) => c.chaveDeduplicacao);
-    let { data, error } = await supabase
+    const initialRes = await supabase
       .from(TABLE_NOTAS)
       .select(
         'id, chave_deduplicacao, status_nota, cancelada_em, motivo_cancelamento, codigo_evento_cancelamento, protocolo_cancelamento, id_condominio, condominio_nome'
       )
       .in('chave_deduplicacao', keys);
 
+    let rows = (initialRes.data || []) as unknown as ExistingNotaRow[];
+    let error = initialRes.error;
+
     if (error && isMissingColumnError(error)) {
       const legacyRes = await supabase
         .from(TABLE_NOTAS)
         .select('id, chave_deduplicacao, id_condominio, condominio_nome')
         .in('chave_deduplicacao', keys);
-      data = legacyRes.data as any;
+      rows = (legacyRes.data || []) as unknown as ExistingNotaRow[];
       error = legacyRes.error;
     }
 
@@ -607,7 +680,7 @@ export async function importXmlBatchToRepositorio(
       throw new Error(error.message || 'Erro ao verificar duplicidades no banco.');
     }
 
-    for (const row of (data || []) as ExistingNotaRow[]) {
+    for (const row of rows) {
       if (row?.chave_deduplicacao) {
         existingByKey.set(String(row.chave_deduplicacao), row);
       }
@@ -921,24 +994,27 @@ export async function importXmlBatchToRepositorio(
     const matchedByChave = new Map<string, MatchedNoteForEvent>();
     for (let i = 0; i < uniqueEventKeys.length; i += CHECK_CHUNK) {
       const slice = uniqueEventKeys.slice(i, i + CHECK_CHUNK);
-      let { data, error } = await supabase
+      const initialRes = await supabase
         .from(TABLE_NOTAS)
         .select(
           'id, chave_acesso, numero_nota, prestador_nome, id_condominio, condominio_nome, status_nota, cancelada_em, motivo_cancelamento, codigo_evento_cancelamento, protocolo_cancelamento'
         )
         .in('chave_acesso', slice);
 
+      let matchedRows = (initialRes.data || []) as unknown as MatchedNoteForEvent[];
+      let error = initialRes.error;
+
       if (error && isMissingColumnError(error)) {
         const legacyRes = await supabase
           .from(TABLE_NOTAS)
           .select('id, chave_acesso, numero_nota, prestador_nome, id_condominio, condominio_nome')
           .in('chave_acesso', slice);
-        data = legacyRes.data as any;
+        matchedRows = (legacyRes.data || []) as unknown as MatchedNoteForEvent[];
         error = legacyRes.error;
       }
 
-      if (!error && data) {
-        for (const row of data as MatchedNoteForEvent[]) {
+      if (!error && matchedRows.length > 0) {
+        for (const row of matchedRows) {
           if (row?.chave_acesso) {
             matchedByChave.set(onlyDigits(row.chave_acesso), row);
           }

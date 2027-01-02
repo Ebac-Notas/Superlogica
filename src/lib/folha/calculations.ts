@@ -1,11 +1,19 @@
 import type { PaystubRow } from './types';
+import {
+  parseMoneyBr,
+  roundMoney2,
+  sumMoney,
+  subMoney,
+  toCents,
+  fromCents,
+} from '../money';
 
 export const parseCurrency = (value: string): number => {
   if (!value || typeof value !== 'string') return 0;
-  return parseFloat(value.replace(/\./g, '').replace(',', '.'));
+  return parseMoneyBr(value);
 };
 
-const round2 = (value: number): number => Math.round((value + Number.EPSILON) * 100) / 100;
+const round2 = roundMoney2;
 
 export const normalizeText = (text: string): string => {
   if (!text) return '';
@@ -85,8 +93,8 @@ export const calculateTotals = (rows: PaystubRow[]): CalculatedValues => {
   let hasAdiantamento13 = false;
   let hasMain13Earning = false;
   let has13Deduction = false;
-  let decimoTerceiroBruto = 0;
-  let decimoTerceiroDeducoes = 0;
+  let decimoTerceiroBrutoCents = 0;
+  let decimoTerceiroDeducoesCents = 0;
 
   rows.forEach(row => {
     const descNorm = normalizeText(row.Descrição);
@@ -108,7 +116,7 @@ export const calculateTotals = (rows: PaystubRow[]): CalculatedValues => {
     if (row13Type === 'adiantamento') {
       hasAdiantamento13 = true;
       if (rendimento > 0) {
-        decimoTerceiroBruto += rendimento;
+        decimoTerceiroBrutoCents += toCents(rendimento);
         decimoTerceiroValues.push(rendimento);
         decimoTerceiroItens.push({
           rubrica: row.Rubrica,
@@ -119,7 +127,7 @@ export const calculateTotals = (rows: PaystubRow[]): CalculatedValues => {
       }
       if (desconto > 0) {
         has13Deduction = true;
-        decimoTerceiroDeducoes += desconto;
+        decimoTerceiroDeducoesCents += toCents(desconto);
         decimoTerceiroValues.push(-desconto);
         decimoTerceiroItens.push({
           rubrica: row.Rubrica,
@@ -131,7 +139,7 @@ export const calculateTotals = (rows: PaystubRow[]): CalculatedValues => {
     } else if (row13Type === 'rendimento') {
       hasMain13Earning = true;
       if (rendimento > 0) {
-        decimoTerceiroBruto += rendimento;
+        decimoTerceiroBrutoCents += toCents(rendimento);
         decimoTerceiroValues.push(rendimento);
         decimoTerceiroItens.push({
           rubrica: row.Rubrica,
@@ -142,7 +150,7 @@ export const calculateTotals = (rows: PaystubRow[]): CalculatedValues => {
       }
       if (desconto > 0) {
         has13Deduction = true;
-        decimoTerceiroDeducoes += desconto;
+        decimoTerceiroDeducoesCents += toCents(desconto);
         decimoTerceiroValues.push(-desconto);
         decimoTerceiroItens.push({
           rubrica: row.Rubrica,
@@ -154,7 +162,7 @@ export const calculateTotals = (rows: PaystubRow[]): CalculatedValues => {
     } else if (row13Type === 'deducao') {
       if (desconto > 0) {
         has13Deduction = true;
-        decimoTerceiroDeducoes += desconto;
+        decimoTerceiroDeducoesCents += toCents(desconto);
         decimoTerceiroValues.push(-desconto);
         decimoTerceiroItens.push({
           rubrica: row.Rubrica,
@@ -165,7 +173,7 @@ export const calculateTotals = (rows: PaystubRow[]): CalculatedValues => {
       }
       if (rendimento > 0) {
         hasMain13Earning = true;
-        decimoTerceiroBruto += rendimento;
+        decimoTerceiroBrutoCents += toCents(rendimento);
         decimoTerceiroValues.push(rendimento);
         decimoTerceiroItens.push({
           rubrica: row.Rubrica,
@@ -177,10 +185,10 @@ export const calculateTotals = (rows: PaystubRow[]): CalculatedValues => {
     }
   });
 
-  const alimentacaoSum = round2(alimentacaoValues.reduce((sum, val) => sum + val, 0));
-  const transporteSum = round2(transporteValues.reduce((sum, val) => sum + val, 0));
-  decimoTerceiroBruto = round2(decimoTerceiroBruto);
-  decimoTerceiroDeducoes = round2(decimoTerceiroDeducoes);
+  const alimentacaoSum = sumMoney(alimentacaoValues);
+  const transporteSum = sumMoney(transporteValues);
+  const decimoTerceiroBruto = fromCents(decimoTerceiroBrutoCents);
+  const decimoTerceiroDeducoes = fromCents(decimoTerceiroDeducoesCents);
 
   let decimoTerceiroTipo: DecimoTerceiroTipo = 'none';
   if (has13Deduction || hasMain13Earning) {
@@ -193,7 +201,7 @@ export const calculateTotals = (rows: PaystubRow[]): CalculatedValues => {
   const decimoTerceiroSum =
     decimoTerceiroTipo === 'adiantamento'
       ? decimoTerceiroBruto
-      : round2(decimoTerceiroBruto - decimoTerceiroDeducoes);
+      : subMoney(decimoTerceiroBruto, decimoTerceiroDeducoes);
 
   const decimoTerceiroComplemento =
     decimoTerceiroTipo === 'adiantamento' ? 'Adiantamento' : '';
@@ -360,37 +368,36 @@ export const adjustPaystubValuesForPdf = (
   rawTransporte: number,
   rawDecimoTerceiro = 0
 ): AdjustedPaystubValues => {
-  let salario = rawSalario;
-  let alimentacao = rawAlimentacao;
-  let transporte = rawTransporte;
-  let decimoTerceiro = rawDecimoTerceiro;
+  let salarioCents = toCents(rawSalario);
+  let alimentacaoCents = toCents(rawAlimentacao);
+  let transporteCents = toCents(rawTransporte);
+  let decimoTerceiroCents = toCents(rawDecimoTerceiro);
 
-  if (alimentacao > 0) {
-    salario -= alimentacao;
-  } else if (alimentacao < 0) {
-    alimentacao = 0;
+  if (alimentacaoCents > 0) {
+    salarioCents -= alimentacaoCents;
+  } else if (alimentacaoCents < 0) {
+    alimentacaoCents = 0;
   }
 
-  if (transporte > 0) {
-    salario -= transporte;
-  } else if (transporte < 0) {
-    transporte = 0;
+  if (transporteCents > 0) {
+    salarioCents -= transporteCents;
+  } else if (transporteCents < 0) {
+    transporteCents = 0;
   }
 
-  if (decimoTerceiro > 0) {
-    salario -= decimoTerceiro;
-  } else if (decimoTerceiro < 0) {
-    decimoTerceiro = 0;
+  if (decimoTerceiroCents > 0) {
+    salarioCents -= decimoTerceiroCents;
+  } else if (decimoTerceiroCents < 0) {
+    decimoTerceiroCents = 0;
   }
 
-  salario = round2(salario);
-  if (Math.abs(salario) < 0.005) salario = 0;
+  const salario = fromCents(salarioCents);
 
   return {
     salario,
-    alimentacao: round2(alimentacao),
-    transporte: round2(transporte),
-    decimoTerceiro: round2(decimoTerceiro),
+    alimentacao: fromCents(alimentacaoCents),
+    transporte: fromCents(transporteCents),
+    decimoTerceiro: fromCents(decimoTerceiroCents),
     isSalarioNegativo: salario < 0,
     alimentacaoDeducted: false,
     transporteDeducted: false,

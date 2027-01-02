@@ -24,8 +24,7 @@ import {
   MapPin,
   Archive,
 } from 'lucide-react';
-import { AppView } from './Navbar';
-import { CondominioItem } from '../types';
+import { AppView, CondominioItem } from '../types';
 import { filterAndSortCondominios } from '../lib/stringUtils';
 
 export interface SidebarVariantProps {

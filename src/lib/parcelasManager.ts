@@ -3,6 +3,17 @@ import {
   parseClosingOrApiDateToIso,
   formatIsoDateBR,
 } from './closingDateGuard';
+import {
+  roundMoney2,
+  addMoney,
+  subMoney,
+  sumMoney,
+  distributeMoney,
+  toCents,
+  fromCents,
+} from './money';
+
+export { roundMoney2 };
 
 /**
  * Política de numeração visual das parcelas na interface (estritamente visual — NUNCA altera o complemento da despesa).
@@ -56,9 +67,6 @@ export interface MergeParcelasPreview {
   totalParcelasBefore: number;
   totalParcelasAfter: number;
 }
-
-export const roundMoney2 = (n: number): number =>
-  Math.round((n + Number.EPSILON) * 100) / 100;
 
 export function cleanParcelaNumericId(val?: string | number | null): string {
   if (val === undefined || val === null) return '';
@@ -291,14 +299,11 @@ export function buildMergeParcelasPreview(
     selectedSet.has(cleanParcelaNumericId(p.idParcela))
   );
 
-  const beforeTotal = roundMoney2(
-    selectedParcelas.reduce(
-      (acc, p) => acc + Math.max(0, Number(p.valor ?? p.valorOriginal ?? 0)),
-      0
-    )
+  const beforeTotal = sumMoney(
+    selectedParcelas.map((p) => Math.max(0, Number(p.valor ?? p.valorOriginal ?? 0)))
   );
   const afterTotal = roundMoney2(Math.max(0, Number(targetDraft.valorFinal || 0)));
-  const diffAmount = roundMoney2(afterTotal - beforeTotal);
+  const diffAmount = subMoney(afterTotal, beforeTotal);
 
   if (selectedParcelas.length < 2) {
     return {
@@ -437,7 +442,7 @@ export function evaluateInPlaceParcelaAddition(
 export function getParcelaEncargosAtraso(parcela: DespesaParcelaResumo): number {
   const juros = Math.max(0, Number(parcela.valorJuros || 0));
   const multa = Math.max(0, Number(parcela.valorMulta || 0));
-  return roundMoney2(juros + multa);
+  return addMoney(juros, multa);
 }
 
 /**
@@ -452,7 +457,7 @@ export function getParcelaPrincipalSemEncargos(parcela: DespesaParcelaResumo): n
   }
   const encargos = getParcelaEncargosAtraso(parcela);
   const rawVal = Math.max(0, Number(parcela.valor || 0));
-  const principal = roundMoney2(Math.max(0, rawVal - encargos));
+  const principal = Math.max(0, subMoney(rawVal, encargos));
   return principal > 0 ? principal : roundMoney2(rawVal);
 }
 
@@ -468,13 +473,13 @@ export function computeValorLiquidoNotaAlvo(
   const nfBruta = Number(despesa.valorTotalNf || 0);
   const retidos = Math.max(0, Number(totalImpostosRetidos || 0));
   if (Number.isFinite(nfBruta) && nfBruta > 0) {
-    const liqNf = roundMoney2(Math.max(0, nfBruta - retidos));
+    const liqNf = Math.max(0, subMoney(nfBruta, retidos));
     if (liqNf > 0) return liqNf;
   }
 
   if (parcelas && parcelas.length > 0) {
-    const sumPrincipal = roundMoney2(
-      parcelas.reduce((acc, p) => acc + getParcelaPrincipalSemEncargos(p), 0)
+    const sumPrincipal = sumMoney(
+      parcelas.map((p) => getParcelaPrincipalSemEncargos(p))
     );
     if (sumPrincipal > 0) return sumPrincipal;
   }
@@ -487,22 +492,7 @@ export function computeValorLiquidoNotaAlvo(
  * Distribui um montante em N parcelas iguais com ajuste exato de centavos na última parcela.
  */
 export function distributeAmountAcrossCount(totalAmount: number, count: number): number[] {
-  if (count <= 0) return [];
-  const safeTotal = roundMoney2(Math.max(0, totalAmount));
-  if (count === 1) return [safeTotal];
-
-  const base = Math.floor((safeTotal / count) * 100) / 100;
-  const values: number[] = [];
-  let running = 0;
-  for (let i = 0; i < count; i++) {
-    if (i === count - 1) {
-      values.push(roundMoney2(Math.max(0, safeTotal - running)));
-    } else {
-      values.push(roundMoney2(base));
-      running = roundMoney2(running + base);
-    }
-  }
-  return values;
+  return distributeMoney(totalAmount, count);
 }
 
 export interface ParcelaRecalcAdjustment {
@@ -552,8 +542,8 @@ export function computeOpenParcelasRecalculationPlan(params: {
   const excludeId = cleanParcelaNumericId(params.excludeParcelaId);
   const overrides = params.fixedOpenOverrides || {};
 
-  let lockedPrincipalTotal = 0;
-  let fixedPrincipalTotal = 0;
+  let lockedPrincipalCents = 0;
+  let fixedPrincipalCents = 0;
   const redistributableOpen: DespesaParcelaResumo[] = [];
 
   for (const p of sorted) {
@@ -564,10 +554,9 @@ export function computeOpenParcelasRecalculationPlan(params: {
     const principal = getParcelaPrincipalSemEncargos(p);
 
     if (!cls.editable) {
-      lockedPrincipalTotal = roundMoney2(lockedPrincipalTotal + principal);
+      lockedPrincipalCents += toCents(principal);
     } else if (Object.prototype.hasOwnProperty.call(overrides, id)) {
-      const fixedVal = roundMoney2(Math.max(0, Number(overrides[id] || 0)));
-      fixedPrincipalTotal = roundMoney2(fixedPrincipalTotal + fixedVal);
+      fixedPrincipalCents += Math.max(0, toCents(overrides[id] || 0));
     } else {
       redistributableOpen.push(p);
     }
@@ -580,19 +569,19 @@ export function computeOpenParcelasRecalculationPlan(params: {
     params.newParcelaFixedValue > 0;
 
   if (hasNewFixed) {
-    fixedPrincipalTotal = roundMoney2(fixedPrincipalTotal + roundMoney2(params.newParcelaFixedValue!));
+    fixedPrincipalCents += toCents(params.newParcelaFixedValue!);
   }
 
-  const remainingForRedistribution = roundMoney2(
-    targetNotaLiquida - lockedPrincipalTotal - fixedPrincipalTotal
-  );
+  const lockedPrincipalTotal = fromCents(lockedPrincipalCents);
+  const fixedPrincipalTotal = fromCents(fixedPrincipalCents);
+  const remainingCents = toCents(targetNotaLiquida) - lockedPrincipalCents - fixedPrincipalCents;
+  const remainingForRedistribution = fromCents(remainingCents);
 
   const dynamicSlotsCount =
     redistributableOpen.length + (params.includeNewParcela && !hasNewFixed ? 1 : 0);
 
   if (dynamicSlotsCount === 0) {
-    const residualDiff = Math.abs(remainingForRedistribution);
-    if (residualDiff >= 0.01) {
+    if (Math.abs(remainingCents) >= 1) {
       return {
         valid: false,
         error:
@@ -617,8 +606,7 @@ export function computeOpenParcelasRecalculationPlan(params: {
     };
   }
 
-  const minRequired = roundMoney2(dynamicSlotsCount * 0.01);
-  if (remainingForRedistribution < minRequired) {
+  if (remainingCents < dynamicSlotsCount) {
     return {
       valid: false,
       error: `O saldo restante para as parcelas em aberto (R$ ${remainingForRedistribution.toFixed(2).replace('.', ',')}) é insuficiente para distribuir entre ${dynamicSlotsCount} ${dynamicSlotsCount === 1 ? 'parcela' : 'parcelas'} mantendo o valor líquido da nota.`,
@@ -640,7 +628,7 @@ export function computeOpenParcelasRecalculationPlan(params: {
       vencimento: parseClosingOrApiDateToIso(p.vencimento),
       currentPrincipal,
       newPrincipal,
-      delta: roundMoney2(newPrincipal - currentPrincipal),
+      delta: subMoney(newPrincipal, currentPrincipal),
       formaPagamento: p.formaPagamento,
       idContaBancaria: p.idContaBancaria,
       codigoBarras: p.codigoBarras,

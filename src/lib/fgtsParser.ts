@@ -2,6 +2,19 @@ import * as pdfjsLib from 'pdfjs-dist';
 import pako from 'pako';
 import { CondominioItem } from '../types';
 import { parseMoedaBr, formatMoedaBr, normalizarPeriodoApuracao } from './darfParser';
+import { roundMoney2, addMoney, subMoney, absDiffMoney } from './money';
+
+interface FgtsPdfTextItem {
+  str?: string;
+  transform: number[];
+  width?: number;
+  fontName?: string;
+}
+
+interface FgtsPdfTextContentWithStyles {
+  items: FgtsPdfTextItem[];
+  styles?: Record<string, { fontFamily?: string }>;
+}
 
 // Configure PDF.js worker
 if (typeof window !== 'undefined') {
@@ -95,8 +108,8 @@ export function isCondominioAtivo(cond?: CondominioItem | null): boolean {
 export function calcularApropriacoesFgts(doc: FgtsDocumento): ApropriacaoFgtsCalculada[] {
   const apropriacoes: ApropriacaoFgtsCalculada[] = [];
 
-  const valFgts = Math.round((doc.valorFgts || 0) * 100) / 100;
-  const valConsignado = Math.round((doc.valorConsignado || 0) * 100) / 100;
+  const valFgts = roundMoney2(doc.valorFgts || 0);
+  const valConsignado = roundMoney2(doc.valorConsignado || 0);
   // Complemento será somente a referência e nada mais (ex: "09/2026")
   const complementoReferencia = doc.periodoApuracao || '';
 
@@ -173,7 +186,7 @@ export function decodeGfdString(raw: string): string {
 }
 
 // Detecta se a página usa a fonte "deslocada" (qualquer char de controle 0x05–0x1f)
-export function pageUsaFonteDeslocada(items: any[]): boolean {
+export function pageUsaFonteDeslocada(items: ReadonlyArray<{ str?: string }>): boolean {
   return items.some((it) => /[\x05\x11-\x1f]/.test(it.str || ''));
 }
 
@@ -201,7 +214,7 @@ export function extractGfdTokensFromBinary(arrayBuffer: ArrayBuffer): string[] {
   let content = '';
   const chunkSize = 65536;
   for (let i = 0; i < uint8.length; i += chunkSize) {
-    content += String.fromCharCode.apply(null, uint8.subarray(i, i + chunkSize) as any);
+    content += String.fromCharCode(...Array.from(uint8.subarray(i, i + chunkSize)));
   }
 
   const allObjMatches = content.matchAll(/(\d+)\s+0\s+obj[\s\S]*?stream[\r\n]+([\s\S]*?)[\r\n]+endstream/g);
@@ -218,7 +231,7 @@ export function extractGfdTokensFromBinary(arrayBuffer: ArrayBuffer): string[] {
       const decompressed = pako.inflate(rawBytes);
       let streamStr = '';
       for (let i = 0; i < decompressed.length; i += chunkSize) {
-        streamStr += String.fromCharCode.apply(null, decompressed.subarray(i, i + chunkSize) as any);
+        streamStr += String.fromCharCode(...Array.from(decompressed.subarray(i, i + chunkSize)));
       }
 
       if (streamStr.includes('Tj') || streamStr.includes('TJ')) {
@@ -647,19 +660,19 @@ export function parseFgtsText(
     valorFgtsEncontrado = parseMoedaBr(mTotalFgts[1]);
   }
 
-  // D) Resolução Aritmética Precisa (FGTS vs Consignado vs Total)
+  // D) Resolução Aritmética Precisa em centavos inteiros (FGTS vs Consignado vs Total)
   if (valorTotal > 0 && valorConsignado > 0) {
     if (
       valorFgtsEncontrado > 0 &&
-      Math.abs(valorTotal - (valorFgtsEncontrado + valorConsignado)) < 0.05
+      absDiffMoney(valorTotal, addMoney(valorFgtsEncontrado, valorConsignado)) < 0.05
     ) {
       valorFgts = valorFgtsEncontrado;
     } else {
-      valorFgts = Math.round(Math.max(0, valorTotal - valorConsignado) * 100) / 100;
+      valorFgts = Math.max(0, subMoney(valorTotal, valorConsignado));
     }
   } else if (valorTotal > 0 && valorConsignado === 0) {
     if (valorFgtsEncontrado > 0 && valorFgtsEncontrado < valorTotal) {
-      const diff = Math.round((valorTotal - valorFgtsEncontrado) * 100) / 100;
+      const diff = subMoney(valorTotal, valorFgtsEncontrado);
       valorFgts = valorFgtsEncontrado;
       valorConsignado = diff;
       temConsignado = true;
@@ -669,7 +682,7 @@ export function parseFgtsText(
     }
   } else if (valorTotal === 0 && (valorFgtsEncontrado > 0 || valorConsignado > 0)) {
     valorFgts = valorFgtsEncontrado;
-    valorTotal = Math.round((valorFgts + valorConsignado) * 100) / 100;
+    valorTotal = addMoney(valorFgts, valorConsignado);
   } else if (valorTotal === 0) {
     // Fallback inteligente: busca valores monetários no texto
     const allMoney = Array.from(normalizedText.matchAll(/([0-9]{1,3}(?:\.[0-9]{3})*,[0-9]{2})/g))
@@ -699,8 +712,8 @@ export function parseFgtsText(
   }
 
   // 9. Status de Integridade
-  const somaCalculada = Math.round((valorFgts + valorConsignado) * 100) / 100;
-  const diferenca = Math.round(Math.abs(valorTotal - somaCalculada) * 100) / 100;
+  const somaCalculada = addMoney(valorFgts, valorConsignado);
+  const diferenca = absDiffMoney(valorTotal, somaCalculada);
   const isValido = valorTotal > 0 && diferenca < 0.05;
 
   let status: 'valido' | 'divergente' | 'erro' = isValido ? 'valido' : 'divergente';
@@ -765,10 +778,10 @@ async function extrairLinhasTextoPdfFgts(
 
   for (let numPag = 1; numPag <= pdfDoc.numPages; numPag++) {
     const page = await pdfDoc.getPage(numPag);
-    const textContent = await page.getTextContent();
-    const items = textContent.items as any[];
+    const textContent = (await page.getTextContent()) as unknown as FgtsPdfTextContentWithStyles;
+    const items = textContent.items || [];
     const deslocada = pageUsaFonteDeslocada(items);
-    const styles = (textContent as any).styles || {};
+    const styles = textContent.styles || {};
 
     // Agrupa itens em linhas com base na coordenada Y (transform[5])
     const lineBuckets: { y: number; items: { x: number; text: string; width: number }[] }[] = [];
@@ -777,7 +790,7 @@ async function extrairLinhasTextoPdfFgts(
     for (const item of items) {
       const rawText = item.str || '';
       if (!rawText.trim() && !/[\x05]/.test(rawText)) continue;
-      const mono = /mono|courier/i.test(styles[item.fontName]?.fontFamily || '');
+      const mono = /mono|courier/i.test((item.fontName ? styles[item.fontName]?.fontFamily : '') || '');
       const text = deslocada && !mono ? decodeGfdString(rawText) : rawText;
       const x = item.transform[4];
       const y = Math.round(item.transform[5] * 10) / 10;
@@ -910,8 +923,9 @@ export async function parseLoteFgtsPdfs(
     try {
       const doc = await parseFgtsPdf(file, condominiosDisponiveis);
       resultados.push(doc);
-    } catch (err: any) {
+    } catch (err: unknown) {
       console.error(`Erro ao processar ${file.name}:`, err);
+      const errMessage = err instanceof Error ? err.message : String(err || '');
       resultados.push({
         id: `fgts_err_${Date.now()}_${i}`,
         nomeArquivo: file.name,
@@ -933,7 +947,7 @@ export async function parseLoteFgtsPdfs(
         temConsignado: false,
         itens: [],
         status: 'erro',
-        mensagemStatus: `Falha na leitura do PDF: ${err.message || 'Arquivo corrompido ou formato não suportado'}`,
+        mensagemStatus: `Falha na leitura do PDF: ${errMessage || 'Arquivo corrompido ou formato não suportado'}`,
         cadastradoNoSuperlogica: false,
         criadoEm: new Date().toISOString(),
       });
@@ -959,7 +973,7 @@ export function criarGuiaExemploAnexo(condominiosDisponiveis: CondominioItem[] =
   // Exemplo oficial do anexo: Guia total de R$ 1.852,76
   // com separação entre 2.1.6 FGTS e 2.1.8 Empréstimos Consignados
   const valorConsignado = 342.50;
-  const valorFgts = Math.round((valorTotal - valorConsignado) * 100) / 100;
+  const valorFgts = subMoney(valorTotal, valorConsignado);
 
   return {
     id: `fgts_sample_${Date.now()}`,

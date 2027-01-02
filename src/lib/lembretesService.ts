@@ -46,7 +46,8 @@ export interface LembreteRecord {
   recorrencias_vinculadas: RecorrenciaVinculadaItem[];
   categoria: AnotacaoCategoria;
   login_usuario: string | null;
-  senha_valor: string | null;
+  senha_valor?: string | null;
+  possui_senha?: boolean;
   fixado: boolean;
   ativo: boolean;
   criado_por_email: string | null;
@@ -96,6 +97,7 @@ export interface LembreteInput {
   categoria?: AnotacaoCategoria;
   login_usuario?: string | null;
   senha_valor?: string | null;
+  remover_senha?: boolean;
   fixado?: boolean;
 }
 
@@ -123,10 +125,21 @@ export interface LembreteDespesaStatus {
   urgencia: 'concluido' | 'atrasado' | 'hoje' | 'proximo';
 }
 
-export function isSupabaseMissingTableError(error: any): boolean {
+function extractSupabaseErrorInfo(error: unknown): { code: string; message: string } {
+  if (!error || typeof error !== 'object') {
+    return { code: '', message: typeof error === 'string' ? error : '' };
+  }
+  const obj = error as { code?: unknown; message?: unknown };
+  return {
+    code: typeof obj.code === 'string' || typeof obj.code === 'number' ? String(obj.code) : '',
+    message: typeof obj.message === 'string' ? obj.message : '',
+  };
+}
+
+export function isSupabaseMissingTableError(error: unknown): boolean {
   if (!error) return false;
-  const code = String(error.code || '');
-  const msg = String(error.message || '').toLowerCase();
+  const { code, message } = extractSupabaseErrorInfo(error);
+  const msg = message.toLowerCase();
   return (
     code === '42P01' ||
     code === 'PGRST205' ||
@@ -661,35 +674,170 @@ export function evaluateLembreteDespesaStatus(
 }
 
 // ============================================================================
-// CRUD SUPABASE — lembretes & lembrete_baixas
+// CRUD SUPABASE — lembretes & lembrete_baixas (com cofre criptografado sob demanda)
 // ============================================================================
+
+const SAFE_LEMBRETES_SELECT_COLUMNS = [
+  'id',
+  'tipo',
+  'titulo',
+  'anotacoes',
+  'prioridade',
+  'id_condominio',
+  'condominio_nome',
+  'periodicidade',
+  'dia_lembrete',
+  'data_lembrete',
+  'recorrencias_vinculadas',
+  'categoria',
+  'login_usuario',
+  'possui_senha',
+  'fixado',
+  'ativo',
+  'criado_por_email',
+  'atualizado_por_email',
+  'created_at',
+  'updated_at',
+].join(',');
+
+function isMissingVaultColumnOrRpcError(error: unknown): boolean {
+  if (!error) return false;
+  const { code: rawCode, message } = extractSupabaseErrorInfo(error);
+  const code = rawCode.toUpperCase();
+  const msg = message.toLowerCase();
+  return (
+    code === '42703' ||
+    code === '42883' ||
+    code === 'PGRST202' ||
+    code === 'PGRST204' ||
+    msg.includes('possui_senha') ||
+    msg.includes('salvar_senha_lembrete') ||
+    msg.includes('revelar_senha_lembrete')
+  );
+}
+
+function normalizeLembreteRow(
+  row: Record<string, unknown>,
+  stripPlaintextPassword: boolean
+): LembreteRecord {
+  const senhaValor = typeof row.senha_valor === 'string' ? row.senha_valor : null;
+  const hasLegacyPass = Boolean(senhaValor && senhaValor.trim());
+  const possuiSenha =
+    typeof row.possui_senha === 'boolean' ? row.possui_senha || hasLegacyPass : hasLegacyPass;
+  return {
+    ...row,
+    senha_valor: stripPlaintextPassword ? null : senhaValor,
+    possui_senha: possuiSenha,
+    recorrencias_vinculadas: Array.isArray(row.recorrencias_vinculadas)
+      ? row.recorrencias_vinculadas
+      : [],
+  } as LembreteRecord;
+}
+
+export async function salvarSenhaLembrete(
+  lembreteId: string,
+  senha: string | null
+): Promise<{ possuiSenha?: boolean; error?: string; usedVault?: boolean }> {
+  const clean = senha && senha.trim() ? senha.trim() : '';
+  const { data, error } = await supabase.rpc('salvar_senha_lembrete', {
+    p_lembrete_id: lembreteId,
+    p_senha: clean,
+  });
+
+  if (!error) {
+    return { possuiSenha: Boolean(data), usedVault: true };
+  }
+
+  // Fallback compatível caso o SQL de criptografia ainda não tenha sido aplicado no Supabase
+  if (isMissingVaultColumnOrRpcError(error)) {
+    const { error: legacyErr } = await supabase
+      .from('lembretes')
+      .update({ senha_valor: clean || null })
+      .eq('id', lembreteId);
+    if (legacyErr) return { error: legacyErr.message };
+    return { possuiSenha: Boolean(clean), usedVault: false };
+  }
+
+  return { error: error.message };
+}
+
+export async function revelarSenhaLembrete(
+  lembreteId: string
+): Promise<{ senha: string | null; error?: string; usedVault?: boolean }> {
+  const { data, error } = await supabase.rpc('revelar_senha_lembrete', {
+    p_lembrete_id: lembreteId,
+  });
+
+  if (!error) {
+    const plain = typeof data === 'string' && data.length > 0 ? data : null;
+    return { senha: plain, usedVault: true };
+  }
+
+  // Fallback compatível caso a RPC ainda não exista no Supabase
+  if (isMissingVaultColumnOrRpcError(error)) {
+    const { data: row, error: legacyErr } = await supabase
+      .from('lembretes')
+      .select('senha_valor')
+      .eq('id', lembreteId)
+      .single();
+    if (legacyErr) return { senha: null, error: legacyErr.message };
+    const rowObj = row as { senha_valor?: unknown } | null;
+    const plain =
+      rowObj && typeof rowObj.senha_valor === 'string' && rowObj.senha_valor.trim()
+        ? rowObj.senha_valor
+        : null;
+    return { senha: plain, usedVault: false };
+  }
+
+  return { senha: null, error: error.message };
+}
 
 export async function fetchLembretes(): Promise<{
   data: LembreteRecord[];
   missingTable?: boolean;
+  vaultPendingMigration?: boolean;
   error?: string;
 }> {
-  const { data, error } = await supabase
+  const primaryRes = await supabase
     .from('lembretes')
-    .select('*')
+    .select(SAFE_LEMBRETES_SELECT_COLUMNS)
     .eq('ativo', true)
     .order('created_at', { ascending: false });
 
-  if (error) {
-    if (isSupabaseMissingTableError(error)) {
-      return { data: [], missingTable: true, error: error.message };
-    }
-    return { data: [], error: error.message };
+  if (!primaryRes.error) {
+    const normalized = ((primaryRes.data || []) as unknown as Array<Record<string, unknown>>).map(
+      (row) => normalizeLembreteRow(row, true)
+    );
+    return { data: normalized, vaultPendingMigration: false };
   }
 
-  const normalized = (data || []).map((row: any) => ({
-    ...row,
-    recorrencias_vinculadas: Array.isArray(row.recorrencias_vinculadas)
-      ? row.recorrencias_vinculadas
-      : [],
-  })) as LembreteRecord[];
+  if (isSupabaseMissingTableError(primaryRes.error)) {
+    return { data: [], missingTable: true, error: primaryRes.error.message };
+  }
 
-  return { data: normalized };
+  // Fallback caso a coluna `possui_senha` ainda não tenha sido criada no Supabase
+  if (isMissingVaultColumnOrRpcError(primaryRes.error)) {
+    const legacyRes = await supabase
+      .from('lembretes')
+      .select('*')
+      .eq('ativo', true)
+      .order('created_at', { ascending: false });
+
+    if (legacyRes.error) {
+      if (isSupabaseMissingTableError(legacyRes.error)) {
+        return { data: [], missingTable: true, error: legacyRes.error.message };
+      }
+      return { data: [], error: legacyRes.error.message };
+    }
+
+    // Não expõe senha_valor na listagem; o card consulta sob demanda ao clicar em Mostrar/Copiar
+    const normalized = ((legacyRes.data || []) as unknown as Array<Record<string, unknown>>).map(
+      (row) => normalizeLembreteRow(row, true)
+    );
+    return { data: normalized, vaultPendingMigration: true };
+  }
+
+  return { data: [], error: primaryRes.error.message };
 }
 
 export async function fetchLembreteBaixas(competencia: string): Promise<{
@@ -709,14 +857,14 @@ export async function fetchLembreteBaixas(competencia: string): Promise<{
     return { data: [], error: error.message };
   }
 
-  const normalized = (data || []).map((row: any) => ({
+  const normalized = ((data || []) as unknown as Array<Record<string, unknown>>).map((row) => ({
     ...row,
     baixado_manual: Boolean(row.baixado_manual),
     auto_concluido: Boolean(row.auto_concluido),
     lancadas_count: typeof row.lancadas_count === 'number' ? row.lancadas_count : 0,
     total_vinculadas: typeof row.total_vinculadas === 'number' ? row.total_vinculadas : 0,
     itens_status: Array.isArray(row.itens_status) ? row.itens_status : [],
-  })) as LembreteBaixaRecord[];
+  })) as unknown as LembreteBaixaRecord[];
 
   return { data: normalized };
 }
@@ -742,7 +890,7 @@ export async function createLembrete(
     recorrencias_vinculadas: input.tipo === 'despesa' ? input.recorrencias_vinculadas || [] : [],
     categoria: input.tipo === 'anotacao' ? input.categoria || 'outro' : 'outro',
     login_usuario: input.tipo === 'anotacao' && input.login_usuario?.trim() ? input.login_usuario.trim() : null,
-    senha_valor: input.tipo === 'anotacao' && input.senha_valor?.trim() ? input.senha_valor.trim() : null,
+    senha_valor: null,
     fixado: Boolean(input.fixado),
     ativo: true,
     criado_por_email: userEmail || null,
@@ -752,7 +900,7 @@ export async function createLembrete(
   const { data, error } = await supabase
     .from('lembretes')
     .insert(payload)
-    .select('*')
+    .select('id')
     .single();
 
   if (error) {
@@ -762,13 +910,27 @@ export async function createLembrete(
     return { error: error.message };
   }
 
+  const createdId = String((data as { id?: unknown } | null)?.id || '');
+  let possuiSenha = false;
+  if (createdId && input.tipo === 'anotacao' && input.senha_valor?.trim()) {
+    const passRes = await salvarSenhaLembrete(createdId, input.senha_valor.trim());
+    if (passRes.error) {
+      return { error: `Lembrete criado, mas falhou ao proteger a senha: ${passRes.error}` };
+    }
+    possuiSenha = Boolean(passRes.possuiSenha);
+  }
+
   return {
-    data: {
-      ...(data as any),
-      recorrencias_vinculadas: Array.isArray((data as any)?.recorrencias_vinculadas)
-        ? (data as any).recorrencias_vinculadas
-        : [],
-    } as LembreteRecord,
+    data: normalizeLembreteRow(
+      {
+        ...payload,
+        id: createdId,
+        possui_senha: possuiSenha,
+        created_at: new Date().toISOString(),
+        updated_at: new Date().toISOString(),
+      },
+      true
+    ),
   };
 }
 
@@ -777,7 +939,7 @@ export async function updateLembrete(
   input: Partial<LembreteInput>,
   userEmail: string
 ): Promise<{ data?: LembreteRecord; error?: string }> {
-  const payload: Record<string, any> = {
+  const payload: Record<string, unknown> = {
     atualizado_por_email: userEmail || null,
   };
 
@@ -801,28 +963,28 @@ export async function updateLembrete(
   if (input.login_usuario !== undefined) {
     payload.login_usuario = input.login_usuario?.trim() ? input.login_usuario.trim() : null;
   }
-  if (input.senha_valor !== undefined) {
-    payload.senha_valor = input.senha_valor?.trim() ? input.senha_valor.trim() : null;
-  }
   if (input.fixado !== undefined) payload.fixado = Boolean(input.fixado);
 
-  const { data, error } = await supabase
+  const { error } = await supabase
     .from('lembretes')
     .update(payload)
-    .eq('id', id)
-    .select('*')
-    .single();
+    .eq('id', id);
 
   if (error) return { error: error.message };
 
-  return {
-    data: {
-      ...(data as any),
-      recorrencias_vinculadas: Array.isArray((data as any)?.recorrencias_vinculadas)
-        ? (data as any).recorrencias_vinculadas
-        : [],
-    } as LembreteRecord,
-  };
+  if (input.tipo === 'despesa' || input.remover_senha) {
+    const clearRes = await salvarSenhaLembrete(id, null);
+    if (clearRes.error) {
+      return { error: `Lembrete atualizado, mas falhou ao remover a senha: ${clearRes.error}` };
+    }
+  } else if (input.senha_valor && input.senha_valor.trim()) {
+    const passRes = await salvarSenhaLembrete(id, input.senha_valor.trim());
+    if (passRes.error) {
+      return { error: `Lembrete atualizado, mas falhou ao atualizar a senha: ${passRes.error}` };
+    }
+  }
+
+  return {};
 }
 
 export async function deleteLembrete(id: string): Promise<{ error?: string }> {
@@ -939,7 +1101,7 @@ export async function syncLembretesAutoStatusToSupabase(
   if (!competencia || entries.length === 0) return updatedMap;
 
   const nowIso = new Date().toISOString();
-  const rowsToUpsert: Array<Record<string, any>> = [];
+  const rowsToUpsert: Array<Record<string, unknown>> = [];
   const idsToDelete: string[] = [];
 
   for (const { lembreteId, status, existingBaixa } of entries) {
@@ -975,15 +1137,17 @@ export async function syncLembretesAutoStatusToSupabase(
         .select('*');
 
       if (!error && Array.isArray(data)) {
-        data.forEach((row: any) => {
-          updatedMap.set(row.lembrete_id, {
+        (data as unknown as Array<Record<string, unknown>>).forEach((row) => {
+          const lembreteId = String(row.lembrete_id || '');
+          if (!lembreteId) return;
+          updatedMap.set(lembreteId, {
             ...row,
             baixado_manual: Boolean(row.baixado_manual),
             auto_concluido: Boolean(row.auto_concluido),
             lancadas_count: typeof row.lancadas_count === 'number' ? row.lancadas_count : 0,
             total_vinculadas: typeof row.total_vinculadas === 'number' ? row.total_vinculadas : 0,
             itens_status: Array.isArray(row.itens_status) ? row.itens_status : [],
-          });
+          } as unknown as LembreteBaixaRecord);
         });
       }
     }
@@ -1051,19 +1215,14 @@ async function reconcileCondominioLembretesNow(
 
     if (remErr || !rawLembretes || rawLembretes.length === 0) return;
 
-    const condoLembretes = rawLembretes
-      .map((row: any) => ({
-        ...row,
-        recorrencias_vinculadas: Array.isArray(row.recorrencias_vinculadas)
-          ? row.recorrencias_vinculadas
-          : [],
-      }))
+    const condoLembretes = (rawLembretes as unknown as Array<Record<string, unknown>>)
+      .map((row) => normalizeLembreteRow(row, true))
       .filter((r: LembreteRecord) => {
         if (r.periodicidade === 'unica' && r.data_lembrete) {
           return r.data_lembrete.startsWith(competencia);
         }
         return true;
-      }) as LembreteRecord[];
+      });
 
     if (condoLembretes.length === 0) return;
 

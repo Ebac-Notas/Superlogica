@@ -19,6 +19,27 @@ import type { PdfExtractionPayload, PdfLaunchDraft } from './pdfInvoiceService';
  * históricos da Superlógica expõem URL direta de download).
  */
 
+export interface PdfPositionalSamplePayload {
+  headerKeywords?: string[];
+  [key: string]: unknown;
+}
+
+export interface PdfOperatorGroundTruth {
+  numeroDocumento?: string;
+  dataEmissao?: string;
+  vencimento?: string;
+  valorBruto?: string;
+  fornecedorCpfCnpj?: string;
+  fornecedorNome?: string;
+  retencoes?: Array<{
+    imposto: string;
+    valor: string;
+    aliquota: string;
+    reter: boolean;
+  }>;
+  [key: string]: unknown;
+}
+
 export interface PdfLearningQueueRecord {
   id: string;
   layout_fingerprint: string;
@@ -26,8 +47,8 @@ export interface PdfLearningQueueRecord {
   document_type: 'nota_fiscal' | 'boleto' | 'nf_com_boleto' | 'outro';
   sample_file_name: string;
   emissor_cnpj_sample: string | null;
-  positional_sample: any;
-  operator_ground_truth: any | null;
+  positional_sample: PdfPositionalSamplePayload | null;
+  operator_ground_truth: PdfOperatorGroundTruth | null;
   status: 'pendente' | 'processando' | 'aprendido' | 'erro';
   attempts: number;
   max_attempts: number;
@@ -36,6 +57,14 @@ export interface PdfLearningQueueRecord {
   learned_rule_id: string | null;
   created_at: string;
   updated_at: string;
+}
+
+function getUnknownErrorMessage(err: unknown): string {
+  if (err instanceof Error) return err.message;
+  if (typeof err === 'object' && err !== null && 'message' in err) {
+    return String((err as { message?: unknown }).message || '');
+  }
+  return '';
 }
 
 export interface CloudInstructorRunResult {
@@ -229,9 +258,10 @@ export async function autoEnqueueLayoutForLearning(params: {
     }
 
     return { queued: true };
-  } catch (err: any) {
-    console.warn('[PdfLayoutMemory] Exceção ao enfileirar layout:', err?.message);
-    return { queued: false, reason: err?.message };
+  } catch (err: unknown) {
+    const msg = getUnknownErrorMessage(err);
+    console.warn('[PdfLayoutMemory] Exceção ao enfileirar layout:', msg);
+    return { queued: false, reason: msg || undefined };
   }
 }
 
@@ -337,8 +367,8 @@ export async function saveOperatorLearnedRule(params: {
     }
 
     return { saved: false };
-  } catch (err: any) {
-    console.warn('[PdfLayoutMemory] Exceção ao salvar regra do operador:', err?.message);
+  } catch (err: unknown) {
+    console.warn('[PdfLayoutMemory] Exceção ao salvar regra do operador:', getUnknownErrorMessage(err));
     return { saved: false };
   }
 }
@@ -449,8 +479,8 @@ export async function triggerCloudAiInstructorBatch(
           error: edgeError,
         };
       }
-    } catch (err: any) {
-      edgeError = err?.message || 'Erro de rede na Edge Function.';
+    } catch (err: unknown) {
+      edgeError = getUnknownErrorMessage(err) || 'Erro de rede na Edge Function.';
       shouldFallbackLocal = true;
     }
   } else {
@@ -573,13 +603,13 @@ export async function triggerCloudAiInstructorBatch(
       modelUsed: lastModel || undefined,
       source: 'local_server',
     };
-  } catch (err: any) {
+  } catch (err: unknown) {
     return {
       success: false,
       processed: 0,
       learned: 0,
       retrying: 0,
-      error: err?.message || edgeError || 'Não foi possível processar a fila de aprendizado.',
+      error: getUnknownErrorMessage(err) || edgeError || 'Não foi possível processar a fila de aprendizado.',
     };
   }
 }

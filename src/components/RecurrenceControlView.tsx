@@ -677,7 +677,7 @@ export const RecurrenceControlView: React.FC<RecurrenceControlViewProps> = ({
         }
       });
 
-      Array.from(singleCondoCacheRef.current.entries()).forEach(([key, list]) => {
+      singleCondoCacheRef.current.forEach((list, key) => {
         if (key.startsWith(`${monthKey}:::`)) {
           singleCondoCacheRef.current.set(key, mutateArray(list));
         } else {

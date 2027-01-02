@@ -24,7 +24,7 @@ import {
   FileText,
   ShieldCheck
 } from 'lucide-react';
-import { getEdgeFunctionUrl, DEFAULT_SUPABASE_ANON_KEY, DEFAULT_SUPABASE_URL, getSuperlogicaTokens, setSuperlogicaTokens } from '../lib/supabase';
+import { getEdgeFunctionUrl, DEFAULT_SUPABASE_ANON_KEY, DEFAULT_SUPABASE_URL } from '../lib/supabase';
 import { CondominioItem } from '../types';
 
 interface CondominiosApiTestViewProps {
@@ -59,9 +59,9 @@ export interface SuperlogicaCondominioRaw {
   [key: string]: any;
 }
 
-// Example response extracted directly from the user's Superlógica documentation snippet
+// Exemplo anonimizado baseado na estrutura da documentação oficial Superlógica Condor
 const SAMPLE_DOC_RESPONSE: SuperlogicaCondominioRaw = {
-  st_cep_cond: "13178-380",
+  st_cep_cond: "00000-000",
   st_url_cond: "",
   st_inscrestadual_cond: "",
   fl_tipocond_cond: "",
@@ -70,19 +70,19 @@ const SAMPLE_DOC_RESPONSE: SuperlogicaCondominioRaw = {
   dt_diadebito_cond: "0",
   dt_diavencimento_cond: "10",
   id_tipocobranca_tco: "1",
-  st_cnpj_cond: "",
+  st_cnpj_cond: "00.000.000/0001-00",
   st_email_cond: "",
-  st_cpf_cond: "389.013.228-62",
+  st_cpf_cond: "",
   st_estado_cond: "25",
   st_telefone_cond: "",
   st_observacao_cond: "",
   st_fax_cond: "",
-  st_nome_cond: "Adriely Marques Da Silva Pereira Virgulino",
-  st_endereco_cond: "Rua Regina Consulin Esclhão",
+  st_nome_cond: "Condomínio Residencial Exemplo",
+  st_endereco_cond: "Rua Exemplo",
   st_complemento_cond: "",
-  st_bairro_cond: "Jardim Maria Antonia (Nova Veneza)",
-  st_cidade_cond: "Sumaré",
-  st_fantasia_cond: "Driih Marquez",
+  st_bairro_cond: "Bairro Modelo",
+  st_cidade_cond: "Brasília",
+  st_fantasia_cond: "Residencial Exemplo",
   fl_ativo_cond: "1",
   nm_txfundocx_cond: "10.00",
   nm_txjuros_cond: "1.00",
@@ -98,8 +98,8 @@ const SAMPLE_DOC_RESPONSE: SuperlogicaCondominioRaw = {
   nm_multamaxima_cond: "",
   st_label_cond: "",
   nm_txhonorario_cond: "0.00",
-  id_contato_vazia_con: "4088",
-  nm_txdesconto_cond: "11.7647",
+  id_contato_vazia_con: "0",
+  nm_txdesconto_cond: "0.0000",
   nm_descontoatedia_cond: "0",
   fl_descontovalorfixo_cond: "0",
   fl_multasobrejuros_cond: "0",
@@ -110,10 +110,10 @@ const SAMPLE_DOC_RESPONSE: SuperlogicaCondominioRaw = {
   fl_descontovalorfixo2_cond: "0",
   fl_descontovalorfixo3_cond: "0",
   fl_descontoapenascontas_cond: "1",
-  dt_fechamento_cond: "01/01/2017",
-  id_licitamais_cond: "66680",
-  st_token_emp: "1125ba77cd5bd5fdac9ade7ceab5d72f",
-  st_numeroendereco_cond: "",
+  dt_fechamento_cond: "01/01/2025",
+  id_licitamais_cond: "0",
+  st_token_emp: "example-token-placeholder",
+  st_numeroendereco_cond: "100",
   st_credencialpj_cond: "",
   st_chavepj_cond: ""
 };
@@ -133,14 +133,6 @@ export const CondominiosApiTestView: React.FC<CondominiosApiTestViewProps> = ({
   const [itensPorPagina, setItensPorPagina] = useState('50');
   const [pagina, setPagina] = useState('1');
 
-  // Superlógica API Custom Tokens
-  const [appToken, setAppToken] = useState(() => getSuperlogicaTokens().appToken);
-  const [accessTokenInput, setAccessTokenInput] = useState(() => getSuperlogicaTokens().accessToken);
-
-  const handleSaveTokens = () => {
-    setSuperlogicaTokens(appToken, accessTokenInput);
-    addLog(`Chaves Superlógica (app_token e access_token) atualizadas com sucesso.`);
-  };
   const [showConfig, setShowConfig] = useState(false);
   const [showRawJson, setShowRawJson] = useState(true);
   const [showLogs, setShowLogs] = useState(true);
@@ -683,40 +675,13 @@ export const CondominiosApiTestView: React.FC<CondominiosApiTestViewProps> = ({
             </div>
 
             <div className="mt-4 pt-4 border-t border-slate-200">
-              <h3 className="font-bold text-slate-800 mb-2 flex items-center gap-1.5">
-                <KeyRound className="w-4 h-4 text-blue-600" />
-                Configurar Chaves Personalizadas da API Superlógica (Evita Erros de Permissão)
-              </h3>
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 mb-3">
-                <div>
-                  <label className="block font-semibold text-slate-700 mb-1">app_token do Superlógica</label>
-                  <input
-                    type="text"
-                    value={appToken}
-                    onChange={(e) => setAppToken(e.target.value)}
-                    placeholder="Ex: AWUFqSZuXSBc"
-                    className="w-full px-2.5 py-1.5 border border-slate-300 rounded-lg font-mono text-xs focus:ring-2 focus:ring-blue-600 focus:outline-none"
-                  />
-                </div>
-                <div>
-                  <label className="block font-semibold text-slate-700 mb-1">access_token do Superlógica</label>
-                  <input
-                    type="text"
-                    value={accessTokenInput}
-                    onChange={(e) => setAccessTokenInput(e.target.value)}
-                    placeholder="Ex: rZXk9Vz9wcMN"
-                    className="w-full px-2.5 py-1.5 border border-slate-300 rounded-lg font-mono text-xs focus:ring-2 focus:ring-blue-600 focus:outline-none"
-                  />
-                </div>
-              </div>
-              <div className="flex justify-end gap-2">
-                <button
-                  type="button"
-                  onClick={handleSaveTokens}
-                  className="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg font-semibold text-xs transition-colors cursor-pointer"
-                >
-                  Salvar Chaves Superlógica
-                </button>
+              <div className="flex items-start gap-2 rounded-lg bg-slate-100/80 border border-slate-200 px-3 py-2.5 text-slate-600">
+                <KeyRound className="w-4 h-4 text-blue-600 shrink-0 mt-0.5" />
+                <p className="text-xs leading-relaxed">
+                  As credenciais <span className="font-mono font-semibold text-slate-700">app_token</span> e{' '}
+                  <span className="font-mono font-semibold text-slate-700">access_token</span> da Superlógica são gerenciadas exclusivamente via{' '}
+                  <span className="font-semibold text-slate-700">Supabase Edge Function Secrets</span> e não ficam armazenadas no navegador.
+                </p>
               </div>
             </div>
           </div>

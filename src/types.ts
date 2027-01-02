@@ -1,3 +1,30 @@
+export type AppView =
+  | 'form'
+  | 'expenses_overview'
+  | 'pending_recurrent'
+  | 'daily_liquidation'
+  | 'recurrence_control'
+  | 'lembretes'
+  | 'repositorio_notas'
+  | 'inscricoes_consumo'
+  | 'whatsapp_reminders'
+  | 'batch_import'
+  | 'pdf_launch'
+  | 'folha_pagamento'
+  | 'relatorio_taxa_extra'
+  | 'relatorio_fundo_reserva'
+  | 'relatorio_saldos_atuais'
+  | 'relatorio_demonstrativo_acumulado'
+  | 'relatorios'
+  | 'despesas_mes_atual'
+  | 'localizar_condominio'
+  | 'list_all'
+  | 'list_avulsas'
+  | 'list_recorrentes'
+  | 'test_condominios'
+  | 'debug_proxy'
+  | 'admin_privado';
+
 export interface PlanoMacro {
   id: string;
   nome: string;

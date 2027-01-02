@@ -1,47 +1,47 @@
 import { createClient } from '@supabase/supabase-js';
 
-export const DEFAULT_SUPABASE_URL = 'https://foqoiwfvnkevygrrikoh.supabase.co';
-export const DEFAULT_SUPABASE_ANON_KEY = 'sb_publishable_s3mgOdmDwUNhFczd8f7sug_jq5Ly99W';
+const CONFIGURED_SUPABASE_URL = (
+  import.meta.env.VITE_SUPABASE_URL || 'https://foqoiwfvnkevygrrikoh.supabase.co'
+)
+  .trim()
+  .replace(/\/+$/, '');
+
+const CONFIGURED_SUPABASE_ANON_KEY = (
+  import.meta.env.VITE_SUPABASE_ANON_KEY || 'sb_publishable_s3mgOdmDwUNhFczd8f7sug_jq5Ly99W'
+).trim();
+
+export const DEFAULT_SUPABASE_URL = CONFIGURED_SUPABASE_URL;
+export const DEFAULT_SUPABASE_ANON_KEY = CONFIGURED_SUPABASE_ANON_KEY;
 export const DEFAULT_EDGE_FUNCTION_URL = `${DEFAULT_SUPABASE_URL}/functions/v1/superlogica-proxy`;
 
+const LEGACY_INSECURE_STORAGE_KEYS = [
+  'superlogica_proxy_url',
+  'superlogica_app_token',
+  'superlogica_access_token',
+];
+
 export function getEdgeFunctionUrl(): string {
-  try {
-    const custom = localStorage.getItem('superlogica_proxy_url');
-    if (custom && custom.trim().length > 5) {
-      const parsed = new URL(custom.trim());
-      if (
-        parsed.protocol === 'https:' &&
-        parsed.hostname.endsWith('.supabase.co') &&
-        parsed.pathname.startsWith('/functions/v1/')
-      ) {
-        return parsed.toString();
+  // Produção: URL do proxy é estritamente travada ao projeto Supabase configurado
+  // (bloqueia redirecionamento malicioso do Bearer JWT via localStorage).
+  if (import.meta.env.DEV) {
+    try {
+      const custom = sessionStorage.getItem('dev_superlogica_proxy_url');
+      if (custom && custom.trim().length > 5) {
+        const parsed = new URL(custom.trim());
+        const expectedHost = new URL(DEFAULT_SUPABASE_URL).hostname;
+        if (
+          parsed.protocol === 'https:' &&
+          parsed.hostname === expectedHost &&
+          parsed.pathname.startsWith('/functions/v1/')
+        ) {
+          return parsed.toString();
+        }
       }
+    } catch {
+      // ignore invalid custom URL
     }
-  } catch {
-    // ignore invalid custom URL
   }
   return DEFAULT_EDGE_FUNCTION_URL;
-}
-
-export function getSuperlogicaTokens(): { appToken: string; accessToken: string } {
-  try {
-    return {
-      appToken: localStorage.getItem('superlogica_app_token') || '',
-      accessToken: localStorage.getItem('superlogica_access_token') || '',
-    };
-  } catch {
-    return { appToken: '', accessToken: '' };
-  }
-}
-
-export function setSuperlogicaTokens(appToken: string, accessToken: string): void {
-  try {
-    if (appToken) localStorage.setItem('superlogica_app_token', appToken.trim());
-    else localStorage.removeItem('superlogica_app_token');
-
-    if (accessToken) localStorage.setItem('superlogica_access_token', accessToken.trim());
-    else localStorage.removeItem('superlogica_access_token');
-  } catch {}
 }
 
 export const SUPABASE_AUTH_STORAGE_KEY = 'sb-superlogica-session-auth';
@@ -53,7 +53,12 @@ function clearLegacyLocalSupabaseTokens(): void {
     const keysToRemove: string[] = [];
     for (let i = 0; i < window.localStorage.length; i++) {
       const k = window.localStorage.key(i);
-      if (k && ((k.startsWith('sb-') && k.includes('auth-token')) || k === SUPABASE_AUTH_STORAGE_KEY)) {
+      if (
+        k &&
+        ((k.startsWith('sb-') && k.includes('auth-token')) ||
+          k === SUPABASE_AUTH_STORAGE_KEY ||
+          LEGACY_INSECURE_STORAGE_KEYS.includes(k))
+      ) {
         keysToRemove.push(k);
       }
     }

@@ -73,6 +73,29 @@ import {
   isImpostoPcc,
   isImpostoInss,
 } from '../lib/tributacaoData';
+import {
+  sumMoney,
+  toCents,
+  fromCents,
+} from '../lib/money';
+import {
+  ApropriacaoRow,
+  RetencaoRow,
+  ParcelaFormRow,
+  addMonthsKeepingDay,
+  distributeAmountEvenly,
+  calcularVencimentoEncargo,
+  formatImpostoLabel,
+  parseMoneyInput,
+  formatMoedaBR,
+  formatMoneyOnBlur,
+} from './expenseForm/expenseFormHelpers';
+import {
+  RetencoesAccordion,
+  TributacaoAccordion,
+  ConsumoAccordion,
+  OutrosAccordion,
+} from './expenseForm/ExpenseFormAccordions';
 import { 
   Search, 
   ChevronDown, 
@@ -95,7 +118,6 @@ import {
   Building2,
   Repeat,
   Wand2,
-  Calculator,
   Layers,
   Copy,
   FileText
@@ -117,85 +139,6 @@ interface ExpenseFormProps {
   modalMode?: boolean;
   installmentMode?: boolean;
   onCloseModal?: () => void;
-}
-
-interface ApropriacaoRow {
-  id: string;
-  contaId: string;
-  complemento: string;
-  valor: string;
-  idGrupoSaldo: string;
-}
-
-interface RetencaoRow {
-  id: string;
-  imposto: string;
-  vencimento: string;
-  valor: string;
-  reter: boolean;
-  complemento: string;
-}
-
-interface ParcelaFormRow {
-  id: string;
-  numeroParcela: number;
-  totalParcelas: number;
-  vencimento: string;
-  valor: string;
-  formaPagamento: string;
-  dirty?: boolean;
-}
-
-function addMonthsKeepingDay(isoDate: string, monthsToAdd: number): string {
-  const match = isoDate.match(/^(\d{4})-(\d{2})-(\d{2})$/);
-  if (!match) return isoDate;
-  const year = Number(match[1]);
-  const monthIndex = Number(match[2]) - 1;
-  const day = Number(match[3]);
-  const totalMonths = year * 12 + monthIndex + monthsToAdd;
-  const targetYear = Math.floor(totalMonths / 12);
-  const targetMonth = totalMonths % 12;
-  const maxDayInMonth = new Date(targetYear, targetMonth + 1, 0).getDate();
-  const clampedDay = Math.min(day, maxDayInMonth);
-  return `${targetYear}-${String(targetMonth + 1).padStart(2, '0')}-${String(clampedDay).padStart(2, '0')}`;
-}
-
-function distributeAmountEvenly(total: number, count: number): number[] {
-  if (count <= 0) return [];
-  const totalCents = Math.max(0, Math.round(total * 100));
-  const baseCents = Math.floor(totalCents / count);
-  const remainderCents = totalCents - baseCents * count;
-  return Array.from({ length: count }, (_, idx) => {
-    const cents = baseCents + (idx === 0 ? remainderCents : 0);
-    return cents / 100;
-  });
-}
-
-/**
- * Calcula o vencimento sugerido do imposto retido:
- * - ISS, INSS e IR/IRRF: dia 20 do mês posterior à emissão da nota
- * - PCC (PIS/COFINS/CSLL): dia 20 do mês posterior ao vencimento
- */
-function calcularVencimentoEncargo(
-  impostoIdOuNome: string,
-  dataDocumentoIso: string,
-  dataVencimentoIso: string,
-  impostosList?: ImpostoItem[]
-): string {
-  return calcularVencimentoRetencao(
-    impostoIdOuNome,
-    dataDocumentoIso,
-    dataVencimentoIso,
-    impostosList
-  );
-}
-
-function formatImpostoLabel(imp: ImpostoItem): string {
-  const nome = (imp.nome || '').trim();
-  if (/^\d+(\.\d+)*\s*[-.]/.test(nome)) {
-    return nome;
-  }
-  return `${imp.id}. ${nome}`;
 }
 
 export const ExpenseForm: React.FC<ExpenseFormProps> = ({
@@ -449,73 +392,9 @@ export const ExpenseForm: React.FC<ExpenseFormProps> = ({
     message: string;
   } | null>(null);
 
-  // Helper: Currency parsing & formatting (aceita "1.137,00", "1137,00", "1137.00")
-  const parseMoneyInput = (val: string): number => {
-    if (!val) return 0;
-    const sanitized = val.trim().replace(/[^0-9.,-]/g, '');
-    if (!sanitized || sanitized === '-') return 0;
-
-    let num: number;
-    if (sanitized.includes(',') && sanitized.includes('.')) {
-      if (sanitized.lastIndexOf(',') > sanitized.lastIndexOf('.')) {
-        num = parseFloat(sanitized.replace(/\./g, '').replace(',', '.'));
-      } else {
-        num = parseFloat(sanitized.replace(/,/g, ''));
-      }
-    } else if (sanitized.includes(',')) {
-      num = parseFloat(sanitized.replace(',', '.'));
-    } else if (sanitized.includes('.')) {
-      const parts = sanitized.split('.');
-      if (parts.length === 2 && parts[1].length >= 1 && parts[1].length <= 2) {
-        num = parseFloat(sanitized);
-      } else {
-        num = parseFloat(sanitized.replace(/\./g, ''));
-      }
-    } else {
-      num = parseFloat(sanitized);
-    }
-
-    return isNaN(num) ? 0 : num;
-  };
-
-  const formatMoedaBR = (val: number): string => {
-    if (isNaN(val)) return '0,00';
-    return val.toLocaleString('pt-BR', {
-      minimumFractionDigits: 2,
-      maximumFractionDigits: 2,
-    });
-  };
-
-  // Formata valor monetário ao sair do campo (ex: "150" -> "150,00", "1500" -> "1.500,00", "150,5" -> "150,50")
-  const formatMoneyOnBlur = (raw: string): string => {
-    const trimmed = raw.trim();
-    if (!trimmed) return '';
-    const sanitized = trimmed.replace(/[^0-9.,-]/g, '');
-    if (!sanitized || sanitized === '-') return '';
-
-    let num: number;
-    if (sanitized.includes(',') && sanitized.includes('.')) {
-      if (sanitized.lastIndexOf(',') > sanitized.lastIndexOf('.')) {
-        num = parseFloat(sanitized.replace(/\./g, '').replace(',', '.'));
-      } else {
-        num = parseFloat(sanitized.replace(/,/g, ''));
-      }
-    } else if (sanitized.includes(',')) {
-      num = parseFloat(sanitized.replace(',', '.'));
-    } else if (sanitized.includes('.')) {
-      const parts = sanitized.split('.');
-      if (parts.length === 2 && parts[1].length >= 1 && parts[1].length <= 2) {
-        num = parseFloat(sanitized);
-      } else {
-        num = parseFloat(sanitized.replace(/\./g, ''));
-      }
-    } else {
-      num = parseFloat(sanitized);
-    }
-
-    if (isNaN(num)) return trimmed;
-    return formatMoedaBR(num);
-  };
+  const handleToggleTributacao = useCallback(() => setOpenTributacao((prev) => !prev), []);
+  const handleToggleConsumo = useCallback(() => setOpenConsumo((prev) => !prev), []);
+  const handleToggleOutros = useCallback(() => setOpenOutros((prev) => !prev), []);
 
   // Faz a tecla Enter funcionar como TAB nos campos do formulário (evitando salvar acidentalmente)
   const handleFormKeyDown = (e: React.KeyboardEvent<HTMLFormElement>) => {
@@ -872,30 +751,33 @@ export const ExpenseForm: React.FC<ExpenseFormProps> = ({
     return Array.from(map.values());
   }, [despesas, globalDespesas]);
 
-  // Calculations for Total Final & Valor Líquido
+  // Calculations for Total Final & Valor Líquido (em centavos inteiros)
   const parsedDesconto = useMemo(() => parseMoneyInput(valorDesconto), [valorDesconto]);
   const parsedJuros = useMemo(() => parseMoneyInput(valorJuros), [valorJuros]);
   const parsedMulta = useMemo(() => parseMoneyInput(valorMulta), [valorMulta]);
 
   const totalApropriacoesCalculado = useMemo(() => {
-    return apropriacoes.reduce((sum, ap) => sum + parseMoneyInput(ap.valor), 0);
+    return sumMoney(apropriacoes.map((ap) => parseMoneyInput(ap.valor)));
   }, [apropriacoes]);
 
   const valorTotalBruto = totalApropriacoesCalculado;
 
   const totalRetencoes = useMemo(() => {
-    return retencoes.reduce((acc, r) => acc + parseMoneyInput(r.valor), 0);
+    return sumMoney(retencoes.map((r) => parseMoneyInput(r.valor)));
   }, [retencoes]);
 
   const valorRetido = useMemo(() => {
-    return retencoes
-      .filter((r) => r.reter)
-      .reduce((acc, r) => acc + parseMoneyInput(r.valor), 0);
+    return sumMoney(retencoes.filter((r) => r.reter).map((r) => parseMoneyInput(r.valor)));
   }, [retencoes]);
 
   const valorLiquidoDespesa = useMemo(() => {
-    const val = valorTotalBruto - valorRetido - parsedDesconto + parsedJuros + parsedMulta;
-    return Math.max(0, val);
+    const netCents =
+      toCents(valorTotalBruto) -
+      toCents(valorRetido) -
+      toCents(parsedDesconto) +
+      toCents(parsedJuros) +
+      toCents(parsedMulta);
+    return Math.max(0, fromCents(netCents));
   }, [valorTotalBruto, valorRetido, parsedDesconto, parsedJuros, parsedMulta]);
 
   // Índice histórico real compartilhado (Complementos por Conta + Contas por Fornecedor),
@@ -3958,513 +3840,65 @@ export const ExpenseForm: React.FC<ExpenseFormProps> = ({
           </div>
           )}
 
-          {/* ============================================================ */}
-          {/* ACCORDION: RETENÇÕES */}
-          {/* ============================================================ */}
-          <div className="border border-slate-200 rounded-lg overflow-hidden">
-            <button
-              type="button"
-              onClick={handleToggleRetencoes}
-              className="w-full px-4 py-3 bg-slate-50/80 hover:bg-slate-100 flex items-center justify-between text-left text-xs font-bold text-slate-700 uppercase tracking-wider cursor-pointer"
-            >
-              <div className="flex items-center gap-2">
-                {openRetencoes ? (
-                  <ChevronDown className="w-4 h-4 text-slate-500" />
-                ) : (
-                  <ChevronRight className="w-4 h-4 text-slate-500" />
-                )}
-                <span>Retenções de Impostos</span>
-              </div>
-              {retencoes.length > 0 && (
-                <span className="text-xs font-semibold text-blue-600 bg-blue-50 px-2 py-0.5 rounded-full">
-                  {retencoes.length} {retencoes.length === 1 ? 'item' : 'itens'} (R$ {formatMoedaBR(totalRetencoes)})
-                </span>
-              )}
-            </button>
+          {/* ACCORDIONS EXTRAÍDOS E MEMOIZADOS: RETENÇÕES, TRIBUTAÇÃO, CONSUMO E OUTROS */}
+          <RetencoesAccordion
+            open={openRetencoes}
+            onToggle={handleToggleRetencoes}
+            retencoes={retencoes}
+            setRetencoes={setRetencoes}
+            impostosList={impostosList}
+            totalRetencoes={totalRetencoes}
+            valorTotalBruto={valorTotalBruto}
+            dataDocumento={dataDocumento}
+            vencimento={vencimento}
+            naturezaRendimento={naturezaRendimento}
+            setNaturezaRendimento={setNaturezaRendimento}
+            applyTributacaoHintsForImposto={applyTributacaoHintsForImposto}
+            onCalcularPcc={handleCalcularPcc}
+            onRemoveRetencao={handleRemoveRetencao}
+            onAddRetencao={handleAddRetencao}
+          />
 
-            {openRetencoes && (
-              <div className="p-4 space-y-4 bg-white border-t border-slate-200">
-                {retencoes.length === 0 ? (
-                  <p className="text-xs text-slate-500 italic">
-                    Nenhuma retenção adicionada. Clique abaixo para incluir impostos (ISS, INSS, IRRF, PIS/COFINS/CSLL).
-                  </p>
-                ) : (
-                  <div className="space-y-3">
-                    {retencoes.map((ret) => {
-                      const isPccRow = isImpostoPcc(ret.imposto, impostosList);
-                      return (
-                        <div
-                          key={ret.id}
-                          className="grid grid-cols-1 sm:grid-cols-12 gap-2 sm:gap-3 p-3 bg-slate-50/70 border border-slate-200 rounded-lg items-center"
-                        >
-                          <div className="sm:col-span-3">
-                            <label className="block text-[11px] font-semibold text-slate-600 mb-1">
-                              Imposto
-                            </label>
-                            <select
-                              value={ret.imposto}
-                              onChange={(e) => {
-                                const newImpId = e.target.value;
-                                const newVenc = calcularVencimentoEncargo(
-                                  newImpId,
-                                  dataDocumento,
-                                  vencimento,
-                                  impostosList
-                                );
-                                const hadPcc = retencoes.some((r) => isImpostoPcc(r.imposto, impostosList));
-                                const nextRetencoes = retencoes.map((r) =>
-                                  r.id === ret.id
-                                    ? { ...r, imposto: newImpId, vencimento: newVenc }
-                                    : r
-                                );
-                                const stillHasPcc = nextRetencoes.some((r) =>
-                                  isImpostoPcc(r.imposto, impostosList)
-                                );
-                                setRetencoes(nextRetencoes);
-                                if (
-                                  hadPcc &&
-                                  !stillHasPcc &&
-                                  naturezaRendimento === NATUREZA_RENDIMENTO_PCC_PADRAO
-                                ) {
-                                  setNaturezaRendimento('');
-                                }
-                                applyTributacaoHintsForImposto(newImpId);
-                              }}
-                              className="w-full text-xs border border-slate-300 rounded px-2 py-1.5 bg-white text-slate-800"
-                            >
-                              {impostosList.map((imp) => (
-                                <option key={imp.id} value={imp.id}>
-                                  {formatImpostoLabel(imp)}
-                                </option>
-                              ))}
-                            </select>
-                          </div>
+          <TributacaoAccordion
+            open={openTributacao}
+            onToggle={handleToggleTributacao}
+            classificacaoTributaria={classificacaoTributaria}
+            setClassificacaoTributaria={setClassificacaoTributaria}
+            servicoPrestado={servicoPrestado}
+            setServicoPrestado={setServicoPrestado}
+            naturezaRendimento={naturezaRendimento}
+            setNaturezaRendimento={setNaturezaRendimento}
+            isServicoPrestadoMissingForInss={isServicoPrestadoMissingForInss}
+            isNaturezaMissing={isNaturezaMissing}
+          />
 
-                          <div className="sm:col-span-3">
-                            <label className="block text-[11px] font-semibold text-slate-600 mb-1">
-                              Vencimento
-                            </label>
-                            <MaskedDateInput
-                              value={ret.vencimento}
-                              onChange={(v) => {
-                                setRetencoes((prev) =>
-                                  prev.map((r) => (r.id === ret.id ? { ...r, vencimento: v } : r))
-                                );
-                              }}
-                            />
-                          </div>
+          <ConsumoAccordion
+            open={openConsumo}
+            onToggle={handleToggleConsumo}
+            consumoMatricula={consumoMatricula}
+            setConsumoMatricula={setConsumoMatricula}
+            suggestedMatriculas={suggestedMatriculas}
+            unidadeConsumo={unidadeConsumo}
+            setUnidadeConsumo={setUnidadeConsumo}
+            diasConsumo={diasConsumo}
+            setDiasConsumo={setDiasConsumo}
+            totalConsumo={totalConsumo}
+            setTotalConsumo={setTotalConsumo}
+            codigoInstalacao={codigoInstalacao}
+            setCodigoInstalacao={setCodigoInstalacao}
+            onSelectAllMouseDown={handleSelectAllOnMouseDown}
+            onSelectAllMouseUp={handleSelectAllOnMouseUp}
+            onSelectAllFocus={handleSelectAllOnFocus}
+          />
 
-                          <div className="sm:col-span-4">
-                            <label className="block text-[11px] font-semibold text-slate-600 mb-1">
-                              Valor (R$)
-                            </label>
-                            <div className="flex items-center gap-1.5">
-                              <input
-                                type="text"
-                                value={ret.valor}
-                                onChange={(e) => {
-                                  const v = e.target.value;
-                                  setRetencoes((prev) =>
-                                    prev.map((r) => (r.id === ret.id ? { ...r, valor: v } : r))
-                                  );
-                                }}
-                                placeholder="0,00"
-                                className="min-w-0 flex-1 text-xs border border-slate-300 rounded px-2 py-1.5 bg-white text-slate-800 font-semibold"
-                              />
-                              {isPccRow && (
-                                <button
-                                  type="button"
-                                  onClick={() => handleCalcularPcc(ret.id)}
-                                  disabled={valorTotalBruto <= 0}
-                                  title={
-                                    valorTotalBruto > 0
-                                      ? `Calcular 4,65% sobre o valor bruto (R$ ${formatMoedaBR(valorTotalBruto)})`
-                                      : 'Informe o valor bruto nas apropriações para calcular 4,65%'
-                                  }
-                                  className="shrink-0 inline-flex items-center gap-1 px-2.5 py-1.5 text-[11px] font-semibold text-blue-700 bg-blue-50 hover:bg-blue-100 border border-blue-200 rounded transition-colors cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
-                                >
-                                  <Calculator className="w-3.5 h-3.5" />
-                                  <span>Calcular</span>
-                                </button>
-                              )}
-                            </div>
-                          </div>
-
-                          <div className="sm:col-span-2 flex items-center justify-between gap-2 sm:pt-4">
-                            <label className="flex items-center gap-1.5 text-xs text-slate-700 cursor-pointer">
-                              <input
-                                type="checkbox"
-                                checked={ret.reter}
-                                onChange={(e) => {
-                                  const checked = e.target.checked;
-                                  setRetencoes((prev) =>
-                                    prev.map((r) => (r.id === ret.id ? { ...r, reter: checked } : r))
-                                  );
-                                }}
-                                className="w-3.5 h-3.5 text-blue-600 rounded border-slate-300"
-                              />
-                              <span>Reter</span>
-                            </label>
-
-                            <button
-                              type="button"
-                              onClick={() => handleRemoveRetencao(ret.id)}
-                              className="p-1 text-slate-400 hover:text-rose-600 rounded hover:bg-slate-100 transition-colors cursor-pointer"
-                              title="Remover retenção"
-                            >
-                              <Trash2 className="w-4 h-4" />
-                            </button>
-                          </div>
-                        </div>
-                      );
-                    })}
-                  </div>
-                )}
-
-                <button
-                  type="button"
-                  onClick={handleAddRetencao}
-                  className="text-xs font-semibold text-blue-600 hover:text-blue-800 transition-colors flex items-center gap-1 cursor-pointer"
-                >
-                  <Plus className="w-3.5 h-3.5" />
-                  <span>Mais um</span>
-                </button>
-              </div>
-            )}
-          </div>
-
-          {/* ============================================================ */}
-          {/* ACCORDION: TRIBUTAÇÃO (Item 5: Dados oficiais EFD-Reinf / API Superlógica) */}
-          {/* ============================================================ */}
-          <div
-            className={`border rounded-lg overflow-hidden transition-colors ${
-              isServicoPrestadoMissingForInss || isNaturezaMissing
-                ? 'border-rose-400'
-                : 'border-slate-200'
-            }`}
-          >
-            <button
-              type="button"
-              onClick={() => setOpenTributacao((prev) => !prev)}
-              className="w-full px-4 py-3 bg-slate-50/80 hover:bg-slate-100 flex items-center justify-between text-left text-xs font-bold text-slate-700 uppercase tracking-wider cursor-pointer"
-            >
-              <div className="flex items-center gap-2">
-                {openTributacao ? (
-                  <ChevronDown className="w-4 h-4 text-slate-500" />
-                ) : (
-                  <ChevronRight className="w-4 h-4 text-slate-500" />
-                )}
-                <span>Tributação</span>
-              </div>
-              <div className="flex items-center gap-1.5">
-                {isServicoPrestadoMissingForInss && (
-                  <span className="text-[11px] font-semibold text-rose-700 bg-rose-50 border border-rose-200 px-2 py-0.5 rounded-md normal-case">
-                    Serviço pendente (INSS)
-                  </span>
-                )}
-                {isNaturezaMissing && (
-                  <span className="text-[11px] font-semibold text-rose-700 bg-rose-50 border border-rose-200 px-2 py-0.5 rounded-md normal-case">
-                    Natureza não informada
-                  </span>
-                )}
-                {!isServicoPrestadoMissingForInss &&
-                  !isNaturezaMissing &&
-                  (classificacaoTributaria || servicoPrestado || naturezaRendimento) && (
-                    <span className="text-[11px] font-semibold text-emerald-700 bg-emerald-50 px-2 py-0.5 rounded-md normal-case">
-                      Preenchido
-                    </span>
-                  )}
-              </div>
-            </button>
-
-            {openTributacao && (
-              <div className="p-4 space-y-4 bg-white border-t border-slate-200">
-                {/* 1. Classificação tributária */}
-                <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">
-                    Classificação tributária
-                  </label>
-                  <div className="relative">
-                    <select
-                      value={classificacaoTributaria}
-                      onChange={(e) => setClassificacaoTributaria(e.target.value)}
-                      className="w-full px-3 py-2 pr-8 text-xs sm:text-sm border border-slate-300 rounded-lg bg-white text-slate-800 focus:outline-none focus:ring-2 focus:ring-blue-500 appearance-none cursor-pointer"
-                    >
-                      <option value="">Selecione a classificação tributária...</option>
-                      {CLASSIFICACOES_TRIBUTARIAS.map((opt) => (
-                        <option key={opt.codigo} value={opt.codigo}>
-                          {opt.labelCompleto}
-                        </option>
-                      ))}
-                    </select>
-                    <ChevronDown className="w-4 h-4 text-slate-400 absolute right-3 top-2.5 pointer-events-none" />
-                  </div>
-                </div>
-
-                {/* 2. Classificação do serviço prestado */}
-                <div>
-                  <label className="flex items-center justify-between text-xs font-semibold text-slate-700 mb-1">
-                    <span>Classificação do serviço prestado</span>
-                    {isServicoPrestadoMissingForInss && (
-                      <span className="text-[11px] font-semibold text-rose-600">
-                        Obrigatório para INSS
-                      </span>
-                    )}
-                  </label>
-                  <div className="relative">
-                    <select
-                      value={servicoPrestado}
-                      onChange={(e) => setServicoPrestado(e.target.value)}
-                      className={`w-full px-3 py-2 pr-8 text-xs sm:text-sm border rounded-lg text-slate-800 focus:outline-none focus:ring-2 appearance-none cursor-pointer transition-colors ${
-                        isServicoPrestadoMissingForInss
-                          ? 'border-rose-500 ring-1 ring-rose-500/30 bg-rose-50/40 focus:ring-rose-500'
-                          : 'border-slate-300 bg-white focus:ring-blue-500'
-                      }`}
-                    >
-                      <option value="">Selecione o serviço prestado...</option>
-                      {SERVICOS_PRESTADOS.map((opt) => (
-                        <option key={opt.codigo} value={opt.codigo}>
-                          {opt.labelCompleto}
-                        </option>
-                      ))}
-                    </select>
-                    <ChevronDown
-                      className={`w-4 h-4 absolute right-3 top-2.5 pointer-events-none ${
-                        isServicoPrestadoMissingForInss ? 'text-rose-500' : 'text-slate-400'
-                      }`}
-                    />
-                  </div>
-                  {isServicoPrestadoMissingForInss && (
-                    <p className="mt-1 text-[11px] font-medium text-rose-600 flex items-center gap-1">
-                      <AlertCircle className="w-3.5 h-3.5 shrink-0" />
-                      <span>Há retenção de INSS neste lançamento: informe a classificação do serviço prestado.</span>
-                    </p>
-                  )}
-                </div>
-
-                {/* 3. Natureza de rendimento */}
-                <div>
-                  <label className="flex items-center justify-between text-xs font-semibold text-slate-700 mb-1">
-                    <span>Natureza de rendimento</span>
-                    {isNaturezaMissing && (
-                      <span className="text-[11px] font-semibold text-rose-600">
-                        Não selecionado
-                      </span>
-                    )}
-                  </label>
-                  <div className="relative">
-                    <select
-                      value={naturezaRendimento}
-                      onChange={(e) => setNaturezaRendimento(e.target.value)}
-                      className={`w-full px-3 py-2 pr-8 text-xs sm:text-sm border rounded-lg text-slate-800 focus:outline-none focus:ring-2 appearance-none cursor-pointer transition-colors ${
-                        isNaturezaMissing
-                          ? 'border-rose-500 ring-1 ring-rose-500/30 bg-rose-50/40 focus:ring-rose-500'
-                          : 'border-slate-300 bg-white focus:ring-blue-500'
-                      }`}
-                    >
-                      <option value="">Selecione a natureza de rendimento...</option>
-                      {NATUREZAS_RENDIMENTO.map((opt) => (
-                        <option key={opt.codigo} value={opt.codigo}>
-                          {opt.labelCompleto}
-                        </option>
-                      ))}
-                    </select>
-                    <ChevronDown
-                      className={`w-4 h-4 absolute right-3 top-2.5 pointer-events-none ${
-                        isNaturezaMissing ? 'text-rose-500' : 'text-slate-400'
-                      }`}
-                    />
-                  </div>
-                  {isNaturezaMissing && (
-                    <p className="mt-1 text-[11px] font-medium text-rose-600 flex items-center gap-1">
-                      <AlertCircle className="w-3.5 h-3.5 shrink-0" />
-                      <span>Atenção: selecione a natureza de rendimento para a EFD-Reinf.</span>
-                    </p>
-                  )}
-                </div>
-              </div>
-            )}
-          </div>
-
-          {/* ============================================================ */}
-          {/* ACCORDION: CONSUMO (Layout Oficial Superlógica) */}
-          {/* ============================================================ */}
-          <div className="border border-slate-200 rounded-lg overflow-hidden">
-            <button
-              type="button"
-              onClick={() => setOpenConsumo((prev) => !prev)}
-              className="w-full px-4 py-3 bg-slate-50/80 hover:bg-slate-100 flex items-center justify-between text-left text-xs font-bold text-slate-700 uppercase tracking-wider cursor-pointer"
-            >
-              <div className="flex items-center gap-2">
-                {openConsumo ? (
-                  <ChevronDown className="w-4 h-4 text-slate-500" />
-                ) : (
-                  <ChevronRight className="w-4 h-4 text-slate-500" />
-                )}
-                <span>Consumo</span>
-              </div>
-              {(consumoMatricula || diasConsumo || totalConsumo || codigoInstalacao) && (
-                <span className="text-[11px] font-semibold text-emerald-700 bg-emerald-50 px-2 py-0.5 rounded-full">
-                  Preenchido
-                </span>
-              )}
-            </button>
-
-            {openConsumo && (
-              <div className="p-4 space-y-4 bg-white border-t border-slate-200">
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                  {/* Consumo matrícula */}
-                  <div>
-                    <label className="flex items-center gap-1 text-xs font-semibold text-slate-700 mb-1">
-                      <span>Consumo matrícula</span>
-                      <HelpCircle className="w-3.5 h-3.5 text-slate-400" />
-                    </label>
-                    <ConsumoMatriculaInput
-                      value={consumoMatricula}
-                      onChange={setConsumoMatricula}
-                      suggestions={suggestedMatriculas}
-                      placeholder="Ex: 12345678"
-                    />
-                  </div>
-
-                  {/* Unidade de consumo */}
-                  <div>
-                    <label className="flex items-center gap-1 text-xs font-semibold text-slate-700 mb-1">
-                      <span>Unidade de consumo</span>
-                      <HelpCircle className="w-3.5 h-3.5 text-slate-400" />
-                    </label>
-                    <div className="relative">
-                      <select
-                        value={unidadeConsumo}
-                        onChange={(e) => setUnidadeConsumo(e.target.value)}
-                        className="w-full px-3 py-2 pr-8 text-xs sm:text-sm border border-slate-300 rounded-lg bg-white text-slate-800 focus:outline-none focus:ring-2 focus:ring-blue-500 appearance-none cursor-pointer"
-                      >
-                        <option value="M³">M³</option>
-                        <option value="Kw/H">Kw/H</option>
-                        <option value="Min">Min</option>
-                      </select>
-                      <ChevronDown className="w-4 h-4 text-slate-400 absolute right-3 top-2.5 pointer-events-none" />
-                    </div>
-                  </div>
-
-                  {/* Dias de consumo */}
-                  <div>
-                    <label className="flex items-center gap-1 text-xs font-semibold text-slate-700 mb-1">
-                      <span>Dias de consumo</span>
-                      <HelpCircle className="w-3.5 h-3.5 text-slate-400" />
-                    </label>
-                    <input
-                      type="text"
-                      value={diasConsumo}
-                      onChange={(e) => setDiasConsumo(e.target.value)}
-                      onMouseDown={handleSelectAllOnMouseDown}
-                      onMouseUp={handleSelectAllOnMouseUp}
-                      onFocus={handleSelectAllOnFocus}
-                      className="w-full px-3 py-2 text-xs sm:text-sm border border-slate-300 rounded-lg bg-white focus:outline-none focus:ring-2 focus:ring-blue-500 text-slate-800"
-                    />
-                  </div>
-
-                  {/* Total de consumo */}
-                  <div>
-                    <label className="block text-xs font-semibold text-slate-700 mb-1">
-                      Total de consumo
-                    </label>
-                    <input
-                      type="text"
-                      value={totalConsumo}
-                      onChange={(e) => setTotalConsumo(e.target.value)}
-                      onMouseDown={handleSelectAllOnMouseDown}
-                      onMouseUp={handleSelectAllOnMouseUp}
-                      onFocus={handleSelectAllOnFocus}
-                      className="w-full px-3 py-2 text-xs sm:text-sm border border-slate-300 rounded-lg bg-white focus:outline-none focus:ring-2 focus:ring-blue-500 text-slate-800"
-                    />
-                  </div>
-
-                  {/* Código da instalação */}
-                  <div className="sm:col-span-1">
-                    <label className="flex items-center gap-1 text-xs font-semibold text-slate-700 mb-1">
-                      <span>Código da instalação</span>
-                      <HelpCircle className="w-3.5 h-3.5 text-slate-400" />
-                    </label>
-                    <input
-                      type="text"
-                      value={codigoInstalacao}
-                      onChange={(e) => setCodigoInstalacao(e.target.value)}
-                      onMouseDown={handleSelectAllOnMouseDown}
-                      onMouseUp={handleSelectAllOnMouseUp}
-                      onFocus={handleSelectAllOnFocus}
-                      className="w-full px-3 py-2 text-xs sm:text-sm border border-slate-300 rounded-lg bg-white focus:outline-none focus:ring-2 focus:ring-blue-500 text-slate-800"
-                    />
-                  </div>
-                </div>
-              </div>
-            )}
-          </div>
-
-          {/* ============================================================ */}
-          {/* ACCORDION: OUTROS */}
-          {/* ============================================================ */}
-          <div className="border border-slate-200 rounded-lg overflow-hidden">
-            <button
-              type="button"
-              onClick={() => setOpenOutros((prev) => !prev)}
-              className="w-full px-4 py-3 bg-slate-50/80 hover:bg-slate-100 flex items-center justify-between text-left text-xs font-bold text-slate-700 uppercase tracking-wider cursor-pointer"
-            >
-              <div className="flex items-center gap-2">
-                {openOutros ? (
-                  <ChevronDown className="w-4 h-4 text-slate-500" />
-                ) : (
-                  <ChevronRight className="w-4 h-4 text-slate-500" />
-                )}
-                <span>Outros</span>
-              </div>
-            </button>
-
-            {openOutros && (
-              <div className="p-4 space-y-4 bg-white border-t border-slate-200">
-                {/* Despesa recorrente */}
-                <div className="max-w-md">
-                  <div className="flex items-center gap-1 mb-1">
-                    <label className="text-xs font-semibold text-slate-700">
-                      Despesa recorrente
-                    </label>
-                    <HelpCircle className="w-3.5 h-3.5 text-slate-400" />
-                  </div>
-                  <select
-                    value={tipoRecorrencia}
-                    onChange={(e) => setTipoRecorrencia(e.target.value as TipoRecorrencia)}
-                    className="w-full px-3 py-2 text-xs sm:text-sm border border-slate-300 rounded-lg bg-white text-slate-800 focus:outline-none focus:ring-2 focus:ring-blue-500 cursor-pointer"
-                  >
-                    <option value="extraordinaria">Não Recorrente</option>
-                    <option value="recorrente_fixa">Recorrente com valor fixo</option>
-                    <option value="recorrente_variavel">Recorrente com valor variável</option>
-                    <option value="avulsa">Automática</option>
-                  </select>
-                </div>
-
-                {/* Observações internas */}
-                <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">
-                    Observações internas
-                  </label>
-                  <textarea
-                    value={observacoesInternas}
-                    onChange={(e) => setObservacoesInternas(e.target.value)}
-                    placeholder="Observações que não saem no balancete ou extrato..."
-                    rows={2}
-                    className="w-full px-3 py-2 text-xs sm:text-sm border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500 text-slate-800 resize-none"
-                  />
-                </div>
-
-                {/*
-                  DESATIVADO ATÉ SEGUNDA ORDEM:
-                  Botão "Selecionar arquivos" (anexos) ocultado intencionalmente a pedido do usuário.
-                  O estado `attachedFiles` e o handler `handleFileAttachment` permanecem preservados no código
-                  para reativação futura quando solicitado — NÃO reincluir este botão sem pedido explícito.
-                */}
-              </div>
-            )}
-          </div>
+          <OutrosAccordion
+            open={openOutros}
+            onToggle={handleToggleOutros}
+            tipoRecorrencia={tipoRecorrencia}
+            setTipoRecorrencia={setTipoRecorrencia}
+            observacoesInternas={observacoesInternas}
+            setObservacoesInternas={setObservacoesInternas}
+          />
           </div>
 
           {/* ============================================================ */}

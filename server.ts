@@ -336,8 +336,21 @@ function isSameOriginOrXhr(req: express.Request): boolean {
   }
 }
 
-function buildGateCookieHeader(value: string, maxAgeSeconds: number): string {
-  return `${APP_GATE_COOKIE_NAME}=${value}; Path=/; Max-Age=${maxAgeSeconds}; HttpOnly; Secure; SameSite=None; Partitioned`;
+function isSecureRequest(req: express.Request): boolean {
+  if (req.secure) return true;
+  const proto = String(req.headers['x-forwarded-proto'] || '')
+    .split(',')[0]
+    .trim()
+    .toLowerCase();
+  return proto === 'https';
+}
+
+function buildGateCookieHeader(req: express.Request, value: string, maxAgeSeconds: number): string {
+  const base = `${APP_GATE_COOKIE_NAME}=${value}; Path=/; Max-Age=${maxAgeSeconds}; HttpOnly`;
+  if (isSecureRequest(req)) {
+    return `${base}; Secure; SameSite=None; Partitioned`;
+  }
+  return `${base}; SameSite=Lax`;
 }
 
 async function startServer() {
@@ -352,14 +365,14 @@ async function startServer() {
     }
     const auth = await verifySupabaseBearerToken(req.headers.authorization);
     if ('error' in auth) {
-      res.setHeader('Set-Cookie', buildGateCookieHeader('', 0));
+      res.setHeader('Set-Cookie', buildGateCookieHeader(req, '', 0));
       return res.status(auth.status).json({
         error: auth.error,
         code: auth.status === 403 ? 'FORBIDDEN' : 'UNAUTHORIZED',
       });
     }
     const gateToken = signAppGateToken(auth.userId);
-    res.setHeader('Set-Cookie', buildGateCookieHeader(gateToken, APP_GATE_TTL_SECONDS));
+    res.setHeader('Set-Cookie', buildGateCookieHeader(req, gateToken, APP_GATE_TTL_SECONDS));
     res.setHeader('Cache-Control', 'no-store');
     return res.json({ ok: true });
   });
@@ -368,7 +381,7 @@ async function startServer() {
     if (!isSameOriginOrXhr(req)) {
       return res.status(403).json({ error: 'Origem da requisição inválida.', code: 'FORBIDDEN' });
     }
-    res.setHeader('Set-Cookie', buildGateCookieHeader('', 0));
+    res.setHeader('Set-Cookie', buildGateCookieHeader(req, '', 0));
     res.setHeader('Cache-Control', 'no-store');
     return res.json({ ok: true });
   });

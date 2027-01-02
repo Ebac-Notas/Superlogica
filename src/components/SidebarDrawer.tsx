@@ -1,6 +1,5 @@
 import React, { useEffect } from 'react';
-import { AppView } from './Navbar';
-import { CondominioItem } from '../types';
+import { AppView, CondominioItem } from '../types';
 import { SidebarOption3TwoTier } from './SidebarVariants';
 
 interface SidebarDrawerProps {

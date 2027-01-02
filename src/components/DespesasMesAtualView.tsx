@@ -24,10 +24,6 @@ import {
   DespesasMesAtualReport,
   generateDespesasMesAtualReport,
 } from '../lib/despesasMesAtualService';
-import {
-  exportDespesasMesAtualToExcel,
-  exportDespesasMesAtualToPdf,
-} from '../lib/despesasMesAtualExport';
 import { normalizeSearchText } from '../lib/stringUtils';
 
 interface DespesasMesAtualViewProps {
@@ -423,7 +419,13 @@ export const DespesasMesAtualView: React.FC<DespesasMesAtualViewProps> = ({
 
             <button
               type="button"
-              onClick={() => report && exportDespesasMesAtualToPdf(report, activePrevistas)}
+              onClick={async () => {
+                if (!report) return;
+                const { exportDespesasMesAtualToPdf } = await import(
+                  '../lib/despesasMesAtualExport'
+                );
+                exportDespesasMesAtualToPdf(report, activePrevistas);
+              }}
               disabled={loading || !report}
               className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-slate-900 hover:bg-slate-800 rounded-lg transition-colors cursor-pointer disabled:opacity-40"
             >
@@ -433,7 +435,13 @@ export const DespesasMesAtualView: React.FC<DespesasMesAtualViewProps> = ({
 
             <button
               type="button"
-              onClick={() => report && exportDespesasMesAtualToExcel(report, activePrevistas)}
+              onClick={async () => {
+                if (!report) return;
+                const { exportDespesasMesAtualToExcel } = await import(
+                  '../lib/despesasMesAtualExport'
+                );
+                exportDespesasMesAtualToExcel(report, activePrevistas);
+              }}
               disabled={loading || !report}
               className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-emerald-800 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 rounded-lg transition-colors cursor-pointer disabled:opacity-40"
             >

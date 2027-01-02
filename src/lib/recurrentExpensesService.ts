@@ -1,5 +1,6 @@
 import { DespesaItem, DespesaRecorrentePendente, CondominioItem, TipoRecorrencia, ContaAnalitica } from '../types';
 import { normalizeSearchText } from './stringUtils';
+import { supabase } from './supabase';
 import {
   normalizeUnidadeConsumo,
   isValidAnalyticalAccountCode,
@@ -617,6 +618,7 @@ export function analyzeRecurrentExpensesForDateRange(
 
 const LAUNCHED_RECURRENT_STORAGE_KEY = 'sl_launched_recurrent_baixas_v1';
 const LAUNCHED_RECURRENT_MAX_AGE_MS = 120 * 24 * 60 * 60 * 1000; // 120 dias
+const TABLE_RECORRENCIAS_BAIXAS = 'recorrencias_baixas';
 
 export interface LaunchedRecurrentRecord {
   key: string;
@@ -625,6 +627,70 @@ export interface LaunchedRecurrentRecord {
   competencia: string;
   launchedAt: string;
   createdDespesaId?: string;
+  launchedByEmail?: string;
+}
+
+// Espelho em memória sincronizado com `public.recorrencias_baixas` (Supabase Realtime)
+// para consultas síncronas instantâneas e visibilidade multi-operador em tempo real.
+let remoteRecurrentBaixasCache: Record<string, LaunchedRecurrentRecord> = {};
+let remoteBaixasTableUnavailable = false;
+let remoteHydratePromise: Promise<Record<string, LaunchedRecurrentRecord>> | null = null;
+
+function isMissingRecorrenciasBaixasTableError(error: unknown): boolean {
+  if (!error || typeof error !== 'object') return false;
+  const errObj = error as { code?: unknown; message?: unknown };
+  const code = String(errObj.code || '').toUpperCase();
+  const msg = String(errObj.message || '').toLowerCase();
+  return (
+    code === '42P01' ||
+    code === 'PGRST205' ||
+    (msg.includes('recorrencias_baixas') &&
+      (msg.includes('does not exist') || msg.includes('could not find the table')))
+  );
+}
+
+function readLocalLaunchedRecurrentMap(): Record<string, LaunchedRecurrentRecord> {
+  try {
+    if (typeof window === 'undefined' || !window.localStorage) return {};
+    const raw = window.localStorage.getItem(LAUNCHED_RECURRENT_STORAGE_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
+
+    const now = Date.now();
+    const cleaned: Record<string, LaunchedRecurrentRecord> = {};
+    let pruned = false;
+
+    for (const [k, rec] of Object.entries(parsed)) {
+      const r = rec as LaunchedRecurrentRecord;
+      if (!k || !r || typeof r !== 'object' || !r.key || !r.competencia) {
+        pruned = true;
+        continue;
+      }
+      const ts = r.launchedAt ? new Date(r.launchedAt).getTime() : now;
+      if (!isNaN(ts) && now - ts > LAUNCHED_RECURRENT_MAX_AGE_MS) {
+        pruned = true;
+        continue;
+      }
+      cleaned[k] = r;
+    }
+
+    if (pruned) {
+      window.localStorage.setItem(LAUNCHED_RECURRENT_STORAGE_KEY, JSON.stringify(cleaned));
+    }
+    return cleaned;
+  } catch {
+    return {};
+  }
+}
+
+function writeLocalLaunchedRecurrentMap(map: Record<string, LaunchedRecurrentRecord>): void {
+  try {
+    if (typeof window === 'undefined' || !window.localStorage) return;
+    window.localStorage.setItem(LAUNCHED_RECURRENT_STORAGE_KEY, JSON.stringify(map));
+  } catch {
+    // ignore storage quota errors
+  }
 }
 
 /**
@@ -657,41 +723,135 @@ export function getRecurrentOccurrenceKey(item: {
 }
 
 export function getLaunchedRecurrentMap(): Record<string, LaunchedRecurrentRecord> {
-  try {
-    const raw = localStorage.getItem(LAUNCHED_RECURRENT_STORAGE_KEY);
-    if (!raw) return {};
-    const parsed = JSON.parse(raw);
-    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
+  const localMap = readLocalLaunchedRecurrentMap();
+  return {
+    ...localMap,
+    ...remoteRecurrentBaixasCache,
+  };
+}
 
-    const now = Date.now();
-    const cleaned: Record<string, LaunchedRecurrentRecord> = {};
-    let pruned = false;
-
-    for (const [k, rec] of Object.entries(parsed)) {
-      const r = rec as LaunchedRecurrentRecord;
-      if (!k || !r || typeof r !== 'object' || !r.key || !r.competencia) {
-        pruned = true;
-        continue;
-      }
-      const ts = r.launchedAt ? new Date(r.launchedAt).getTime() : now;
-      if (!isNaN(ts) && now - ts > LAUNCHED_RECURRENT_MAX_AGE_MS) {
-        pruned = true;
-        continue;
-      }
-      cleaned[k] = r;
-    }
-
-    if (pruned) {
-      localStorage.setItem(LAUNCHED_RECURRENT_STORAGE_KEY, JSON.stringify(cleaned));
-    }
-    return cleaned;
-  } catch {
-    return {};
+/**
+ * Carrega as baixas compartilhadas dos últimos 120 dias a partir do Supabase
+ * (`public.recorrencias_baixas`) e sincroniza o espelho em memória.
+ */
+export async function hydrateLaunchedRecurrentFromSupabase(
+  force = false
+): Promise<Record<string, LaunchedRecurrentRecord>> {
+  if (remoteBaixasTableUnavailable && !force) {
+    return getLaunchedRecurrentMap();
   }
+  if (remoteHydratePromise && !force) {
+    return remoteHydratePromise;
+  }
+
+  remoteHydratePromise = (async () => {
+    try {
+      const cutoffIso = new Date(Date.now() - LAUNCHED_RECURRENT_MAX_AGE_MS).toISOString();
+      const { data, error } = await supabase
+        .from(TABLE_RECORRENCIAS_BAIXAS)
+        .select('chave, id_condominio, competencia, fornecedor, created_despesa_id, lancado_por_email, lancado_em')
+        .gte('lancado_em', cutoffIso)
+        .order('lancado_em', { ascending: false })
+        .limit(1000);
+
+      if (error) {
+        if (isMissingRecorrenciasBaixasTableError(error)) {
+          remoteBaixasTableUnavailable = true;
+        }
+        return getLaunchedRecurrentMap();
+      }
+
+      remoteBaixasTableUnavailable = false;
+      const nextRemote: Record<string, LaunchedRecurrentRecord> = {};
+      for (const row of (data || []) as Array<Record<string, unknown>>) {
+        const key = String(row?.chave || '').trim();
+        const idCondominio = String(row?.id_condominio || '').trim();
+        const competencia = String(row?.competencia || '').trim();
+        if (!key || !idCondominio || !/^\d{4}-\d{2}$/.test(competencia)) continue;
+        nextRemote[key] = {
+          key,
+          idCondominio,
+          fornecedor: String(row?.fornecedor || '').trim(),
+          competencia,
+          launchedAt: String(row?.lancado_em || new Date().toISOString()),
+          createdDespesaId: row?.created_despesa_id ? String(row.created_despesa_id) : undefined,
+          launchedByEmail: row?.lancado_por_email ? String(row.lancado_por_email) : undefined,
+        };
+      }
+
+      remoteRecurrentBaixasCache = nextRemote;
+
+      // Sincroniza eventuais baixas criadas localmente antes da hidratação para o Supabase
+      const localMap = readLocalLaunchedRecurrentMap();
+      const missingRemotely = Object.values(localMap).filter(
+        (rec) => rec.key.startsWith('v1::') && !nextRemote[rec.key]
+      );
+      if (missingRemotely.length > 0) {
+        void supabase
+          .from(TABLE_RECORRENCIAS_BAIXAS)
+          .upsert(
+            missingRemotely.map((r) => ({
+              chave: r.key,
+              id_condominio: r.idCondominio,
+              competencia: r.competencia,
+              fornecedor: r.fornecedor || '',
+              created_despesa_id: r.createdDespesaId || null,
+              lancado_por_email: r.launchedByEmail || null,
+              lancado_em: r.launchedAt || new Date().toISOString(),
+            })),
+            { onConflict: 'chave' }
+          )
+          .then(() => {
+            // sincronizado em segundo plano
+          });
+      }
+
+      return getLaunchedRecurrentMap();
+    } catch {
+      return getLaunchedRecurrentMap();
+    } finally {
+      remoteHydratePromise = null;
+    }
+  })();
+
+  return remoteHydratePromise;
+}
+
+/**
+ * Inscreve a sessão no Supabase Realtime para refletir baixas cirúrgicas de
+ * outros operadores instantaneamente sem precisar recarregar a página.
+ */
+export function subscribeLaunchedRecurrentRealtime(onChange: () => void): () => void {
+  let debounceTimer: ReturnType<typeof setTimeout> | null = null;
+  const trigger = () => {
+    if (debounceTimer) clearTimeout(debounceTimer);
+    debounceTimer = setTimeout(() => {
+      debounceTimer = null;
+      void hydrateLaunchedRecurrentFromSupabase(true).then(() => {
+        onChange();
+      });
+    }, 250);
+  };
+
+  const channelName = `recorrencias-baixas-rt-${Math.random().toString(36).slice(2, 10)}`;
+  const channel = supabase
+    .channel(channelName)
+    .on(
+      'postgres_changes',
+      { event: '*', schema: 'public', table: TABLE_RECORRENCIAS_BAIXAS },
+      trigger
+    )
+    .subscribe();
+
+  return () => {
+    if (debounceTimer) clearTimeout(debounceTimer);
+    void supabase.removeChannel(channel);
+  };
 }
 
 /**
  * Registra baixa APENAS para a chave exata da ocorrência lançada com sucesso.
+ * Atualiza imediatamente o estado local e persiste no Supabase para todos os operadores.
  */
 export function markRecurrentOccurrenceLaunched(record: {
   key: string;
@@ -699,6 +859,7 @@ export function markRecurrentOccurrenceLaunched(record: {
   fornecedor: string;
   competencia: string;
   createdDespesaId?: string;
+  userEmail?: string;
 }): void {
   const cleanKey = (record.key || '').trim();
   const cleanCond = String(record.idCondominio || '').trim();
@@ -708,37 +869,79 @@ export function markRecurrentOccurrenceLaunched(record: {
     return;
   }
 
-  try {
-    const map = getLaunchedRecurrentMap();
-    map[cleanKey] = {
-      key: cleanKey,
-      idCondominio: cleanCond,
-      fornecedor: (record.fornecedor || '').trim(),
-      competencia: cleanComp,
-      launchedAt: new Date().toISOString(),
-      createdDespesaId: record.createdDespesaId ? String(record.createdDespesaId) : undefined,
-    };
-    localStorage.setItem(LAUNCHED_RECURRENT_STORAGE_KEY, JSON.stringify(map));
-    removePendingRecurrentFromCache(cleanCond, cleanComp, cleanKey);
-  } catch {
-    // ignore storage quota errors
+  const nowIso = new Date().toISOString();
+  const entry: LaunchedRecurrentRecord = {
+    key: cleanKey,
+    idCondominio: cleanCond,
+    fornecedor: (record.fornecedor || '').trim(),
+    competencia: cleanComp,
+    launchedAt: nowIso,
+    createdDespesaId: record.createdDespesaId ? String(record.createdDespesaId) : undefined,
+    launchedByEmail: record.userEmail ? record.userEmail.trim() : undefined,
+  };
+
+  remoteRecurrentBaixasCache = {
+    ...remoteRecurrentBaixasCache,
+    [cleanKey]: entry,
+  };
+
+  const localMap = readLocalLaunchedRecurrentMap();
+  localMap[cleanKey] = entry;
+  writeLocalLaunchedRecurrentMap(localMap);
+  removePendingRecurrentFromCache(cleanCond, cleanComp, cleanKey);
+
+  if (!remoteBaixasTableUnavailable) {
+    void supabase
+      .from(TABLE_RECORRENCIAS_BAIXAS)
+      .upsert(
+        {
+          chave: entry.key,
+          id_condominio: entry.idCondominio,
+          competencia: entry.competencia,
+          fornecedor: entry.fornecedor,
+          created_despesa_id: entry.createdDespesaId || null,
+          lancado_por_email: entry.launchedByEmail || null,
+          lancado_em: entry.launchedAt,
+        },
+        { onConflict: 'chave' }
+      )
+      .then(({ error }) => {
+        if (error && isMissingRecorrenciasBaixasTableError(error)) {
+          remoteBaixasTableUnavailable = true;
+        }
+      });
   }
 }
 
 /**
- * Desfaz a baixa de UMA única ocorrência específica (caso o usuário exclua o lançamento na Superlógica).
+ * Desfaz a baixa de UMA única ocorrência específica (localmente e no Supabase).
  */
 export function unmarkRecurrentOccurrence(key: string): void {
   const cleanKey = (key || '').trim();
   if (!cleanKey) return;
-  try {
-    const map = getLaunchedRecurrentMap();
-    if (map[cleanKey]) {
-      delete map[cleanKey];
-      localStorage.setItem(LAUNCHED_RECURRENT_STORAGE_KEY, JSON.stringify(map));
-    }
-  } catch {
-    // ignore
+
+  if (remoteRecurrentBaixasCache[cleanKey]) {
+    const nextRemote = { ...remoteRecurrentBaixasCache };
+    delete nextRemote[cleanKey];
+    remoteRecurrentBaixasCache = nextRemote;
+  }
+
+  const localMap = readLocalLaunchedRecurrentMap();
+  if (localMap[cleanKey]) {
+    delete localMap[cleanKey];
+    writeLocalLaunchedRecurrentMap(localMap);
+  }
+
+  if (!remoteBaixasTableUnavailable) {
+    void supabase
+      .from(TABLE_RECORRENCIAS_BAIXAS)
+      .delete()
+      .eq('chave', cleanKey)
+      .then(({ error }) => {
+        if (error && isMissingRecorrenciasBaixasTableError(error)) {
+          remoteBaixasTableUnavailable = true;
+        }
+      });
   }
 }
 
@@ -792,28 +995,33 @@ export function extractRealComplementFromDespesa(
   if (!despesa) return '';
 
   const nonSpecialApro = (despesa.apropriacoes || []).find((a) => !a.especial && a.complemento?.trim());
-  const raw = despesa.raw || {};
+  const raw = (despesa.raw || {}) as Record<string, unknown>;
   const rawApro = raw.apropriacao ?? raw.APROPRIACAO;
-  const rawAproArr: any[] = Array.isArray(rawApro)
-    ? rawApro
-    : rawApro && typeof rawApro === 'object'
-      ? Object.values(rawApro)
-      : [];
+  const rawAproArr: Array<Record<string, unknown>> = (
+    Array.isArray(rawApro)
+      ? rawApro
+      : rawApro && typeof rawApro === 'object'
+        ? Object.values(rawApro as Record<string, unknown>)
+        : []
+  ).filter((item): item is Record<string, unknown> => typeof item === 'object' && item !== null);
   const primaryRawApro =
-    rawAproArr.find((a) => a && String(a.fl_especial_apro ?? a.FL_ESPECIAL_APRO ?? '0') !== '1') ||
+    rawAproArr.find((a) => String(a.fl_especial_apro ?? a.FL_ESPECIAL_APRO ?? '0') !== '1') ||
     rawAproArr[0];
+
+  const asOptStr = (val: unknown): string | undefined =>
+    typeof val === 'string' ? val : undefined;
 
   const candidates = [
     nonSpecialApro?.complemento,
     despesa.apropriacoes?.[0]?.complemento,
-    primaryRawApro?.st_complemento_apro,
-    primaryRawApro?.ST_COMPLEMENTO_APRO,
-    raw.st_complemento_apro,
-    raw.ST_COMPLEMENTO_APRO,
-    raw.st_complemento_des,
-    raw.ST_COMPLEMENTO_DES,
-    raw.st_complemento_pdes,
-    raw.ST_COMPLEMENTO_PDES,
+    asOptStr(primaryRawApro?.st_complemento_apro),
+    asOptStr(primaryRawApro?.ST_COMPLEMENTO_APRO),
+    asOptStr(raw.st_complemento_apro),
+    asOptStr(raw.ST_COMPLEMENTO_APRO),
+    asOptStr(raw.st_complemento_des),
+    asOptStr(raw.ST_COMPLEMENTO_DES),
+    asOptStr(raw.st_complemento_pdes),
+    asOptStr(raw.ST_COMPLEMENTO_PDES),
     despesa.complemento,
   ];
 

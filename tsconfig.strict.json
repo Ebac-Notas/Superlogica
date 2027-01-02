@@ -1,0 +1,28 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "strict": true,
+    "noEmit": true,
+    "types": ["vite/client"]
+  },
+  "include": [
+    "src/lib/money.ts",
+    "src/lib/appRouter.ts",
+    "src/lib/brazilHolidays.ts",
+    "src/lib/closingDateGuard.ts",
+    "src/lib/parcelasManager.ts",
+    "src/lib/stringUtils.ts",
+    "src/lib/tributacaoData.ts",
+    "src/lib/userProfileService.ts",
+    "src/lib/pdfLayoutMemoryService.ts",
+    "src/lib/superlogica/core.ts",
+    "src/lib/superlogica/despesasHelpers.ts",
+    "src/components/folha/folhaHelpers.ts",
+    "src/components/darf/darfHelpers.ts",
+    "src/components/fgts/fgtsHelpers.ts",
+    "src/components/repositorioNotas/repositorioNotasHelpers.ts",
+    "src/components/lembretes/lembretesHelpers.ts",
+    "src/components/adminStatistics/adminStatisticsHelpers.ts"
+  ],
+  "exclude": ["node_modules", "dist", "supabase"]
+}
