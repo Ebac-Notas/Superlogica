@@ -270,7 +270,7 @@ export const ListSelectButton: React.FC<ListSelectButtonProps> = ({
         disabled={disabled}
         onClick={() => setIsOpen((prev) => !prev)}
         onKeyDown={handleKeyDown}
-        className={`w-full flex items-center justify-between px-3 py-2 text-xs sm:text-sm border rounded-lg bg-white text-left transition-all cursor-pointer select-none ${
+        className={`w-full flex items-center justify-between px-3 py-2 text-xs sm:text-sm border rounded-lg bg-white text-left transition-colors cursor-pointer select-none ${
           disabled
             ? 'bg-slate-50 border-slate-200 text-slate-400 cursor-not-allowed'
             : isOpen

@@ -1696,7 +1696,7 @@ export const BatchExpenseImport: React.FC<BatchExpenseImportProps> = ({
               </div>
               <div className="w-full bg-slate-100 rounded-full h-2.5 overflow-hidden">
                 <div
-                  className="bg-blue-600 h-2.5 rounded-full transition-all duration-300"
+                  className="bg-blue-600 h-2.5 rounded-full transition-colors duration-300"
                   style={{ width: `${(currentIndex / totalDespesas) * 100}%` }}
                 />
               </div>
@@ -1806,7 +1806,7 @@ export const BatchExpenseImport: React.FC<BatchExpenseImportProps> = ({
                     type="button"
                     onClick={() => handleStartSubmission()}
                     disabled={isProcessing || totalDespesas === 0}
-                    className="px-4 py-1.5 bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold rounded-lg shadow-2xs flex items-center gap-1.5 transition-all cursor-pointer disabled:opacity-50"
+                    className="px-4 py-1.5 bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold rounded-lg shadow-2xs flex items-center gap-1.5 transition-colors cursor-pointer disabled:opacity-50"
                   >
                     {isProcessing ? (
                       <>

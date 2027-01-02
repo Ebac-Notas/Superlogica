@@ -49,7 +49,7 @@ export const SidebarDrawer: React.FC<SidebarDrawerProps> = ({
       {/* Drawer Overlay Backdrop */}
       {isOpen && (
         <div
-          className="fixed inset-0 bg-slate-950/50 backdrop-blur-2xs z-50 transition-opacity animate-in fade-in duration-150 cursor-pointer"
+          className="fixed inset-0 bg-slate-950/50 z-50 transition-opacity cursor-pointer"
           onClick={onClose}
         />
       )}

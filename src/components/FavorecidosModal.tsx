@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useMemo, useDeferredValue } from 'react';
 import {
   Users,
   Plus,
@@ -572,32 +572,66 @@ export const FavorecidosModal: React.FC<FavorecidosModalProps> = ({
     }
   };
 
-  const filteredFavorecidos = (() => {
-    if (!searchQuery.trim()) return favorecidos;
-    const q = normalizeSearchText(searchQuery);
-    const qNum = searchQuery.replace(/\D/g, '');
-    const matches = favorecidos.filter((f) => {
-      return (
-        (q !== '' && normalizeSearchText(f.nome).includes(q)) ||
-        (q !== '' && f.fantasia && normalizeSearchText(f.fantasia).includes(q)) ||
-        (qNum.length > 0 && f.cpfCnpj && f.cpfCnpj.replace(/\D/g, '').includes(qNum)) ||
-        (q !== '' && f.email && normalizeSearchText(f.email).includes(q)) ||
-        (q !== '' && f.chavePix && normalizeSearchText(f.chavePix).includes(q)) ||
-        (qNum.length > 0 && f.chavePix && f.chavePix.replace(/\D/g, '').includes(qNum))
-      );
-    });
+  const deferredSearchQuery = useDeferredValue(searchQuery);
+
+  const indexedFavorecidos = useMemo(() => {
+    if (!isOpen) return [];
+    return favorecidos.map((f) => ({
+      item: f,
+      normNome: normalizeSearchText(f.nome),
+      normFantasia: f.fantasia ? normalizeSearchText(f.fantasia) : '',
+      docDigits: f.cpfCnpj ? f.cpfCnpj.replace(/\D/g, '') : '',
+      normEmail: f.email ? normalizeSearchText(f.email) : '',
+      normPix: f.chavePix ? normalizeSearchText(f.chavePix) : '',
+      pixDigits: f.chavePix ? f.chavePix.replace(/\D/g, '') : '',
+    }));
+  }, [isOpen, favorecidos]);
+
+  const filteredFavorecidos = useMemo(() => {
+    if (!isOpen || showForm) return [];
+    const trimmed = deferredSearchQuery.trim();
+    if (!trimmed) return favorecidos;
+    const q = normalizeSearchText(trimmed);
+    const qNum = trimmed.replace(/\D/g, '');
+
     if (qNum.length > 0) {
-      matches.sort((a, b) => {
-        const aDoc = (a.cpfCnpj || '').replace(/\D/g, '');
-        const bDoc = (b.cpfCnpj || '').replace(/\D/g, '');
-        const aRank = aDoc.startsWith(qNum) ? 0 : aDoc.includes(qNum) ? 1 : 2;
-        const bRank = bDoc.startsWith(qNum) ? 0 : bDoc.includes(qNum) ? 1 : 2;
-        if (aRank !== bRank) return aRank - bRank;
-        return a.nome.localeCompare(b.nome);
-      });
+      const b0: FavorecidoItem[] = [];
+      const b1: FavorecidoItem[] = [];
+      const b2: FavorecidoItem[] = [];
+      for (let i = 0; i < indexedFavorecidos.length; i++) {
+        const e = indexedFavorecidos[i];
+        const docStarts = e.docDigits.startsWith(qNum);
+        const docInc = docStarts || e.docDigits.includes(qNum);
+        const matched =
+          docInc ||
+          (q !== '' &&
+            (e.normNome.includes(q) ||
+              e.normFantasia.includes(q) ||
+              e.normEmail.includes(q) ||
+              e.normPix.includes(q))) ||
+          e.pixDigits.includes(qNum);
+        if (!matched) continue;
+        if (docStarts) b0.push(e.item);
+        else if (docInc) b1.push(e.item);
+        else b2.push(e.item);
+      }
+      return [...b0, ...b1, ...b2];
     }
-    return matches;
-  })();
+
+    const out: FavorecidoItem[] = [];
+    for (let i = 0; i < indexedFavorecidos.length; i++) {
+      const e = indexedFavorecidos[i];
+      if (
+        e.normNome.includes(q) ||
+        e.normFantasia.includes(q) ||
+        e.normEmail.includes(q) ||
+        e.normPix.includes(q)
+      ) {
+        out.push(e.item);
+      }
+    }
+    return out;
+  }, [isOpen, showForm, deferredSearchQuery, favorecidos, indexedFavorecidos]);
 
   const totalPages = Math.max(1, Math.ceil(filteredFavorecidos.length / ITEMS_PER_PAGE));
   const safePage = Math.min(currentPage, totalPages);
@@ -620,7 +654,7 @@ export const FavorecidosModal: React.FC<FavorecidosModalProps> = ({
   if (!isOpen) return null;
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-xs animate-in fade-in duration-150">
+    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60">
       <div className="bg-white rounded-2xl max-w-3xl w-full max-h-[90vh] flex flex-col shadow-2xl border border-slate-200 overflow-hidden">
         {/* Header */}
         <div className="px-6 py-4 bg-slate-50 border-b border-slate-200 flex items-center justify-between">
@@ -1049,7 +1083,7 @@ export const FavorecidosModal: React.FC<FavorecidosModalProps> = ({
                 <button
                   type="submit"
                   disabled={saving}
-                  className="px-5 py-2 text-xs font-semibold text-white bg-blue-600 hover:bg-blue-700 rounded-xl shadow-xs transition-all flex items-center gap-2 cursor-pointer disabled:opacity-50"
+                  className="px-5 py-2 text-xs font-semibold text-white bg-blue-600 hover:bg-blue-700 rounded-xl shadow-xs transition-colors flex items-center gap-2 cursor-pointer disabled:opacity-50"
                 >
                   {saving && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
                   <span>{editingFavorecido ? 'Salvar Alterações' : 'Cadastrar Favorecido'}</span>
@@ -1091,7 +1125,7 @@ export const FavorecidosModal: React.FC<FavorecidosModalProps> = ({
                   <button
                     type="button"
                     onClick={() => openNewForm()}
-                    className="flex-1 sm:flex-none px-3.5 py-2 text-xs font-semibold text-white bg-blue-600 hover:bg-blue-700 rounded-xl shadow-xs transition-all flex items-center justify-center gap-1.5 cursor-pointer"
+                    className="flex-1 sm:flex-none px-3.5 py-2 text-xs font-semibold text-white bg-blue-600 hover:bg-blue-700 rounded-xl shadow-xs transition-colors flex items-center justify-center gap-1.5 cursor-pointer"
                   >
                     <Plus className="w-3.5 h-3.5" />
                     <span>Novo Favorecido</span>

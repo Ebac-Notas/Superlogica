@@ -546,7 +546,7 @@ export const InscricoesConsumoView: React.FC<InscricoesConsumoViewProps> = ({
           </div>
           <div className="h-1.5 bg-blue-100 rounded-full overflow-hidden">
             <div
-              className="h-full bg-blue-600 transition-all duration-200"
+              className="h-full bg-blue-600 transition-colors duration-200"
               style={{
                 width: `${Math.round((syncProgress.done / Math.max(1, syncProgress.total)) * 100)}%`,
               }}
@@ -854,7 +854,7 @@ export const InscricoesConsumoView: React.FC<InscricoesConsumoViewProps> = ({
       {/* Modal Criar / Editar Inscrição */}
       {modalOpen && (
         <div
-          className="fixed inset-0 z-50 bg-slate-950/50 backdrop-blur-2xs flex items-center justify-center p-4"
+          className="fixed inset-0 z-50 bg-slate-950/50 flex items-center justify-center p-4"
           onClick={() => !savingForm && setModalOpen(false)}
         >
           <div
@@ -1084,7 +1084,7 @@ export const InscricoesConsumoView: React.FC<InscricoesConsumoViewProps> = ({
       {/* Modal Confirmar Exclusão */}
       {deleteTarget && (
         <div
-          className="fixed inset-0 z-50 bg-slate-950/50 backdrop-blur-2xs flex items-center justify-center p-4"
+          className="fixed inset-0 z-50 bg-slate-950/50 flex items-center justify-center p-4"
           onClick={() => !deleting && setDeleteTarget(null)}
         >
           <div

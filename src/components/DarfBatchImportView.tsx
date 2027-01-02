@@ -906,7 +906,7 @@ export const DarfBatchImportView: React.FC<DarfBatchImportViewProps> = ({
       {/* 1. Módulo Dedicado de Carregamento do Relatório Persona SQL (Resumo de Impostos / Contribuintes Individuais) */}
       <div
         id="persona-sql-upload-card"
-        className={`bg-white border rounded-xl p-4 shadow-2xs transition-all ${
+        className={`bg-white border rounded-xl p-4 shadow-2xs transition-colors ${
           !relatorioPersonaSql && darfsCruzados.length > 0
             ? 'border-amber-300 ring-2 ring-amber-200/60'
             : 'border-slate-200'
@@ -963,7 +963,7 @@ export const DarfBatchImportView: React.FC<DarfBatchImportViewProps> = ({
               }
             }}
             onClick={() => relatorioInputRef.current?.click()}
-            className={`mt-3 border-2 border-dashed rounded-lg p-4 text-center cursor-pointer transition-all ${
+            className={`mt-3 border-2 border-dashed rounded-lg p-4 text-center cursor-pointer transition-colors ${
               dragActiveRelatorio
                 ? 'border-indigo-500 bg-indigo-50/70'
                 : 'border-slate-200 hover:border-indigo-400 bg-slate-50/50 hover:bg-slate-50'
@@ -1031,7 +1031,7 @@ export const DarfBatchImportView: React.FC<DarfBatchImportViewProps> = ({
         onDragOver={handleDrag}
         onDrop={handleDrop}
         onClick={() => fileInputRef.current?.click()}
-        className={`relative border-2 border-dashed rounded-xl p-8 sm:p-9 text-center transition-all cursor-pointer ${
+        className={`relative border-2 border-dashed rounded-xl p-8 sm:p-9 text-center transition-colors cursor-pointer ${
           dragActive
             ? 'border-blue-500 bg-blue-50/60 shadow-md scale-[1.002]'
             : 'border-slate-300 hover:border-blue-400 bg-white hover:bg-slate-50/70 shadow-2xs'
@@ -1076,7 +1076,7 @@ export const DarfBatchImportView: React.FC<DarfBatchImportViewProps> = ({
             <div className="w-full max-w-md mt-2 space-y-1.5">
               <div className="w-full bg-slate-200 h-2.5 rounded-full overflow-hidden">
                 <div
-                  className="bg-blue-600 h-full rounded-full transition-all duration-150"
+                  className="bg-blue-600 h-full rounded-full transition-colors duration-150"
                   style={{
                     width: `${Math.round((progresso.processados / (progresso.total || 1)) * 100)}%`,
                   }}
@@ -1396,7 +1396,7 @@ export const DarfBatchImportView: React.FC<DarfBatchImportViewProps> = ({
           </div>
           <div className="h-2 bg-blue-100 rounded-full overflow-hidden">
             <div
-              className="h-full bg-blue-600 transition-all duration-200"
+              className="h-full bg-blue-600 transition-colors duration-200"
               style={{
                 width: `${Math.round((submitProgress.done / Math.max(1, submitProgress.total)) * 100)}%`,
               }}
@@ -1449,7 +1449,7 @@ export const DarfBatchImportView: React.FC<DarfBatchImportViewProps> = ({
                 <button
                   type="button"
                   onClick={() => setActiveTab('documentos')}
-                  className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer ${
+                  className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-colors cursor-pointer ${
                     activeTab === 'documentos'
                       ? 'bg-blue-600 text-white shadow-xs'
                       : 'bg-white text-slate-700 border border-slate-200 hover:bg-slate-100'
@@ -1461,7 +1461,7 @@ export const DarfBatchImportView: React.FC<DarfBatchImportViewProps> = ({
                 <button
                   type="button"
                   onClick={() => setActiveTab('codigos_resumo')}
-                  className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer ${
+                  className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-colors cursor-pointer ${
                     activeTab === 'codigos_resumo'
                       ? 'bg-blue-600 text-white shadow-xs'
                       : 'bg-white text-slate-700 border border-slate-200 hover:bg-slate-100'
@@ -1477,7 +1477,7 @@ export const DarfBatchImportView: React.FC<DarfBatchImportViewProps> = ({
                   type="button"
                   onClick={handleRequestDirectLaunch}
                   disabled={isSubmitting || selectedReadyDarfs.length === 0}
-                  className={`inline-flex items-center gap-1.5 px-4 py-2 text-xs font-bold rounded-lg shadow-xs transition-all cursor-pointer disabled:opacity-50 ${
+                  className={`inline-flex items-center gap-1.5 px-4 py-2 text-xs font-bold rounded-lg shadow-xs transition-colors cursor-pointer disabled:opacity-50 ${
                     !relatorioPersonaSql
                       ? 'bg-amber-600 hover:bg-amber-700 text-white'
                       : 'bg-blue-600 hover:bg-blue-700 text-white'
@@ -1602,7 +1602,7 @@ export const DarfBatchImportView: React.FC<DarfBatchImportViewProps> = ({
                 value={searchTerm}
                 onChange={(e) => setSearchTerm(e.target.value)}
                 placeholder="Buscar por condomínio, CNPJ, código, documento..."
-                className="w-full pl-8 pr-3 py-1.5 bg-slate-50 border border-slate-200 rounded-lg text-xs focus:ring-2 focus:ring-blue-500 focus:bg-white outline-none transition-all"
+                className="w-full pl-8 pr-3 py-1.5 bg-slate-50 border border-slate-200 rounded-lg text-xs focus:ring-2 focus:ring-blue-500 focus:bg-white outline-none transition-colors"
               />
             </div>
 
@@ -2175,7 +2175,7 @@ export const DarfBatchImportView: React.FC<DarfBatchImportViewProps> = ({
 
       {/* Modal de Confirmação de Segurança quando há Duplicidade no Lançamento / Exportação */}
       {duplicateConfirmAction && (
-        <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4">
+        <div className="fixed inset-0 z-50 bg-slate-900/60 flex items-center justify-center p-4">
           <div className="bg-white rounded-2xl max-w-xl w-full shadow-2xl border border-rose-200 overflow-hidden">
             <div className="px-5 py-4 border-b border-rose-100 bg-rose-50 flex items-center justify-between">
               <div className="flex items-center gap-2.5">

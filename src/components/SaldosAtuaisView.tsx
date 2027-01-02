@@ -324,7 +324,7 @@ export const SaldosAtuaisView: React.FC<SaldosAtuaisViewProps> = ({
             type="button"
             disabled={loading}
             onClick={() => setModo('previsao_atual')}
-            className={`p-3.5 rounded-xl border text-left transition-all cursor-pointer disabled:opacity-50 ${
+            className={`p-3.5 rounded-xl border text-left transition-colors cursor-pointer disabled:opacity-50 ${
               modo === 'previsao_atual'
                 ? 'bg-slate-900 text-white border-slate-900 shadow-xs'
                 : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100/80'
@@ -347,7 +347,7 @@ export const SaldosAtuaisView: React.FC<SaldosAtuaisViewProps> = ({
             type="button"
             disabled={loading}
             onClick={() => setModo('periodo_fechado')}
-            className={`p-3.5 rounded-xl border text-left transition-all cursor-pointer disabled:opacity-50 ${
+            className={`p-3.5 rounded-xl border text-left transition-colors cursor-pointer disabled:opacity-50 ${
               modo === 'periodo_fechado'
                 ? 'bg-slate-900 text-white border-slate-900 shadow-xs'
                 : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100/80'
@@ -561,7 +561,7 @@ export const SaldosAtuaisView: React.FC<SaldosAtuaisViewProps> = ({
               <button
                 type="button"
                 onClick={cancelarConsulta}
-                className="px-4 py-2.5 bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold rounded-xl shadow-xs transition-all flex items-center gap-2 cursor-pointer"
+                className="px-4 py-2.5 bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold rounded-xl shadow-xs transition-colors flex items-center gap-2 cursor-pointer"
               >
                 <Square className="w-3.5 h-3.5 fill-current" />
                 <span>Cancelar</span>
@@ -570,7 +570,7 @@ export const SaldosAtuaisView: React.FC<SaldosAtuaisViewProps> = ({
               <button
                 type="button"
                 onClick={executarConsulta}
-                className="px-5 py-2.5 bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold rounded-xl shadow-xs transition-all flex items-center gap-2 cursor-pointer"
+                className="px-5 py-2.5 bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold rounded-xl shadow-xs transition-colors flex items-center gap-2 cursor-pointer"
               >
                 <Play className="w-4 h-4" />
                 <span>Consultar Saldos</span>
@@ -581,7 +581,7 @@ export const SaldosAtuaisView: React.FC<SaldosAtuaisViewProps> = ({
               type="button"
               onClick={handleBaixarPdf}
               disabled={loading || !resultado}
-              className="px-4 py-2.5 bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold rounded-xl transition-all flex items-center gap-1.5 cursor-pointer disabled:opacity-40"
+              className="px-4 py-2.5 bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold rounded-xl transition-colors flex items-center gap-1.5 cursor-pointer disabled:opacity-40"
             >
               <FileText className="w-4 h-4" />
               <span>Baixar PDF</span>

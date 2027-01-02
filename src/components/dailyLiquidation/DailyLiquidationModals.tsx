@@ -99,7 +99,7 @@ export const AuditLiquidationModal: React.FC<AuditLiquidationModalProps> = React
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
       <div
-        className="fixed inset-0 bg-slate-950/55 backdrop-blur-2xs"
+        className="fixed inset-0 bg-slate-950/55"
         onClick={onClose}
       />
       <div
@@ -425,7 +425,7 @@ export const AuditLiquidationModal: React.FC<AuditLiquidationModalProps> = React
 
               <div className="w-full h-2 bg-slate-100 rounded-full overflow-hidden">
                 <div
-                  className="h-full bg-blue-600 transition-all duration-150"
+                  className="h-full bg-blue-600 transition-colors duration-150"
                   style={{
                     width: `${
                       auditModal.progress.total > 0
@@ -661,7 +661,7 @@ export const BatchMarkModal: React.FC<BatchMarkModalProps> = React.memo(({
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
       <div
-        className="fixed inset-0 bg-slate-950/55 backdrop-blur-2xs"
+        className="fixed inset-0 bg-slate-950/55"
         onClick={onClose}
       />
       <div
@@ -1059,7 +1059,7 @@ export const DailySingleDeleteModal: React.FC<DailySingleDeleteModalProps> = Rea
 
   return (
     <div
-      className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4"
+      className="fixed inset-0 z-50 bg-black/60 flex items-center justify-center p-4"
       onClick={() => {
         if (!deleting) onClose();
       }}
@@ -1148,7 +1148,7 @@ export const DailyBulkDeleteModal: React.FC<DailyBulkDeleteModalProps> = React.m
 
   return (
     <div
-      className="fixed inset-0 z-50 bg-black/50 backdrop-blur-xs flex items-center justify-center p-4"
+      className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4"
       onClick={() => {
         if (!bulkDeleting) onClose();
       }}

@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef, useMemo, useCallback } from 'react';
+import React, { useState, useEffect, useRef, useMemo, useCallback, useDeferredValue } from 'react';
 import { ContaAnalitica } from '../types';
 import { normalizeSearchText } from '../lib/stringUtils';
 import {
@@ -81,7 +81,9 @@ interface AccountGroup {
   allAccounts: ContaAnalitica[];
 }
 
-export const AccountCombobox: React.FC<AccountComboboxProps> = ({
+const MAX_FLAT_SEARCH_RENDER = 80;
+
+export const AccountCombobox: React.FC<AccountComboboxProps> = React.memo(({
   accounts,
   contas,
   value,
@@ -132,6 +134,7 @@ export const AccountCombobox: React.FC<AccountComboboxProps> = ({
 
   const [isOpen, setIsOpen] = useState(false);
   const [searchTerm, setSearchTerm] = useState('');
+  const deferredSearchTerm = useDeferredValue(searchTerm);
   const [expandedGroups, setExpandedGroups] = useState<Record<string, boolean>>({});
   const dropdownRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
@@ -232,8 +235,9 @@ export const AccountCombobox: React.FC<AccountComboboxProps> = ({
     };
   }, []);
 
-  // Organize accounts into 2-digit main groups for hierarchical display
+  // Organize accounts into 2-digit main groups for hierarchical display (computed lazily when open)
   const groups = useMemo<AccountGroup[]>(() => {
+    if (!isOpen) return [];
     const map = new Map<string, { root?: ContaAnalitica; subs: ContaAnalitica[]; all: ContaAnalitica[] }>();
 
     safeAccounts.forEach((acc) => {
@@ -279,26 +283,46 @@ export const AccountCombobox: React.FC<AccountComboboxProps> = ({
     return result.sort((a, b) =>
       a.key.localeCompare(b.key, undefined, { numeric: true, sensitivity: 'base' })
     );
-  }, [safeAccounts, isSelectableAccount]);
+  }, [isOpen, safeAccounts, isSelectableAccount]);
 
-  // Flat search results: when searching, disable hierarchy and return only selectable analytical accounts
-  const isSearching = searchTerm.trim().length > 0;
-
-  const flatSearchResults = useMemo<ContaAnalitica[]>(() => {
-    const selectableList = safeAccounts.filter((acc) => isSelectableAccount(acc));
-    if (!isSearching) return selectableList;
-    const term = normalizeSearchText(searchTerm);
-
-    return selectableList
-      .filter((acc) => {
-        const code = normalizeSearchText(acc.codigo);
-        const name = normalizeSearchText(acc.nome);
-        return code.includes(term) || name.includes(term);
-      })
+  // Pré-índice ordenado das contas analíticas selecionáveis (calculado 1x por plano de contas)
+  const indexedSelectableAccounts = useMemo(() => {
+    if (!isOpen) return [];
+    return safeAccounts
+      .filter((acc) => isSelectableAccount(acc))
       .sort((a, b) =>
         a.codigo.localeCompare(b.codigo, undefined, { numeric: true, sensitivity: 'base' })
-      );
-  }, [safeAccounts, searchTerm, isSearching, isSelectableAccount]);
+      )
+      .map((acc) => ({
+        account: acc,
+        normCode: normalizeSearchText(acc.codigo),
+        normName: normalizeSearchText(acc.nome),
+      }));
+  }, [isOpen, safeAccounts, isSelectableAccount]);
+
+  // Flat search results: when searching, disable hierarchy and return only selectable analytical accounts
+  const isSearching = deferredSearchTerm.trim().length > 0;
+
+  const flatSearchResults = useMemo<ContaAnalitica[]>(() => {
+    if (!isOpen || !isSearching) return [];
+    const term = normalizeSearchText(deferredSearchTerm);
+    const out: ContaAnalitica[] = [];
+    for (let i = 0; i < indexedSelectableAccounts.length; i++) {
+      const entry = indexedSelectableAccounts[i];
+      if (entry.normCode.includes(term) || entry.normName.includes(term)) {
+        out.push(entry.account);
+      }
+    }
+    return out;
+  }, [isOpen, isSearching, deferredSearchTerm, indexedSelectableAccounts]);
+
+  const visibleFlatSearchResults = useMemo(
+    () =>
+      flatSearchResults.length > MAX_FLAT_SEARCH_RENDER
+        ? flatSearchResults.slice(0, MAX_FLAT_SEARCH_RENDER)
+        : flatSearchResults,
+    [flatSearchResults]
+  );
 
   type NavigableEntry =
     | { type: 'account'; navKey: string; account: ContaAnalitica }
@@ -306,8 +330,9 @@ export const AccountCombobox: React.FC<AccountComboboxProps> = ({
 
   // Lista unificada de todos os itens atualmente visíveis no dropdown (busca ou hierarquia)
   const navigableItems = useMemo<NavigableEntry[]>(() => {
+    if (!isOpen) return [];
     if (isSearching) {
-      return flatSearchResults.map((acc) => ({
+      return visibleFlatSearchResults.map((acc) => ({
         type: 'account',
         navKey: `search-${acc.codigo}`,
         account: acc,
@@ -329,7 +354,7 @@ export const AccountCombobox: React.FC<AccountComboboxProps> = ({
     });
 
     return items;
-  }, [isSearching, flatSearchResults, suggestedAccounts, groups, expandedGroups]);
+  }, [isOpen, isSearching, visibleFlatSearchResults, suggestedAccounts, groups, expandedGroups]);
 
   const navIndexByKey = useMemo(() => {
     const map = new Map<string, number>();
@@ -521,9 +546,9 @@ export const AccountCombobox: React.FC<AccountComboboxProps> = ({
             setIsOpen(true);
             inputRef.current?.focus();
           }}
-          className={`flex items-center w-full px-3 py-2 text-sm border rounded-xl bg-white cursor-pointer transition-all ${
+          className={`flex items-center w-full px-3 py-2 text-sm border rounded-xl bg-white cursor-pointer transition-colors ${
             isOpen
-              ? 'border-blue-600 ring-2 ring-blue-600/20 shadow-sm'
+              ? 'border-blue-600 ring-2 ring-blue-600/20'
               : 'border-slate-200 hover:border-slate-300'
           }`}
         >
@@ -552,14 +577,14 @@ export const AccountCombobox: React.FC<AccountComboboxProps> = ({
                   setSearchTerm('');
                   inputRef.current?.focus();
                 }}
-                className="p-1 text-slate-400 hover:text-slate-600 rounded-md hover:bg-slate-100 transition-colors"
+                className="p-1 text-slate-400 hover:text-slate-600 rounded-md hover:bg-slate-100"
                 title="Limpar busca"
               >
                 <X className="w-3.5 h-3.5" />
               </button>
             )}
             <ChevronDown
-              className={`w-4 h-4 text-slate-400 transition-transform duration-200 ${
+              className={`w-4 h-4 text-slate-400 ${
                 isOpen ? 'rotate-180 text-blue-600' : ''
               }`}
             />
@@ -569,7 +594,7 @@ export const AccountCombobox: React.FC<AccountComboboxProps> = ({
 
       {/* Dropdown Modal */}
       {isOpen && (
-        <div className="absolute z-50 left-0 w-full min-w-[320px] sm:min-w-[480px] lg:min-w-[580px] max-w-2xl mt-1.5 bg-white border border-slate-200 rounded-2xl shadow-2xl overflow-hidden animate-in fade-in-50 duration-150">
+        <div className="absolute z-50 left-0 w-full min-w-[320px] sm:min-w-[480px] lg:min-w-[580px] max-w-2xl mt-1.5 bg-white border border-slate-200 rounded-2xl shadow-lg overflow-hidden">
           {/* Header Bar */}
           <div className="px-3.5 py-2.5 bg-slate-50 border-b border-slate-100 flex items-center justify-between text-xs text-slate-500">
             <span className="font-medium text-slate-700 flex items-center gap-1.5">
@@ -649,13 +674,12 @@ export const AccountCombobox: React.FC<AccountComboboxProps> = ({
                         type="button"
                         tabIndex={-1}
                         onClick={() => handleSelect(acc.codigo)}
-                        onMouseEnter={() => navIdx >= 0 && setHighlightedIndex(navIdx)}
-                        className={`w-full flex items-center justify-between px-3 py-2 rounded-xl text-left transition-all cursor-pointer ${
+                        className={`w-full flex items-center justify-between px-3 py-2 rounded-xl text-left cursor-pointer ${
                           isSelected
-                            ? 'bg-blue-600 text-white font-medium shadow-sm shadow-blue-500/20'
+                            ? 'bg-blue-600 text-white font-medium'
                             : isHighlighted
                             ? 'bg-blue-50 text-blue-900 ring-1 ring-blue-300 font-medium'
-                            : 'hover:bg-white hover:shadow-xs text-slate-700 hover:text-slate-900 bg-white/70'
+                            : 'hover:bg-blue-50/70 text-slate-700 hover:text-slate-900 bg-white'
                         }`}
                       >
                         <div className="flex items-start gap-2.5 min-w-0 pr-2">
@@ -698,7 +722,7 @@ export const AccountCombobox: React.FC<AccountComboboxProps> = ({
                 </div>
               ) : (
                 <div className="p-2 space-y-1">
-                  {flatSearchResults.map((acc, index) => {
+                  {visibleFlatSearchResults.map((acc, index) => {
                     const isSelected = value === acc.codigo;
                     const isHighlighted = index === highlightedIndex;
                     return (
@@ -708,13 +732,12 @@ export const AccountCombobox: React.FC<AccountComboboxProps> = ({
                         type="button"
                         tabIndex={-1}
                         onClick={() => handleSelect(acc.codigo)}
-                        onMouseEnter={() => setHighlightedIndex(index)}
-                        className={`w-full flex items-center justify-between px-3 py-2.5 rounded-xl text-left transition-all cursor-pointer ${
+                        className={`w-full flex items-center justify-between px-3 py-2.5 rounded-xl text-left cursor-pointer ${
                           isSelected
-                            ? 'bg-blue-600 text-white font-medium shadow-sm shadow-blue-500/20'
+                            ? 'bg-blue-600 text-white font-medium'
                             : isHighlighted
-                            ? 'bg-blue-50/90 text-blue-900 ring-1 ring-blue-300'
-                            : 'hover:bg-slate-50 text-slate-700 hover:text-slate-900'
+                            ? 'bg-blue-50 text-blue-900 ring-1 ring-blue-300'
+                            : 'hover:bg-slate-100 text-slate-700 hover:text-slate-900'
                         }`}
                       >
                         <div className="flex items-start gap-2.5 min-w-0 pr-2">
@@ -742,6 +765,11 @@ export const AccountCombobox: React.FC<AccountComboboxProps> = ({
                       </button>
                     );
                   })}
+                  {flatSearchResults.length > MAX_FLAT_SEARCH_RENDER && (
+                    <div className="px-3 py-2 text-center text-[11px] text-slate-500 border-t border-slate-100">
+                      Mostrando {MAX_FLAT_SEARCH_RENDER} de {flatSearchResults.length} contas — digite mais caracteres para refinar.
+                    </div>
+                  )}
                 </div>
               )
             ) : (
@@ -764,16 +792,15 @@ export const AccountCombobox: React.FC<AccountComboboxProps> = ({
                       {/* Main 2-Digit Group Header */}
                       <div
                         data-nav-idx={groupNavIdx}
-                        onMouseEnter={() => groupNavIdx >= 0 && setHighlightedIndex(groupNavIdx)}
                         onClick={(e) => {
                           toggleGroup(group.key, e);
                         }}
-                        className={`w-full flex items-center justify-between px-3.5 py-2.5 cursor-pointer transition-colors select-none ${
+                        className={`w-full flex items-center justify-between px-3.5 py-2.5 cursor-pointer select-none ${
                           isGroupHighlighted
                             ? 'bg-blue-50 text-blue-900 ring-1 ring-inset ring-blue-300 font-medium'
                             : hasSelectedInside
                             ? 'bg-blue-50/70 text-blue-900 font-medium'
-                            : 'hover:bg-slate-50/90 text-slate-800'
+                            : 'hover:bg-slate-50 text-slate-800'
                         }`}
                       >
                         <div className="flex items-center gap-2.5 min-w-0 flex-1 pr-2">
@@ -828,13 +855,12 @@ export const AccountCombobox: React.FC<AccountComboboxProps> = ({
                                 type="button"
                                 tabIndex={-1}
                                 onClick={() => handleSelect(sub.codigo)}
-                                onMouseEnter={() => subNavIdx >= 0 && setHighlightedIndex(subNavIdx)}
-                                className={`w-full flex items-center justify-between px-3 py-2 rounded-xl text-left transition-all cursor-pointer ${
+                                className={`w-full flex items-center justify-between px-3 py-2 rounded-xl text-left cursor-pointer ${
                                   isSelected
-                                    ? 'bg-blue-600 text-white font-medium shadow-sm shadow-blue-500/20'
+                                    ? 'bg-blue-600 text-white font-medium'
                                     : isSubHighlighted
                                     ? 'bg-blue-50 text-blue-900 ring-1 ring-blue-300 font-medium'
-                                    : 'hover:bg-white hover:shadow-xs text-slate-700 hover:text-slate-900'
+                                    : 'hover:bg-white text-slate-700 hover:text-slate-900'
                                 }`}
                               >
                                 <div className="flex items-start gap-2.5 min-w-0 flex-1 pr-2 pl-3 border-l-2 border-slate-200">
@@ -874,4 +900,6 @@ export const AccountCombobox: React.FC<AccountComboboxProps> = ({
       )}
     </div>
   );
-};
+});
+
+AccountCombobox.displayName = 'AccountCombobox';

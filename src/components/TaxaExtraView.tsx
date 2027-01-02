@@ -468,7 +468,7 @@ export const TaxaExtraView: React.FC<TaxaExtraViewProps> = ({
                 type="button"
                 onClick={() => setScopeMode('todos')}
                 disabled={generating}
-                className={`px-3 py-1 rounded-md text-xs font-semibold transition-all cursor-pointer ${
+                className={`px-3 py-1 rounded-md text-xs font-semibold transition-colors cursor-pointer ${
                   scopeMode === 'todos'
                     ? 'bg-slate-900 text-white'
                     : 'text-slate-600 hover:text-slate-900'
@@ -480,7 +480,7 @@ export const TaxaExtraView: React.FC<TaxaExtraViewProps> = ({
                 type="button"
                 onClick={() => setScopeMode('unico')}
                 disabled={generating}
-                className={`px-3 py-1 rounded-md text-xs font-semibold transition-all cursor-pointer ${
+                className={`px-3 py-1 rounded-md text-xs font-semibold transition-colors cursor-pointer ${
                   scopeMode === 'unico'
                     ? 'bg-slate-900 text-white'
                     : 'text-slate-600 hover:text-slate-900'
@@ -662,7 +662,7 @@ export const TaxaExtraView: React.FC<TaxaExtraViewProps> = ({
               <button
                 type="button"
                 onClick={cancelarConsulta}
-                className="px-4 py-2.5 bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold rounded-xl shadow-xs transition-all flex items-center gap-2 cursor-pointer"
+                className="px-4 py-2.5 bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold rounded-xl shadow-xs transition-colors flex items-center gap-2 cursor-pointer"
               >
                 <Square className="w-3.5 h-3.5 fill-current" />
                 <span>Cancelar ({percentProgress}%)</span>
@@ -671,7 +671,7 @@ export const TaxaExtraView: React.FC<TaxaExtraViewProps> = ({
               <button
                 type="button"
                 onClick={() => executarConsulta()}
-                className="px-5 py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold rounded-xl shadow-xs transition-all flex items-center gap-2 cursor-pointer"
+                className="px-5 py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold rounded-xl shadow-xs transition-colors flex items-center gap-2 cursor-pointer"
               >
                 <Play className="w-4 h-4" />
                 <span>Consultar Taxa Extra</span>
@@ -694,7 +694,7 @@ export const TaxaExtraView: React.FC<TaxaExtraViewProps> = ({
                 type="button"
                 onClick={handleBaixarPdfSelecionado}
                 disabled={generating || visibleItems.length === 0}
-                className="px-3.5 py-2.5 bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold transition-all flex items-center gap-1.5 cursor-pointer disabled:opacity-40"
+                className="px-3.5 py-2.5 bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold transition-colors flex items-center gap-1.5 cursor-pointer disabled:opacity-40"
               >
                 <FileText className="w-4 h-4" />
                 <span>Baixar PDF</span>
@@ -705,7 +705,7 @@ export const TaxaExtraView: React.FC<TaxaExtraViewProps> = ({
               type="button"
               onClick={handleBaixarExcel}
               disabled={generating || visibleItems.length === 0}
-              className="px-4 py-2.5 bg-white hover:bg-slate-50 text-slate-700 border border-slate-300 text-xs font-bold rounded-xl transition-all flex items-center gap-2 cursor-pointer disabled:opacity-40"
+              className="px-4 py-2.5 bg-white hover:bg-slate-50 text-slate-700 border border-slate-300 text-xs font-bold rounded-xl transition-colors flex items-center gap-2 cursor-pointer disabled:opacity-40"
             >
               <Download className="w-4 h-4" />
               <span>Baixar Excel (.xlsx)</span>
@@ -727,7 +727,7 @@ export const TaxaExtraView: React.FC<TaxaExtraViewProps> = ({
             </div>
             <div className="w-full bg-slate-800 rounded-full h-1.5 overflow-hidden">
               <div
-                className="bg-emerald-500 h-full transition-all duration-200"
+                className="bg-emerald-500 h-full transition-colors duration-200"
                 style={{ width: `${percentProgress}%` }}
               />
             </div>
@@ -813,7 +813,7 @@ export const TaxaExtraView: React.FC<TaxaExtraViewProps> = ({
               <button
                 type="button"
                 onClick={() => setActiveTab('consolidado')}
-                className={`px-3.5 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition-all cursor-pointer ${
+                className={`px-3.5 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer ${
                   activeTab === 'consolidado'
                     ? 'bg-white text-slate-900 shadow-xs'
                     : 'text-slate-600 hover:text-slate-900'
@@ -825,7 +825,7 @@ export const TaxaExtraView: React.FC<TaxaExtraViewProps> = ({
               <button
                 type="button"
                 onClick={() => setActiveTab('por_tipo')}
-                className={`px-3.5 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition-all cursor-pointer ${
+                className={`px-3.5 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer ${
                   activeTab === 'por_tipo'
                     ? 'bg-white text-slate-900 shadow-xs'
                     : 'text-slate-600 hover:text-slate-900'
@@ -837,7 +837,7 @@ export const TaxaExtraView: React.FC<TaxaExtraViewProps> = ({
               <button
                 type="button"
                 onClick={() => setActiveTab('outras_especiais')}
-                className={`px-3.5 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition-all cursor-pointer ${
+                className={`px-3.5 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer ${
                   activeTab === 'outras_especiais'
                     ? 'bg-white text-slate-900 shadow-xs'
                     : 'text-slate-600 hover:text-slate-900'
@@ -849,7 +849,7 @@ export const TaxaExtraView: React.FC<TaxaExtraViewProps> = ({
               <button
                 type="button"
                 onClick={() => setActiveTab('alertas')}
-                className={`px-3.5 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition-all cursor-pointer ${
+                className={`px-3.5 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer ${
                   activeTab === 'alertas'
                     ? alertasCondos.length > 0
                       ? 'bg-amber-600 text-white shadow-xs'

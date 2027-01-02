@@ -46,3 +46,9 @@
     animation: none;
   }
 }
+
+.cv-auto-row {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 64px;
+}
+

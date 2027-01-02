@@ -1,3 +1,5 @@
+const NON_ASCII_RE = /[^\x00-\x7f]/;
+
 /**
  * Normaliza textos para busca flexível:
  * Remove acentos, caracteres especiais diacríticos e converte para minúsculas.
@@ -5,7 +7,11 @@
  */
 export function normalizeSearchText(str: string | null | undefined): string {
   if (!str) return '';
-  return String(str)
+  const raw = String(str);
+  if (!NON_ASCII_RE.test(raw)) {
+    return raw.toLowerCase().trim();
+  }
+  return raw
     .normalize('NFD')
     .replace(/[\u0300-\u036f]/g, '')
     .toLowerCase()
@@ -156,88 +162,153 @@ export function extractCondominioClientCodeNumber(c: SearchableCondominio): numb
   return null;
 }
 
+interface IndexedCondominio<T extends SearchableCondominio> {
+  item: T;
+  code3: string | null;
+  codeNum: number | null;
+  nomeNorm: string;
+  fantasiaNorm: string;
+  idStr: string;
+  idLower: string;
+  codigoStr: string;
+  codigoLower: string;
+  cnpjDigits: string;
+}
+
+interface CondominioIndexCache<T extends SearchableCondominio> {
+  entries: IndexedCondominio<T>[];
+  sortedItems: T[];
+}
+
+const condominioIndexCache = new WeakMap<
+  readonly SearchableCondominio[],
+  CondominioIndexCache<SearchableCondominio>
+>();
+
+function getOrBuildCondominioIndex<T extends SearchableCondominio>(
+  condominios: T[]
+): CondominioIndexCache<T> {
+  if (!condominios || condominios.length === 0) {
+    return { entries: [], sortedItems: [] };
+  }
+
+  const cached = condominioIndexCache.get(condominios);
+  if (cached) {
+    return cached as CondominioIndexCache<T>;
+  }
+
+  const entries: IndexedCondominio<T>[] = [];
+  for (let i = 0; i < condominios.length; i++) {
+    const c = condominios[i];
+    if (!c) continue;
+    const code3 = extractCondominioCode3(c);
+    const nomeNorm = normalizeSearchText(c.nome);
+    const fantasiaNorm = normalizeSearchText(c.fantasia);
+
+    // Mesma lógica de isHiddenCondominio sem recomputar normalizações
+    const combined = `${nomeNorm} ${fantasiaNorm}`;
+    if (
+      (code3 === '000' && combined.includes('ebac')) ||
+      (/\b000\b/.test(combined) && combined.includes('ebac'))
+    ) {
+      continue;
+    }
+
+    const idStr = String(c.id || '').trim();
+    const codigoStr = String(c.codigo || '').trim();
+
+    entries.push({
+      item: c,
+      code3,
+      codeNum: extractCondominioClientCodeNumber(c),
+      nomeNorm,
+      fantasiaNorm,
+      idStr,
+      idLower: idStr.toLowerCase(),
+      codigoStr,
+      codigoLower: codigoStr.toLowerCase(),
+      cnpjDigits: (c.cnpj || '').replace(/\D/g, ''),
+    });
+  }
+
+  entries.sort((a, b) => {
+    if (a.codeNum !== null && b.codeNum !== null && a.codeNum !== b.codeNum) {
+      return a.codeNum - b.codeNum;
+    }
+    if (a.codeNum !== null && b.codeNum === null) return -1;
+    if (a.codeNum === null && b.codeNum !== null) return 1;
+    return (a.item.nome || '').localeCompare(b.item.nome || '', 'pt-BR', {
+      numeric: true,
+      sensitivity: 'base',
+    });
+  });
+
+  const sortedItems = entries.map((e) => e.item);
+  const built: CondominioIndexCache<T> = { entries, sortedItems };
+  condominioIndexCache.set(condominios, built as CondominioIndexCache<SearchableCondominio>);
+  return built;
+}
+
 /**
  * Remove condomínios ocultos (como "000 Ebac") e ordena por ordem crescente do código do cliente.
  */
 export function sortCondominiosByClientCode<T extends SearchableCondominio>(condominios: T[]): T[] {
-  return [...(condominios || [])]
-    .filter((c) => !isHiddenCondominio(c))
-    .sort((a, b) => {
-      const codeA = extractCondominioClientCodeNumber(a);
-      const codeB = extractCondominioClientCodeNumber(b);
-      if (codeA !== null && codeB !== null && codeA !== codeB) {
-        return codeA - codeB;
-      }
-      if (codeA !== null && codeB === null) return -1;
-      if (codeA === null && codeB !== null) return 1;
-      return (a.nome || '').localeCompare(b.nome || '', 'pt-BR', {
-        numeric: true,
-        sensitivity: 'base',
-      });
-    });
+  return getOrBuildCondominioIndex(condominios).sortedItems.slice();
 }
 
 /**
  * Filtra e ordena condomínios na busca priorizando correspondência exata do código de 3 dígitos
  * no topo da lista (posição 0), seguido por prefixo do código e demais correspondências.
  * Sem termo de busca, retorna os condomínios visíveis ordenados pelo código do cliente.
+ * Utiliza pré-indexação em WeakMap + bucket sort linear O(N) para fluidez em CPUs lentas.
  */
 export function filterAndSortCondominios<T extends SearchableCondominio>(
   condominios: T[],
   rawQuery: string
 ): T[] {
-  const visibleSorted = sortCondominiosByClientCode(condominios);
+  const index = getOrBuildCondominioIndex(condominios);
   const trimmed = (rawQuery || '').trim();
-  if (!trimmed) return visibleSorted;
+  if (!trimmed) return index.sortedItems.slice();
 
   const q = normalizeSearchText(trimmed);
   const qNum = trimmed.replace(/\D/g, '');
   const isExactThreeDigits = /^\d{3}$/.test(trimmed);
   const isOnlyDigits = /^\d+$/.test(trimmed);
 
-  const matched = visibleSorted.filter((c) => {
-    const nome = normalizeSearchText(c.nome);
-    const fantasia = normalizeSearchText(c.fantasia);
-    const id = String(c.id || '').trim().toLowerCase();
-    const codigo = String(c.codigo || '').trim().toLowerCase();
-    const cnpj = (c.cnpj || '').replace(/\D/g, '');
+  // 5 baldes de prioridade (0..4) preservam a ordenação relativa original em tempo linear O(N)
+  const b0: T[] = [];
+  const b1: T[] = [];
+  const b2: T[] = [];
+  const b3: T[] = [];
+  const b4: T[] = [];
 
-    return (
-      nome.includes(q) ||
-      fantasia.includes(q) ||
-      id === q ||
-      id.includes(q) ||
-      codigo.includes(q) ||
-      (qNum.length > 0 && cnpj.includes(qNum))
-    );
-  });
+  const entries = index.entries;
+  for (let i = 0; i < entries.length; i++) {
+    const e = entries[i];
+    const isMatch =
+      e.nomeNorm.includes(q) ||
+      e.fantasiaNorm.includes(q) ||
+      e.idLower === q ||
+      e.idLower.includes(q) ||
+      e.codigoLower.includes(q) ||
+      (qNum.length > 0 && e.cnpjDigits.includes(qNum));
 
-  const getRank = (c: T): number => {
-    const code3 = extractCondominioCode3(c);
-    const idStr = String(c.id || '').trim();
-    const codigoStr = String(c.codigo || '').trim();
-    const nomeNorm = normalizeSearchText(c.nome);
-    const fantasiaNorm = normalizeSearchText(c.fantasia);
+    if (!isMatch) continue;
 
-    // Prioridade máxima: correspondência exata do código de 3 dígitos do condomínio
-    if (isExactThreeDigits && code3 === trimmed) return 0;
-    if (isOnlyDigits && code3 === trimmed) return 0;
+    if ((isExactThreeDigits && e.code3 === trimmed) || (isOnlyDigits && e.code3 === trimmed)) {
+      b0.push(e.item);
+    } else if (isOnlyDigits && e.code3 !== null && e.code3.startsWith(trimmed)) {
+      b1.push(e.item);
+    } else if (e.codigoStr === trimmed || e.idStr === trimmed) {
+      b2.push(e.item);
+    } else if (e.nomeNorm.startsWith(q) || e.fantasiaNorm.startsWith(q)) {
+      b3.push(e.item);
+    } else {
+      b4.push(e.item);
+    }
+  }
 
-    // Segunda prioridade: código de 3 dígitos começa com os dígitos digitados (ex: "00" ou "34")
-    if (isOnlyDigits && code3 !== null && code3.startsWith(trimmed)) return 1;
-
-    // Terceira prioridade: correspondência exata no campo codigo/id da API
-    if (codigoStr === trimmed || idStr === trimmed) return 2;
-
-    // Quarta prioridade: nome ou fantasia começa com o termo pesquisado
-    if (nomeNorm.startsWith(q) || fantasiaNorm.startsWith(q)) return 3;
-
-    return 4;
-  };
-
-  return matched
-    .map((item, idx) => ({ item, idx, rank: getRank(item) }))
-    .sort((a, b) => (a.rank !== b.rank ? a.rank - b.rank : a.idx - b.idx))
-    .map((entry) => entry.item);
+  return [...b0, ...b1, ...b2, ...b3, ...b4];
 }
+
 

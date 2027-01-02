@@ -1186,14 +1186,17 @@ export const PdfInvoiceLaunchView: React.FC<PdfInvoiceLaunchViewProps> = ({
     return results;
   }, [selectedItem, accountSuggestions, activeContas]);
 
+  const selectedDraftContaContabil = selectedItem?.draft.contaContabil || '';
+  const selectedDraftCondominioId = selectedItem?.draft.condominioId || '';
+
   const complementoSuggestions = useMemo(() => {
-    if (!selectedItem || !selectedItem.draft.contaContabil || historyVersion < 0) return [];
+    if (!selectedDraftContaContabil || historyVersion < 0) return [];
     return getComplementoSuggestionsForAccount({
-      contaContabil: selectedItem.draft.contaContabil,
-      idCondominio: selectedItem.draft.condominioId,
+      contaContabil: selectedDraftContaContabil,
+      idCondominio: selectedDraftCondominioId,
       limit: 12,
     });
-  }, [selectedItem, historyVersion]);
+  }, [selectedDraftContaContabil, selectedDraftCondominioId, historyVersion]);
 
   // Detecção real de possível duplicidade na Superlógica
   const duplicateMatches = useMemo(() => {

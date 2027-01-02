@@ -465,7 +465,7 @@ export const RelatoriosView: React.FC<RelatoriosViewProps> = ({
                   type="button"
                   onClick={() => setScopeMode('todos')}
                   disabled={generating}
-                  className={`px-3 py-1 rounded-md text-xs font-semibold transition-all cursor-pointer ${
+                  className={`px-3 py-1 rounded-md text-xs font-semibold transition-colors cursor-pointer ${
                     scopeMode === 'todos'
                       ? 'bg-slate-900 text-white'
                       : 'text-slate-600 hover:text-slate-900'
@@ -477,7 +477,7 @@ export const RelatoriosView: React.FC<RelatoriosViewProps> = ({
                   type="button"
                   onClick={() => setScopeMode('unico')}
                   disabled={generating}
-                  className={`px-3 py-1 rounded-md text-xs font-semibold transition-all cursor-pointer ${
+                  className={`px-3 py-1 rounded-md text-xs font-semibold transition-colors cursor-pointer ${
                     scopeMode === 'unico'
                       ? 'bg-slate-900 text-white'
                       : 'text-slate-600 hover:text-slate-900'
@@ -666,7 +666,7 @@ export const RelatoriosView: React.FC<RelatoriosViewProps> = ({
                     return (
                       <label
                         key={opt.value}
-                        className={`p-2.5 rounded-xl border text-left transition-all flex items-start gap-2.5 select-none ${
+                        className={`p-2.5 rounded-xl border text-left transition-colors flex items-start gap-2.5 select-none ${
                           generating ? 'opacity-50 cursor-not-allowed' : 'cursor-pointer'
                         } ${
                           active
@@ -713,7 +713,7 @@ export const RelatoriosView: React.FC<RelatoriosViewProps> = ({
                   return (
                     <label
                       key={key}
-                      className={`p-2.5 rounded-xl border text-left transition-all flex items-start gap-2.5 select-none ${
+                      className={`p-2.5 rounded-xl border text-left transition-colors flex items-start gap-2.5 select-none ${
                         generating ? 'opacity-50 cursor-not-allowed' : 'cursor-pointer'
                       } ${
                         checked
@@ -774,7 +774,7 @@ export const RelatoriosView: React.FC<RelatoriosViewProps> = ({
               type="button"
               onClick={() => executarConsulta('none')}
               disabled={generating || (!isTaxaExtra && selectedGruposSaldo.length === 0)}
-              className="px-5 py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold rounded-xl shadow-xs transition-all flex items-center gap-2 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+              className="px-5 py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold rounded-xl shadow-xs transition-colors flex items-center gap-2 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
             >
               {generating ? (
                 <>
@@ -794,7 +794,7 @@ export const RelatoriosView: React.FC<RelatoriosViewProps> = ({
                 type="button"
                 onClick={handleBaixarPdfTaxaExtra}
                 disabled={generating}
-                className="px-4 py-2.5 bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold rounded-xl transition-all flex items-center gap-2 cursor-pointer disabled:opacity-50"
+                className="px-4 py-2.5 bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold rounded-xl transition-colors flex items-center gap-2 cursor-pointer disabled:opacity-50"
               >
                 <FileText className="w-4 h-4" />
                 <span>Baixar PDF (1 Folha)</span>
@@ -805,7 +805,7 @@ export const RelatoriosView: React.FC<RelatoriosViewProps> = ({
               type="button"
               onClick={handleBaixarExcelAtual}
               disabled={generating || (!isTaxaExtra && selectedGruposSaldo.length === 0)}
-              className="px-4 py-2.5 bg-white hover:bg-slate-50 text-slate-700 border border-slate-300 text-xs font-bold rounded-xl transition-all flex items-center gap-2 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+              className="px-4 py-2.5 bg-white hover:bg-slate-50 text-slate-700 border border-slate-300 text-xs font-bold rounded-xl transition-colors flex items-center gap-2 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
             >
               <Download className="w-4 h-4" />
               <span>Baixar Excel (.xlsx)</span>
@@ -827,7 +827,7 @@ export const RelatoriosView: React.FC<RelatoriosViewProps> = ({
             </div>
             <div className="w-full bg-slate-800 rounded-full h-1.5 overflow-hidden">
               <div
-                className="bg-emerald-500 h-full transition-all duration-300"
+                className="bg-emerald-500 h-full transition-colors duration-300"
                 style={{ width: `${percentProgress}%` }}
               />
             </div>

@@ -56,7 +56,7 @@ export const NovaDespesaModal: React.FC<NovaDespesaModalProps> = ({
   return (
     <div
       id="nova-despesa-modal-backdrop"
-      className="fixed inset-0 z-50 bg-slate-950/55 backdrop-blur-[2px] flex items-center justify-center p-2 sm:p-5 animate-in fade-in duration-150"
+      className="fixed inset-0 z-50 bg-slate-950/55 flex items-center justify-center p-2 sm:p-5"
       role="dialog"
       aria-modal="true"
       aria-labelledby="nova-despesa-modal-title"

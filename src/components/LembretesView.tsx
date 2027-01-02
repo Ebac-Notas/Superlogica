@@ -823,7 +823,7 @@ export const LembretesView: React.FC<LembretesViewProps> = ({
     return (
       <div
         key={record.id}
-        className={`rounded-xl border p-4 transition-all ${cardSurfaceClass}`}
+        className={`rounded-xl border p-4 transition-colors ${cardSurfaceClass}`}
       >
         <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3">
           <div className="min-w-0 flex-1 space-y-1.5">
@@ -1364,7 +1364,7 @@ export const LembretesView: React.FC<LembretesViewProps> = ({
             return (
               <div
                 key={record.id}
-                className={`rounded-xl border p-4 flex flex-col justify-between gap-3 transition-all ${prio.borderClass}`}
+                className={`rounded-xl border p-4 flex flex-col justify-between gap-3 transition-colors ${prio.borderClass}`}
               >
                 <div className="space-y-2">
                   <div className="flex items-start justify-between gap-2">
@@ -1527,7 +1527,7 @@ export const LembretesView: React.FC<LembretesViewProps> = ({
       {/* Modal Criar / Editar Lembrete */}
       {modalOpen && (
         <div
-          className="fixed inset-0 z-50 bg-slate-950/50 backdrop-blur-2xs flex items-center justify-center p-4"
+          className="fixed inset-0 z-50 bg-slate-950/50 flex items-center justify-center p-4"
           onClick={() => !savingForm && setModalOpen(false)}
         >
           <div
@@ -1975,7 +1975,7 @@ export const LembretesView: React.FC<LembretesViewProps> = ({
                         key={p}
                         type="button"
                         onClick={() => setFormPrioridade(p)}
-                        className={`py-2 px-3 rounded-xl border text-xs font-semibold transition-all cursor-pointer text-center ${
+                        className={`py-2 px-3 rounded-xl border text-xs font-semibold transition-colors cursor-pointer text-center ${
                           p === 'baixa'
                             ? selected
                               ? 'border-slate-500 bg-slate-50 text-slate-900 ring-1 ring-slate-300'
@@ -2041,7 +2041,7 @@ export const LembretesView: React.FC<LembretesViewProps> = ({
       {/* Modal de Confirmação de Exclusão */}
       {deleteTarget && (
         <div
-          className="fixed inset-0 z-50 bg-slate-950/50 backdrop-blur-2xs flex items-center justify-center p-4"
+          className="fixed inset-0 z-50 bg-slate-950/50 flex items-center justify-center p-4"
           onClick={() => !deleting && setDeleteTarget(null)}
         >
           <div

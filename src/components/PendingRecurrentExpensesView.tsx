@@ -2182,7 +2182,7 @@ export const PendingRecurrentExpensesView: React.FC<PendingRecurrentExpensesView
                       <button
                         type="button"
                         onClick={() => handleOpenChangeRecorrenciaSingle(item)}
-                        className={`text-[9px] font-bold uppercase tracking-wider px-2 py-0.5 rounded transition-all cursor-pointer inline-flex items-center gap-1 group/rec hover:ring-1 hover:ring-offset-1 ${
+                        className={`text-[9px] font-bold uppercase tracking-wider px-2 py-0.5 rounded transition-colors cursor-pointer inline-flex items-center gap-1 group/rec hover:ring-1 hover:ring-offset-1 ${
                           isFixa
                             ? 'bg-[#8cc63f]/30 text-[#446d14] hover:bg-[#8cc63f]/40 hover:ring-[#8cc63f]'
                             : isSindico

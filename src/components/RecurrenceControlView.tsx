@@ -1299,7 +1299,7 @@ export const RecurrenceControlView: React.FC<RecurrenceControlViewProps> = ({
                 </div>
                 <div className="w-full h-1.5 bg-slate-200/80 rounded-full overflow-hidden">
                   <div
-                    className="h-full bg-blue-600 transition-all duration-150"
+                    className="h-full bg-blue-600 transition-colors duration-150"
                     style={{
                       width: `${Math.min(
                         100,
@@ -1830,7 +1830,7 @@ export const RecurrenceControlView: React.FC<RecurrenceControlViewProps> = ({
       {auditModal.isOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
           <div
-            className="fixed inset-0 bg-slate-950/55 backdrop-blur-2xs"
+            className="fixed inset-0 bg-slate-950/55"
             onClick={closeAuditModal}
           />
           <div
@@ -1978,7 +1978,7 @@ export const RecurrenceControlView: React.FC<RecurrenceControlViewProps> = ({
 
                   <div className="w-full h-2 bg-slate-100 rounded-full overflow-hidden">
                     <div
-                      className="h-full bg-blue-600 transition-all duration-150"
+                      className="h-full bg-blue-600 transition-colors duration-150"
                       style={{
                         width: `${
                           auditModal.progress.total > 0

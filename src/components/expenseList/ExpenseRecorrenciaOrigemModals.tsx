@@ -32,7 +32,7 @@ export const ExpenseRecorrenciaModal: React.FC<ExpenseRecorrenciaModalProps> = R
 
     return (
       <div
-        className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/50 backdrop-blur-xs animate-in fade-in duration-150"
+        className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/50"
         onClick={() => {
           if (!modal.loading) {
             setModal((prev) => ({ ...prev, isOpen: false }));
@@ -107,7 +107,7 @@ export const ExpenseRecorrenciaModal: React.FC<ExpenseRecorrenciaModalProps> = R
                 <button
                   type="button"
                   onClick={() => setModal((prev) => ({ ...prev, novoTipo: 'recorrente_fixa' }))}
-                  className={`p-3 rounded-xl border text-left transition-all cursor-pointer ${
+                  className={`p-3 rounded-xl border text-left transition-colors cursor-pointer ${
                     modal.novoTipo === 'recorrente_fixa'
                       ? 'border-[#8cc63f] bg-[#8cc63f]/10 text-[#3b5e12] ring-2 ring-[#8cc63f]/50'
                       : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
@@ -120,7 +120,7 @@ export const ExpenseRecorrenciaModal: React.FC<ExpenseRecorrenciaModalProps> = R
                 <button
                   type="button"
                   onClick={() => setModal((prev) => ({ ...prev, novoTipo: 'recorrente_variavel' }))}
-                  className={`p-3 rounded-xl border text-left transition-all cursor-pointer ${
+                  className={`p-3 rounded-xl border text-left transition-colors cursor-pointer ${
                     modal.novoTipo === 'recorrente_variavel'
                       ? 'border-amber-500 bg-amber-50 text-amber-900 ring-2 ring-amber-400/50'
                       : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
@@ -133,7 +133,7 @@ export const ExpenseRecorrenciaModal: React.FC<ExpenseRecorrenciaModalProps> = R
                 <button
                   type="button"
                   onClick={() => setModal((prev) => ({ ...prev, novoTipo: 'sindico' }))}
-                  className={`p-3 rounded-xl border text-left transition-all cursor-pointer ${
+                  className={`p-3 rounded-xl border text-left transition-colors cursor-pointer ${
                     modal.novoTipo === 'sindico'
                       ? 'border-purple-500 bg-purple-50 text-purple-900 ring-2 ring-purple-400/50'
                       : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
@@ -146,7 +146,7 @@ export const ExpenseRecorrenciaModal: React.FC<ExpenseRecorrenciaModalProps> = R
                 <button
                   type="button"
                   onClick={() => setModal((prev) => ({ ...prev, novoTipo: 'extraordinaria' }))}
-                  className={`p-3 rounded-xl border text-left transition-all cursor-pointer ${
+                  className={`p-3 rounded-xl border text-left transition-colors cursor-pointer ${
                     modal.novoTipo === 'extraordinaria'
                       ? 'border-slate-600 bg-slate-100 text-slate-900 ring-2 ring-slate-400/50'
                       : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
@@ -231,7 +231,7 @@ export const ExpenseOrigemModal: React.FC<ExpenseOrigemModalProps> = React.memo(
 
     return (
       <div
-        className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/50 backdrop-blur-xs animate-in fade-in duration-150"
+        className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/50"
         onClick={() => {
           if (!modal.loading) {
             setModal((prev) => ({ ...prev, isOpen: false }));
@@ -301,7 +301,7 @@ export const ExpenseOrigemModal: React.FC<ExpenseOrigemModalProps> = React.memo(
                   type="button"
                   disabled={modal.loading}
                   onClick={() => setModal((prev) => ({ ...prev, novaOrigemId: '1', error: null }))}
-                  className={`p-3 rounded-xl border text-left transition-all cursor-pointer disabled:opacity-50 ${
+                  className={`p-3 rounded-xl border text-left transition-colors cursor-pointer disabled:opacity-50 ${
                     modal.novaOrigemId === '1'
                       ? 'border-slate-600 bg-slate-100 text-slate-900 ring-2 ring-slate-400/50'
                       : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
@@ -318,7 +318,7 @@ export const ExpenseOrigemModal: React.FC<ExpenseOrigemModalProps> = React.memo(
                   type="button"
                   disabled={modal.loading}
                   onClick={() => setModal((prev) => ({ ...prev, novaOrigemId: '2', error: null }))}
-                  className={`p-3 rounded-xl border text-left transition-all cursor-pointer disabled:opacity-50 ${
+                  className={`p-3 rounded-xl border text-left transition-colors cursor-pointer disabled:opacity-50 ${
                     modal.novaOrigemId === '2'
                       ? 'border-rose-500 bg-[#FEF2F2] text-[#B91C1C] ring-2 ring-rose-300/60'
                       : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
@@ -335,7 +335,7 @@ export const ExpenseOrigemModal: React.FC<ExpenseOrigemModalProps> = React.memo(
                   type="button"
                   disabled={modal.loading}
                   onClick={() => setModal((prev) => ({ ...prev, novaOrigemId: '3', error: null }))}
-                  className={`p-3 rounded-xl border text-left transition-all cursor-pointer disabled:opacity-50 ${
+                  className={`p-3 rounded-xl border text-left transition-colors cursor-pointer disabled:opacity-50 ${
                     modal.novaOrigemId === '3'
                       ? 'border-purple-500 bg-purple-50 text-purple-800 ring-2 ring-purple-300/60'
                       : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'

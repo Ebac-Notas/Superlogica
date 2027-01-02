@@ -79,7 +79,7 @@ export const ExpenseFilterModal: React.FC<ExpenseFilterModalProps> = React.memo(
 
     return (
       <div
-        className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/50 backdrop-blur-xs animate-in fade-in duration-150"
+        className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/50"
         onClick={onClose}
       >
         <form
@@ -119,7 +119,7 @@ export const ExpenseFilterModal: React.FC<ExpenseFilterModalProps> = React.memo(
                   type="button"
                   onClick={() => setDraftClientScope('atual')}
                   disabled={!lastSpecificCondominio && condominioId === '-1'}
-                  className={`px-3 py-2.5 rounded-xl border text-left transition-all cursor-pointer disabled:opacity-50 ${
+                  className={`px-3 py-2.5 rounded-xl border text-left transition-colors cursor-pointer disabled:opacity-50 ${
                     draftClientScope === 'atual'
                       ? 'border-blue-600 bg-blue-50/70 text-blue-900 ring-1 ring-blue-600/20'
                       : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
@@ -139,7 +139,7 @@ export const ExpenseFilterModal: React.FC<ExpenseFilterModalProps> = React.memo(
                 <button
                   type="button"
                   onClick={() => setDraftClientScope('todos')}
-                  className={`px-3 py-2.5 rounded-xl border text-left transition-all cursor-pointer ${
+                  className={`px-3 py-2.5 rounded-xl border text-left transition-colors cursor-pointer ${
                     draftClientScope === 'todos'
                       ? 'border-blue-600 bg-blue-50/70 text-blue-900 ring-1 ring-blue-600/20'
                       : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'

@@ -352,7 +352,7 @@ export const CondominiosApiTestView: React.FC<CondominiosApiTestViewProps> = ({
               type="button"
               id="btn-load-doc-sample"
               onClick={handleLoadSampleFromDoc}
-              className="px-3 py-2 bg-amber-600 hover:bg-amber-500 text-white rounded-xl font-semibold text-xs transition-all shadow-md flex items-center gap-1.5 cursor-pointer"
+              className="px-3 py-2 bg-amber-600 hover:bg-amber-500 text-white rounded-xl font-semibold text-xs transition-colors shadow-md flex items-center gap-1.5 cursor-pointer"
               title="Carregar exemplo oficial da documentação para testes"
             >
               <Sparkles className="w-4 h-4" />
@@ -364,7 +364,7 @@ export const CondominiosApiTestView: React.FC<CondominiosApiTestViewProps> = ({
               id="btn-execute-api-test"
               onClick={executeApiRequest}
               disabled={loading}
-              className="px-4 py-2 bg-blue-600 hover:bg-blue-500 text-white rounded-xl font-semibold text-xs transition-all shadow-md flex items-center gap-2 cursor-pointer disabled:opacity-50"
+              className="px-4 py-2 bg-blue-600 hover:bg-blue-500 text-white rounded-xl font-semibold text-xs transition-colors shadow-md flex items-center gap-2 cursor-pointer disabled:opacity-50"
             >
               <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin' : ''}`} />
               <span>{loading ? 'Consultando Backend...' : 'Executar Consulta'}</span>
@@ -373,7 +373,7 @@ export const CondominiosApiTestView: React.FC<CondominiosApiTestViewProps> = ({
             <button
               type="button"
               onClick={onBackToApp}
-              className="px-4 py-2 bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 rounded-xl font-semibold text-xs transition-all flex items-center gap-2 cursor-pointer"
+              className="px-4 py-2 bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 rounded-xl font-semibold text-xs transition-colors flex items-center gap-2 cursor-pointer"
             >
               <span>Voltar ao App</span>
               <ArrowRight className="w-4 h-4" />
@@ -823,7 +823,7 @@ export const CondominiosApiTestView: React.FC<CondominiosApiTestViewProps> = ({
                         <button
                           type="button"
                           onClick={() => handleActivateCondominio(item)}
-                          className="px-2.5 py-1.5 bg-blue-50 text-blue-700 hover:bg-blue-600 hover:text-white rounded-lg text-xs font-semibold transition-all inline-flex items-center gap-1 cursor-pointer border border-blue-200/80"
+                          className="px-2.5 py-1.5 bg-blue-50 text-blue-700 hover:bg-blue-600 hover:text-white rounded-lg text-xs font-semibold transition-colors inline-flex items-center gap-1 cursor-pointer border border-blue-200/80"
                         >
                           <span>Usar no App</span>
                           <ArrowRight className="w-3 h-3" />

@@ -798,7 +798,7 @@ export const FgtsBatchImportView: React.FC<FgtsBatchImportViewProps> = ({
             <button
               type="button"
               onClick={handleLoadSample}
-              className="px-3.5 py-2.5 bg-emerald-500/20 hover:bg-emerald-500/30 text-emerald-200 hover:text-white border border-emerald-400/30 rounded-xl text-xs font-bold flex items-center justify-center gap-2 transition-all cursor-pointer shadow-xs"
+              className="px-3.5 py-2.5 bg-emerald-500/20 hover:bg-emerald-500/30 text-emerald-200 hover:text-white border border-emerald-400/30 rounded-xl text-xs font-bold flex items-center justify-center gap-2 transition-colors cursor-pointer shadow-xs"
               title="Carrega o caso de teste do anexo com valor total de R$ 1.852,76"
             >
               <Sparkles className="w-4 h-4 text-emerald-300" />
@@ -808,7 +808,7 @@ export const FgtsBatchImportView: React.FC<FgtsBatchImportViewProps> = ({
             <button
               type="button"
               onClick={() => setShowPasteModal(true)}
-              className="px-3.5 py-2.5 bg-white/10 hover:bg-white/20 text-slate-100 hover:text-white border border-white/20 rounded-xl text-xs font-bold flex items-center justify-center gap-2 transition-all cursor-pointer shadow-xs"
+              className="px-3.5 py-2.5 bg-white/10 hover:bg-white/20 text-slate-100 hover:text-white border border-white/20 rounded-xl text-xs font-bold flex items-center justify-center gap-2 transition-colors cursor-pointer shadow-xs"
               title="Permite colar texto de uma guia PDF ou dados para análise direta"
             >
               <ClipboardList className="w-4 h-4 text-emerald-300" />
@@ -842,7 +842,7 @@ export const FgtsBatchImportView: React.FC<FgtsBatchImportViewProps> = ({
           }
         }}
         onClick={() => fileInputRef.current?.click()}
-        className={`border-2 border-dashed rounded-2xl p-6 sm:p-8 text-center cursor-pointer transition-all ${
+        className={`border-2 border-dashed rounded-2xl p-6 sm:p-8 text-center cursor-pointer transition-colors ${
           dragActive
             ? 'border-emerald-500 bg-emerald-50/50 scale-[1.005]'
             : 'border-slate-300 hover:border-emerald-500 bg-white hover:bg-slate-50/60 shadow-xs'
@@ -889,7 +889,7 @@ export const FgtsBatchImportView: React.FC<FgtsBatchImportViewProps> = ({
             </div>
             <div className="w-full h-2 bg-slate-100 rounded-full overflow-hidden">
               <div
-                className="h-full bg-emerald-600 transition-all duration-200"
+                className="h-full bg-emerald-600 transition-colors duration-200"
                 style={{ width: `${(progress.processados / (progress.total || 1)) * 100}%` }}
               />
             </div>
@@ -1117,7 +1117,7 @@ export const FgtsBatchImportView: React.FC<FgtsBatchImportViewProps> = ({
           </div>
           <div className="h-2 bg-emerald-100 rounded-full overflow-hidden">
             <div
-              className="h-full bg-emerald-600 transition-all duration-200"
+              className="h-full bg-emerald-600 transition-colors duration-200"
               style={{
                 width: `${Math.round((submitProgress.done / Math.max(1, submitProgress.total)) * 100)}%`,
               }}
@@ -1239,7 +1239,7 @@ export const FgtsBatchImportView: React.FC<FgtsBatchImportViewProps> = ({
                 type="button"
                 onClick={handleRequestDirectLaunch}
                 disabled={isSubmitting || selectedReadyGuias.length === 0}
-                className="px-4 py-2 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white rounded-lg text-xs font-bold flex items-center gap-2 shadow-md shadow-emerald-600/20 transition-all cursor-pointer"
+                className="px-4 py-2 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white rounded-lg text-xs font-bold flex items-center gap-2 shadow-md shadow-emerald-600/20 transition-colors cursor-pointer"
                 title="Lança as guias FGTS selecionadas diretamente na API da Superlógica (somente condomínios ativos)"
               >
                 {isSubmitting ? (
@@ -1367,7 +1367,7 @@ export const FgtsBatchImportView: React.FC<FgtsBatchImportViewProps> = ({
               return (
                 <div
                   key={doc.id}
-                  className={`bg-white border rounded-xl overflow-hidden transition-all shadow-2xs ${
+                  className={`bg-white border rounded-xl overflow-hidden transition-colors shadow-2xs ${
                     launchInfo?.status === 'sucesso'
                       ? 'border-emerald-300 bg-emerald-50/20'
                       : isDuplicado
@@ -1720,7 +1720,7 @@ export const FgtsBatchImportView: React.FC<FgtsBatchImportViewProps> = ({
       )}
       {/* Modal para Colar Texto da Guia */}
       {showPasteModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-xs">
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60">
           <div className="bg-white rounded-2xl max-w-2xl w-full p-5 sm:p-6 shadow-2xl border border-slate-200 space-y-4">
             <div className="flex items-center justify-between border-b border-slate-100 pb-3">
               <div className="flex items-center gap-2.5">
@@ -1808,7 +1808,7 @@ Valor Total da Guia a Recolher: R$ 1.852,76`);
 
       {/* Modal de Confirmação de Segurança quando há Duplicidade na Exportação / Envio */}
       {duplicateConfirmAction && (
-        <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4">
+        <div className="fixed inset-0 z-50 bg-slate-900/60 flex items-center justify-center p-4">
           <div className="bg-white rounded-2xl max-w-xl w-full shadow-2xl border border-rose-200 overflow-hidden">
             <div className="px-5 py-4 border-b border-rose-100 bg-rose-50 flex items-center justify-between">
               <div className="flex items-center gap-2.5">

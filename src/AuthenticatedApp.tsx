@@ -39,6 +39,10 @@ import {
 } from './lib/lembretesService';
 import { fetchIsCurrentUserAdmin } from './lib/userProfileService';
 import {
+  ingestDespesasIntoComplementoIndex,
+  clearComplementoHistoryCache,
+} from './lib/complementoHistoryService';
+import {
   readCurrentAppRoute,
   syncBrowserHash,
   isAdminOnlyView,
@@ -595,7 +599,11 @@ export default function AuthenticatedApp({
             : undefined,
         });
         if (reqId === despesasReqIdRef.current && !controller.signal.aborted) {
-          setDespesas(res.despesas || []);
+          const loaded = res.despesas || [];
+          setDespesas(loaded);
+          if (loaded.length > 0) {
+            ingestDespesasIntoComplementoIndex(loaded);
+          }
         }
       } catch {
         // ignore
@@ -763,6 +771,7 @@ export default function AuthenticatedApp({
     setOfficialPendingRecurrentCount(null);
     sessionStorage.removeItem('sl_active_condominio_id');
     clearSuperlogicaCache();
+    clearComplementoHistoryCache();
     await onLogout();
   };
 

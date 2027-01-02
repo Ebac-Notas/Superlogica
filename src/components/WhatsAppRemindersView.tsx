@@ -1071,7 +1071,7 @@ ${autor}`;
               <button
                 type="button"
                 onClick={() => applyDatePreset('proximos_7')}
-                className={`px-3 py-1.5 text-xs font-semibold rounded-lg transition-all cursor-pointer whitespace-nowrap shrink-0 ${
+                className={`px-3 py-1.5 text-xs font-semibold rounded-lg transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
                   datePreset === 'proximos_7'
                     ? 'bg-white text-emerald-700 shadow-xs'
                     : 'text-slate-600 hover:text-slate-900'
@@ -1083,7 +1083,7 @@ ${autor}`;
               <button
                 type="button"
                 onClick={() => applyDatePreset('mes_atual')}
-                className={`px-3 py-1.5 text-xs font-semibold rounded-lg transition-all cursor-pointer whitespace-nowrap shrink-0 ${
+                className={`px-3 py-1.5 text-xs font-semibold rounded-lg transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
                   datePreset === 'mes_atual'
                     ? 'bg-white text-emerald-700 shadow-xs'
                     : 'text-slate-600 hover:text-slate-900'
@@ -1095,7 +1095,7 @@ ${autor}`;
               <button
                 type="button"
                 onClick={() => applyDatePreset('custom')}
-                className={`px-3 py-1.5 text-xs font-semibold rounded-lg transition-all cursor-pointer whitespace-nowrap shrink-0 ${
+                className={`px-3 py-1.5 text-xs font-semibold rounded-lg transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
                   datePreset === 'custom'
                     ? 'bg-white text-slate-900 shadow-xs'
                     : 'text-slate-600 hover:text-slate-900'
@@ -1335,7 +1335,7 @@ ${autor}`;
           {loadProgress && loadProgress.total > 0 && (
             <div className="w-full h-1.5 bg-slate-100 rounded-full overflow-hidden">
               <div
-                className="h-full bg-emerald-600 transition-all duration-150"
+                className="h-full bg-emerald-600 transition-colors duration-150"
                 style={{ width: `${progressPercent}%` }}
               />
             </div>
@@ -1604,7 +1604,7 @@ ${autor}`;
       {confirmBlockTarget && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
           <div
-            className="fixed inset-0 bg-slate-950/50 backdrop-blur-2xs"
+            className="fixed inset-0 bg-slate-950/50"
             onClick={() => !savingBlacklist && setConfirmBlockTarget(null)}
           />
           <div
@@ -1698,7 +1698,7 @@ ${autor}`;
       {isBlacklistModalOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
           <div
-            className="fixed inset-0 bg-slate-950/55 backdrop-blur-2xs"
+            className="fixed inset-0 bg-slate-950/55"
             onClick={() => setIsBlacklistModalOpen(false)}
           />
           <div

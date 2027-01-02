@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo, useRef, useCallback } from 'react';
+import React, { useState, useEffect, useMemo, useRef, useCallback, useDeferredValue } from 'react';
 import { 
   fetchContasAnaliticas, 
   fetchContasBancarias,
@@ -63,6 +63,29 @@ import {
   ComplementoSuggestionItem,
   AccountSuggestionItem,
 } from '../lib/complementoHistoryService';
+
+const EMPTY_COMPLEMENTO_SUGGESTIONS: ComplementoSuggestionItem[] = [];
+
+function syncDropdownScroll(
+  container: HTMLDivElement | null,
+  item: HTMLButtonElement | null,
+  index: number
+): void {
+  if (!container || !item) return;
+  if (index === 0) {
+    container.scrollTop = 0;
+    return;
+  }
+  const itemTop = item.offsetTop;
+  const itemBottom = itemTop + item.offsetHeight;
+  const viewTop = container.scrollTop;
+  const viewBottom = viewTop + container.clientHeight;
+  if (itemTop < viewTop) {
+    container.scrollTop = itemTop;
+  } else if (itemBottom > viewBottom) {
+    container.scrollTop = itemBottom - container.clientHeight;
+  }
+}
 import { 
   CLASSIFICACOES_TRIBUTARIAS, 
   SERVICOS_PRESTADOS, 
@@ -288,9 +311,43 @@ export const ExpenseForm: React.FC<ExpenseFormProps> = ({
   const [globalDespesas, setGlobalDespesas] = useState<DespesaItem[]>([]);
   const [submitting, setSubmitting] = useState<boolean>(false);
   const dropdownRef = useRef<HTMLDivElement>(null);
+  const fornecedorListRef = useRef<HTMLDivElement>(null);
+  const fornecedorItemRefs = useRef<Array<HTMLButtonElement | null>>([]);
+  const recebedorListRef = useRef<HTMLDivElement>(null);
+  const recebedorItemRefs = useRef<Array<HTMLButtonElement | null>>([]);
+  const condominioListRef = useRef<HTMLDivElement>(null);
+  const condominioItemRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const fornecedorInputRef = useRef<HTMLInputElement>(null);
   const skipNextFornecedorFocusDropdownRef = useRef<boolean>(false);
   const searchTimeoutRef = useRef<NodeJS.Timeout | null>(null);
+
+  // Mantém a opção destacada visível ao navegar pelas listas com as setas do teclado
+  useEffect(() => {
+    if (!isFavorecidoDropdownOpen || highlightedFavorecidoIndex < 0) return;
+    syncDropdownScroll(
+      fornecedorListRef.current,
+      fornecedorItemRefs.current[highlightedFavorecidoIndex] ?? null,
+      highlightedFavorecidoIndex
+    );
+  }, [highlightedFavorecidoIndex, isFavorecidoDropdownOpen]);
+
+  useEffect(() => {
+    if (!isReembolso || !isRecebedorDropdownOpen || highlightedRecebedorIndex < 0) return;
+    syncDropdownScroll(
+      recebedorListRef.current,
+      recebedorItemRefs.current[highlightedRecebedorIndex] ?? null,
+      highlightedRecebedorIndex
+    );
+  }, [highlightedRecebedorIndex, isRecebedorDropdownOpen, isReembolso]);
+
+  useEffect(() => {
+    if (!isCondominioDropdownOpen || condominioHighlightedIndex < 0) return;
+    syncDropdownScroll(
+      condominioListRef.current,
+      condominioItemRefs.current[condominioHighlightedIndex] ?? null,
+      condominioHighlightedIndex
+    );
+  }, [condominioHighlightedIndex, isCondominioDropdownOpen]);
 
   // Ao abrir o formulário de despesa única, posiciona o cursor no campo Fornecedor (apenas na abertura inicial)
   useEffect(() => {
@@ -866,15 +923,24 @@ export const ExpenseForm: React.FC<ExpenseFormProps> = ({
     return [...historySuggestions, ...extraFromCadastro].slice(0, 8);
   }, [hasSelectedSupplier, selectedFavorecido, fornecedor, activeCondominioId, complementoIndexVersion]);
 
+  const apropriacaoContasKey = useMemo(() => {
+    const uniqueContas = Array.from(
+      new Set(
+        apropriacoes
+          .map((ap) => String(ap.contaId || '').trim())
+          .filter((code): code is string => code.length > 0)
+      )
+    ).sort();
+    return uniqueContas.join('|');
+  }, [apropriacoes]);
+
   const complementoSuggestionsByAccount = useMemo(() => {
-    // Dependência explícita na versão do índice para reagir ao carregamento em 2º plano e novos lançamentos
+    // Dependência apenas nas contas selecionadas, condomínio ativo e versão do índice
+    // (digitar no Complemento ou Valor nunca mais dispara recálculo das sugestões)
     void complementoIndexVersion;
     const map = new Map<string, ComplementoSuggestionItem[]>();
-    const uniqueContas = new Set<string>(
-      apropriacoes
-        .map((ap) => String(ap.contaId || '').trim())
-        .filter((code): code is string => code.length > 0)
-    );
+    if (!apropriacaoContasKey) return map;
+    const uniqueContas = apropriacaoContasKey.split('|');
     uniqueContas.forEach((contaCode) => {
       map.set(
         contaCode,
@@ -886,7 +952,7 @@ export const ExpenseForm: React.FC<ExpenseFormProps> = ({
       );
     });
     return map;
-  }, [apropriacoes, activeCondominioId, complementoIndexVersion]);
+  }, [apropriacaoContasKey, activeCondominioId, complementoIndexVersion]);
 
   const isComplementoSyncing = useMemo(() => {
     void complementoIndexVersion;
@@ -985,14 +1051,29 @@ export const ExpenseForm: React.FC<ExpenseFormProps> = ({
 
   const hasDuplicidade = matchingDespesasDuplicadas.length > 0;
 
+  const deferredCondominioSearch = useDeferredValue(condominioSearch);
+  const deferredFornecedorSearch = useDeferredValue(fornecedor);
+  const deferredFavorecidoSearch = useDeferredValue(favorecidoNome);
+  const [condominioVisibleLimit, setCondominioVisibleLimit] = useState(60);
+
   // Filtered condominiums for the Condominio combobox com priorização de código exato (3 dígitos)
   const filteredCondominios = useMemo(() => {
-    return filterAndSortCondominios(condominios, condominioSearch);
-  }, [condominios, condominioSearch]);
+    if (!isCondominioDropdownOpen) return [];
+    return filterAndSortCondominios(condominios, deferredCondominioSearch);
+  }, [isCondominioDropdownOpen, condominios, deferredCondominioSearch]);
+
+  const visibleFilteredCondominios = useMemo(
+    () =>
+      filteredCondominios.length > condominioVisibleLimit
+        ? filteredCondominios.slice(0, condominioVisibleLimit)
+        : filteredCondominios,
+    [filteredCondominios, condominioVisibleLimit]
+  );
 
   useEffect(() => {
     setCondominioHighlightedIndex(0);
-  }, [condominioSearch, isCondominioDropdownOpen]);
+    setCondominioVisibleLimit(60);
+  }, [deferredCondominioSearch, isCondominioDropdownOpen]);
 
   // Close Condominio dropdown on outside click
   useEffect(() => {
@@ -1298,32 +1379,61 @@ export const ExpenseForm: React.FC<ExpenseFormProps> = ({
     };
   }, [fornecedor, selectedFavorecido, handleLiveSupplierSearch]);
 
+  // Pré-índice em memória do catálogo de favorecidos (calculado 1x quando o catálogo muda, evitando regex/NFD a cada tecla)
+  const indexedFavorecidos = useMemo(() => {
+    return favorecidos.map((f) => ({
+      item: f,
+      normNome: normalizeSearchText(f.nome),
+      normFantasia: f.fantasia ? normalizeSearchText(f.fantasia) : '',
+      docDigits: f.cpfCnpj ? f.cpfCnpj.replace(/\D/g, '') : '',
+      pixDigits: f.chavePix ? f.chavePix.replace(/\D/g, '') : '',
+    }));
+  }, [favorecidos]);
+
+  const filterIndexedFavorecidos = useCallback(
+    (rawTerm: string, limit = 20): FavorecidoItem[] => {
+      const trimmed = rawTerm.trim();
+      if (!trimmed) return favorecidos.slice(0, limit);
+      const q = normalizeSearchText(trimmed);
+      const qNum = trimmed.replace(/\D/g, '');
+
+      if (qNum.length > 0) {
+        const b0: FavorecidoItem[] = [];
+        const b1: FavorecidoItem[] = [];
+        const b2: FavorecidoItem[] = [];
+        for (let i = 0; i < indexedFavorecidos.length; i++) {
+          const entry = indexedFavorecidos[i];
+          const docStarts = entry.docDigits.startsWith(qNum);
+          const docInc = docStarts || entry.docDigits.includes(qNum);
+          const matched =
+            docInc ||
+            (q !== '' && (entry.normNome.includes(q) || entry.normFantasia.includes(q))) ||
+            entry.pixDigits.includes(qNum);
+          if (!matched) continue;
+          if (docStarts) b0.push(entry.item);
+          else if (docInc) b1.push(entry.item);
+          else b2.push(entry.item);
+        }
+        return [...b0, ...b1, ...b2].slice(0, limit);
+      }
+
+      const out: FavorecidoItem[] = [];
+      for (let i = 0; i < indexedFavorecidos.length; i++) {
+        const entry = indexedFavorecidos[i];
+        if (entry.normNome.includes(q) || entry.normFantasia.includes(q)) {
+          out.push(entry.item);
+          if (out.length >= limit) break;
+        }
+      }
+      return out;
+    },
+    [favorecidos, indexedFavorecidos]
+  );
+
   const matchingFavorecidos = useMemo(() => {
-    if (!fornecedor.trim()) return favorecidos.slice(0, 20);
-    const q = normalizeSearchText(fornecedor);
-    const qNum = fornecedor.replace(/\D/g, '');
-    const filtered = favorecidos.filter((f) => {
-      const nomeMatch = q !== '' && normalizeSearchText(f.nome).includes(q);
-      const cnpjMatch = qNum.length > 0 && f.cpfCnpj ? f.cpfCnpj.replace(/\D/g, '').includes(qNum) : false;
-      const fantasiaMatch = q !== '' && f.fantasia ? normalizeSearchText(f.fantasia).includes(q) : false;
-      const pixMatch =
-        qNum.length > 0 && f.chavePix ? f.chavePix.replace(/\D/g, '').includes(qNum) : false;
-      return nomeMatch || cnpjMatch || fantasiaMatch || pixMatch;
-    });
-
-    if (qNum.length > 0) {
-      filtered.sort((a, b) => {
-        const aDoc = (a.cpfCnpj || '').replace(/\D/g, '');
-        const bDoc = (b.cpfCnpj || '').replace(/\D/g, '');
-        const aRank = aDoc.startsWith(qNum) ? 0 : aDoc.includes(qNum) ? 1 : 2;
-        const bRank = bDoc.startsWith(qNum) ? 0 : bDoc.includes(qNum) ? 1 : 2;
-        if (aRank !== bRank) return aRank - bRank;
-        return a.nome.localeCompare(b.nome);
-      });
-    }
-
-    return filtered.slice(0, 20);
-  }, [favorecidos, fornecedor]);
+    if (!isFavorecidoDropdownOpen) return [];
+    return filterIndexedFavorecidos(deferredFornecedorSearch, 20);
+  }, [isFavorecidoDropdownOpen, deferredFornecedorSearch, filterIndexedFavorecidos]);
 
   useEffect(() => {
     setHighlightedFavorecidoIndex(0);
@@ -1466,32 +1576,9 @@ export const ExpenseForm: React.FC<ExpenseFormProps> = ({
   }, [isReembolso, favorecidoNome, selectedRecebedor, handleLiveRecebedorSearch]);
 
   const matchingRecebedores = useMemo(() => {
-    if (!isReembolso) return [];
-    if (!favorecidoNome.trim()) return favorecidos.slice(0, 20);
-    const q = normalizeSearchText(favorecidoNome);
-    const qNum = favorecidoNome.replace(/\D/g, '');
-    const filtered = favorecidos.filter((f) => {
-      const nomeMatch = q !== '' && normalizeSearchText(f.nome).includes(q);
-      const cnpjMatch = qNum.length > 0 && f.cpfCnpj ? f.cpfCnpj.replace(/\D/g, '').includes(qNum) : false;
-      const fantasiaMatch = q !== '' && f.fantasia ? normalizeSearchText(f.fantasia).includes(q) : false;
-      const pixMatch =
-        qNum.length > 0 && f.chavePix ? f.chavePix.replace(/\D/g, '').includes(qNum) : false;
-      return nomeMatch || cnpjMatch || fantasiaMatch || pixMatch;
-    });
-
-    if (qNum.length > 0) {
-      filtered.sort((a, b) => {
-        const aDoc = (a.cpfCnpj || '').replace(/\D/g, '');
-        const bDoc = (b.cpfCnpj || '').replace(/\D/g, '');
-        const aRank = aDoc.startsWith(qNum) ? 0 : aDoc.includes(qNum) ? 1 : 2;
-        const bRank = bDoc.startsWith(qNum) ? 0 : bDoc.includes(qNum) ? 1 : 2;
-        if (aRank !== bRank) return aRank - bRank;
-        return a.nome.localeCompare(b.nome);
-      });
-    }
-
-    return filtered.slice(0, 20);
-  }, [isReembolso, favorecidos, favorecidoNome]);
+    if (!isReembolso || !isRecebedorDropdownOpen) return [];
+    return filterIndexedFavorecidos(deferredFavorecidoSearch, 20);
+  }, [isReembolso, isRecebedorDropdownOpen, deferredFavorecidoSearch, filterIndexedFavorecidos]);
 
   useEffect(() => {
     setHighlightedRecebedorIndex(0);
@@ -2926,7 +3013,7 @@ export const ExpenseForm: React.FC<ExpenseFormProps> = ({
 
                 {/* Dropdown de Seleção de Condomínio */}
                 {isCondominioDropdownOpen && (
-                  <div className="absolute z-50 w-full mt-1 bg-white border border-slate-200 rounded-xl shadow-xl max-h-72 flex flex-col overflow-hidden animate-in fade-in zoom-in-95 duration-100">
+                  <div className="absolute z-50 w-full mt-1 bg-white border border-slate-200 rounded-xl shadow-lg max-h-72 flex flex-col overflow-hidden">
                     <div className="p-2 border-b border-slate-100 bg-slate-50 flex items-center gap-2">
                       <Search className="w-3.5 h-3.5 text-slate-400 shrink-0" />
                       <input
@@ -2937,16 +3024,24 @@ export const ExpenseForm: React.FC<ExpenseFormProps> = ({
                           if (e.key === 'ArrowDown') {
                             e.preventDefault();
                             if (filteredCondominios.length > 0) {
-                              setCondominioHighlightedIndex((prev) =>
-                                (prev + 1) % filteredCondominios.length
-                              );
+                              setCondominioHighlightedIndex((prev) => {
+                                const next = (prev + 1) % filteredCondominios.length;
+                                if (next >= condominioVisibleLimit) {
+                                  setCondominioVisibleLimit((lim) => Math.max(lim, next + 40));
+                                }
+                                return next;
+                              });
                             }
                           } else if (e.key === 'ArrowUp') {
                             e.preventDefault();
                             if (filteredCondominios.length > 0) {
-                              setCondominioHighlightedIndex((prev) =>
-                                (prev - 1 + filteredCondominios.length) % filteredCondominios.length
-                              );
+                              setCondominioHighlightedIndex((prev) => {
+                                const next = (prev - 1 + filteredCondominios.length) % filteredCondominios.length;
+                                if (next >= condominioVisibleLimit) {
+                                  setCondominioVisibleLimit(filteredCondominios.length);
+                                }
+                                return next;
+                              });
                             }
                           } else if (e.key === 'Enter') {
                             e.preventDefault();
@@ -2987,18 +3082,33 @@ export const ExpenseForm: React.FC<ExpenseFormProps> = ({
                       )}
                     </div>
 
-                    <div className="overflow-y-auto flex-1 divide-y divide-slate-50">
+                    <div
+                      ref={condominioListRef}
+                      onScroll={(e) => {
+                        const el = e.currentTarget;
+                        if (
+                          condominioVisibleLimit < filteredCondominios.length &&
+                          el.scrollTop + el.clientHeight >= el.scrollHeight - 140
+                        ) {
+                          setCondominioVisibleLimit((prev) => prev + 60);
+                        }
+                      }}
+                      className="relative overflow-y-auto flex-1 divide-y divide-slate-50"
+                    >
                       {filteredCondominios.length === 0 ? (
                         <div className="p-4 text-center text-xs text-slate-400">
                           Nenhum condomínio encontrado.
                         </div>
                       ) : (
-                        filteredCondominios.map((c, index) => {
+                        visibleFilteredCondominios.map((c, index) => {
                           const isSelected = c.id === activeCondominioId;
                           const isHighlighted = index === condominioHighlightedIndex;
                           return (
                             <button
                               key={c.id}
+                              ref={(el) => {
+                                condominioItemRefs.current[index] = el;
+                              }}
                               type="button"
                               tabIndex={-1}
                               onClick={() => {
@@ -3008,13 +3118,12 @@ export const ExpenseForm: React.FC<ExpenseFormProps> = ({
                                 setIsCondominioDropdownOpen(false);
                                 setCondominioSearch('');
                               }}
-                              onMouseEnter={() => setCondominioHighlightedIndex(index)}
-                              className={`w-full px-3.5 py-2.5 text-left text-xs flex items-center justify-between transition-colors cursor-pointer ${
+                              className={`w-full px-3.5 py-2.5 text-left text-xs flex items-center justify-between cursor-pointer ${
                                 isSelected
                                   ? 'bg-blue-50 text-blue-900 font-semibold'
                                   : isHighlighted
                                   ? 'bg-blue-50/70 text-blue-900'
-                                  : 'hover:bg-slate-50 text-slate-700'
+                                  : 'hover:bg-blue-50/50 text-slate-700'
                               }`}
                             >
                               <div className="min-w-0 pr-2">
@@ -3149,7 +3258,7 @@ export const ExpenseForm: React.FC<ExpenseFormProps> = ({
                     }}
                     placeholder="Digite o nome, CPF ou CNPJ do fornecedor..."
                     required
-                    className="w-full px-3 py-2 pr-16 text-xs sm:text-sm border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500 transition-all text-slate-800"
+                    className="w-full px-3 py-2 pr-16 text-xs sm:text-sm border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500 text-slate-800"
                   />
                   <div className="absolute right-2 flex items-center gap-1">
                     {loadingFornecedores && (
@@ -3160,13 +3269,16 @@ export const ExpenseForm: React.FC<ExpenseFormProps> = ({
                       tabIndex={-1}
                       onClick={() => {
                         const detectedDoc = extractCompleteCpfCnpj(fornecedor);
-                        if (detectedDoc && !selectedFavorecido && matchingFavorecidos.length === 0) {
+                        const hasMatch = detectedDoc
+                          ? indexedFavorecidos.some((e) => e.docDigits === detectedDoc.digits)
+                          : false;
+                        if (detectedDoc && !selectedFavorecido && !hasMatch) {
                           openFavorecidosModalDirect(true, detectedDoc.formatted);
                         } else {
                           openFavorecidosModalDirect(false, '');
                         }
                       }}
-                      className="p-1.5 text-slate-400 hover:text-blue-600 hover:bg-slate-100 rounded-md transition-colors cursor-pointer"
+                      className="p-1.5 text-slate-400 hover:text-blue-600 hover:bg-slate-100 rounded-md cursor-pointer"
                       title="Pesquisar ou cadastrar fornecedor"
                     >
                       <Users className="w-4 h-4" />
@@ -3176,18 +3288,23 @@ export const ExpenseForm: React.FC<ExpenseFormProps> = ({
 
                 {/* Favorecidos Auto-suggest list */}
                 {isFavorecidoDropdownOpen && (
-                  <div className="absolute z-40 w-full mt-1 bg-white border border-slate-200 rounded-xl shadow-xl max-h-60 overflow-y-auto py-1">
+                  <div
+                    ref={fornecedorListRef}
+                    className="absolute z-40 w-full mt-1 bg-white border border-slate-200 rounded-xl shadow-lg max-h-60 overflow-y-auto py-1"
+                  >
                     {matchingFavorecidos.length > 0 ? (
                       matchingFavorecidos.map((fav, index) => {
                         const isHighlighted = index === highlightedFavorecidoIndex;
                         return (
                           <button
                             key={fav.id || fav.cpfCnpj || fav.nome}
+                            ref={(el) => {
+                              fornecedorItemRefs.current[index] = el;
+                            }}
                             type="button"
                             onClick={() => handleSelectFavorecido(fav)}
-                            onMouseEnter={() => setHighlightedFavorecidoIndex(index)}
-                            className={`w-full px-3.5 py-2 text-left transition-colors flex items-center justify-between text-xs border-b border-slate-50 last:border-0 cursor-pointer ${
-                              isHighlighted ? 'bg-blue-50 text-blue-900 font-medium' : 'hover:bg-slate-50 text-slate-800'
+                            className={`w-full px-3.5 py-2 text-left flex items-center justify-between text-xs border-b border-slate-50 last:border-0 cursor-pointer ${
+                              isHighlighted ? 'bg-blue-50 text-blue-900 font-medium' : 'hover:bg-blue-50/50 text-slate-800'
                             }`}
                           >
                             <div className="min-w-0 pr-2">
@@ -3343,7 +3460,7 @@ export const ExpenseForm: React.FC<ExpenseFormProps> = ({
                   }
                   className={
                     isReembolso
-                      ? 'w-full px-3 py-2 pr-16 text-xs sm:text-sm border border-amber-400 rounded-lg bg-white text-slate-800 focus:outline-none focus:ring-2 focus:ring-blue-500 transition-all'
+                      ? 'w-full px-3 py-2 pr-16 text-xs sm:text-sm border border-amber-400 rounded-lg bg-white text-slate-800 focus:outline-none focus:ring-2 focus:ring-blue-500'
                       : 'w-full px-3 py-2 pr-10 text-xs sm:text-sm border border-slate-300 rounded-lg bg-slate-50/80 text-slate-700 cursor-default select-none focus:outline-none'
                   }
                 />
@@ -3357,13 +3474,16 @@ export const ExpenseForm: React.FC<ExpenseFormProps> = ({
                       tabIndex={-1}
                       onClick={() => {
                         const detectedDoc = extractCompleteCpfCnpj(favorecidoNome);
-                        if (detectedDoc && !selectedRecebedor && matchingRecebedores.length === 0) {
+                        const hasMatch = detectedDoc
+                          ? indexedFavorecidos.some((e) => e.docDigits === detectedDoc.digits)
+                          : false;
+                        if (detectedDoc && !selectedRecebedor && !hasMatch) {
                           openFavorecidosModalDirect(true, detectedDoc.formatted, 'favorecido');
                         } else {
                           openFavorecidosModalDirect(false, '', 'favorecido');
                         }
                       }}
-                      className="p-1.5 text-slate-400 hover:text-blue-600 hover:bg-slate-100 rounded-md transition-colors cursor-pointer"
+                      className="p-1.5 text-slate-400 hover:text-blue-600 hover:bg-slate-100 rounded-md cursor-pointer"
                       title="Pesquisar ou cadastrar favorecido"
                     >
                       <Users className="w-4 h-4" />
@@ -3378,18 +3498,23 @@ export const ExpenseForm: React.FC<ExpenseFormProps> = ({
 
               {/* Favorecido Auto-suggest list (apenas quando "É reembolso" está marcado) */}
               {isReembolso && isRecebedorDropdownOpen && (
-                <div className="absolute z-40 w-full mt-1 bg-white border border-slate-200 rounded-xl shadow-xl max-h-60 overflow-y-auto py-1">
+                <div
+                  ref={recebedorListRef}
+                  className="absolute z-40 w-full mt-1 bg-white border border-slate-200 rounded-xl shadow-lg max-h-60 overflow-y-auto py-1"
+                >
                   {matchingRecebedores.length > 0 ? (
                     matchingRecebedores.map((fav, index) => {
                       const isHighlighted = index === highlightedRecebedorIndex;
                       return (
                         <button
                           key={fav.id || fav.cpfCnpj || fav.nome}
+                          ref={(el) => {
+                            recebedorItemRefs.current[index] = el;
+                          }}
                           type="button"
                           onClick={() => handleSelectRecebedor(fav)}
-                          onMouseEnter={() => setHighlightedRecebedorIndex(index)}
-                          className={`w-full px-3.5 py-2 text-left transition-colors flex items-center justify-between text-xs border-b border-slate-50 last:border-0 cursor-pointer ${
-                            isHighlighted ? 'bg-blue-50 text-blue-900 font-medium' : 'hover:bg-slate-50 text-slate-800'
+                          className={`w-full px-3.5 py-2 text-left flex items-center justify-between text-xs border-b border-slate-50 last:border-0 cursor-pointer ${
+                            isHighlighted ? 'bg-blue-50 text-blue-900 font-medium' : 'hover:bg-blue-50/50 text-slate-800'
                           }`}
                         >
                           <div className="min-w-0 pr-2">
@@ -3661,8 +3786,9 @@ export const ExpenseForm: React.FC<ExpenseFormProps> = ({
                         onChange={(val) => handleUpdateApropriacao(row.id, 'complemento', val)}
                         suggestions={
                           row.contaId
-                            ? complementoSuggestionsByAccount.get(row.contaId.trim()) || []
-                            : []
+                            ? complementoSuggestionsByAccount.get(row.contaId.trim()) ||
+                              EMPTY_COMPLEMENTO_SUGGESTIONS
+                            : EMPTY_COMPLEMENTO_SUGGESTIONS
                         }
                         loading={Boolean(row.contaId?.trim()) && isComplementoSyncing}
                         placeholder="Complemento"
@@ -3944,7 +4070,7 @@ export const ExpenseForm: React.FC<ExpenseFormProps> = ({
                 <button
                   type="submit"
                   disabled={submitting || checkingSimilarRecurrent}
-                  className="px-6 py-2.5 bg-blue-600 hover:bg-blue-700 disabled:bg-blue-400 text-white rounded-lg text-xs sm:text-sm font-semibold flex items-center justify-center gap-2 shadow-sm transition-all cursor-pointer disabled:cursor-not-allowed"
+                  className="px-6 py-2.5 bg-blue-600 hover:bg-blue-700 disabled:bg-blue-400 text-white rounded-lg text-xs sm:text-sm font-semibold flex items-center justify-center gap-2 shadow-sm transition-colors cursor-pointer disabled:cursor-not-allowed"
                 >
                   {submitting || checkingSimilarRecurrent ? (
                     <>

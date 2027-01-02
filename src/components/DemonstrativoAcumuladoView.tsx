@@ -266,7 +266,7 @@ const MaskedMonthInput: React.FC<MaskedMonthInputProps> = ({
         disabled={disabled}
         autoComplete="off"
         aria-label={ariaLabel}
-        className="w-full px-3 py-2 pr-9 text-xs sm:text-sm border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500 transition-all text-slate-800 bg-white tabular-nums disabled:opacity-60"
+        className="w-full px-3 py-2 pr-9 text-xs sm:text-sm border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500 transition-colors text-slate-800 bg-white tabular-nums disabled:opacity-60"
       />
 
       <div className="absolute right-2 flex items-center justify-center">
@@ -937,7 +937,7 @@ export const DemonstrativoAcumuladoView: React.FC<DemonstrativoAcumuladoViewProp
             </div>
             <div className="w-full h-1.5 bg-slate-200 rounded-full overflow-hidden">
               <div
-                className="h-full bg-blue-600 transition-all duration-300"
+                className="h-full bg-blue-600 transition-colors duration-300"
                 style={{ width: `${progressPct}%` }}
               />
             </div>

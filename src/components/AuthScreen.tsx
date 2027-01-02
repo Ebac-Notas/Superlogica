@@ -513,7 +513,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
 
       {/* Card clean de autenticação */}
       <div className="relative z-10 w-full max-w-sm">
-        <div className="bg-white/90 backdrop-blur-md border border-slate-200/80 rounded-2xl shadow-[0_24px_48px_-24px_rgba(15,23,42,0.16)] p-8">
+        <div className="bg-white border border-slate-200/80 rounded-2xl shadow-[0_24px_48px_-24px_rgba(15,23,42,0.16)] p-8">
           <div className="w-10 h-1 rounded-full bg-slate-900 mx-auto mb-5" />
           <h1 className="text-xl font-bold tracking-tight text-slate-900 text-center">
             EBAC - Superlógica

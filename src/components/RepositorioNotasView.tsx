@@ -1378,7 +1378,7 @@ export const RepositorioNotasView: React.FC<RepositorioNotasViewProps> = ({
               setIsImportOpen(false);
             }
           }}
-          className="fixed inset-0 z-50 bg-slate-950/50 backdrop-blur-2xs flex items-center justify-center p-4"
+          className="fixed inset-0 z-50 bg-slate-950/50 flex items-center justify-center p-4"
         >
           <div className="bg-white border border-slate-200 rounded-xl shadow-2xl w-full max-w-2xl max-h-[88vh] flex flex-col overflow-hidden">
             {/* Cabeçalho do Modal */}
@@ -1712,7 +1712,7 @@ export const RepositorioNotasView: React.FC<RepositorioNotasViewProps> = ({
               handleClosePreview();
             }
           }}
-          className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-2xs flex items-center justify-center p-3 sm:p-5"
+          className="fixed inset-0 z-50 bg-slate-950/60 flex items-center justify-center p-3 sm:p-5"
         >
           <div className="bg-white border border-slate-200 rounded-xl shadow-2xl w-full max-w-5xl h-[90vh] flex flex-col overflow-hidden">
             {/* Cabeçalho */}

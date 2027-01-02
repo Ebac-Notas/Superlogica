@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo, useRef } from 'react';
+import React, { useState, useEffect, useMemo, useRef, useDeferredValue } from 'react';
 import {
   DespesaItem,
   DespesaParcelaResumo,
@@ -619,31 +619,57 @@ export const EditExpenseModal: React.FC<EditExpenseModalProps> = ({
     return () => document.removeEventListener('mousedown', handleClickOutside);
   }, []);
 
+  const deferredFornecedor = useDeferredValue(fornecedor);
+
+  const indexedFavorecidos = useMemo(() => {
+    return favorecidos.map((f) => ({
+      item: f,
+      lowerNome: (f.nome || '').toLowerCase(),
+      lowerFantasia: (f.fantasia || '').toLowerCase(),
+      docDigits: f.cpfCnpj ? f.cpfCnpj.replace(/\D/g, '') : '',
+      lowerPix: (f.chavePix || '').toLowerCase(),
+      pixDigits: f.chavePix ? f.chavePix.replace(/\D/g, '') : '',
+    }));
+  }, [favorecidos]);
+
   const matchingFavorecidos = useMemo(() => {
-    const term = (fornecedor || '').trim();
+    if (!isFavorecidoDropdownOpen) return [];
+    const term = (deferredFornecedor || '').trim();
     if (!term) return favorecidos.slice(0, 15);
     const q = term.toLowerCase();
     const qNum = term.replace(/\D/g, '');
-    const filtered = favorecidos.filter(
-      (f) =>
-        f.nome.toLowerCase().includes(q) ||
-        (f.fantasia && f.fantasia.toLowerCase().includes(q)) ||
-        (qNum.length > 0 && f.cpfCnpj && f.cpfCnpj.replace(/\D/g, '').includes(qNum)) ||
-        (f.chavePix && f.chavePix.toLowerCase().includes(q)) ||
-        (qNum.length > 0 && f.chavePix && f.chavePix.replace(/\D/g, '').includes(qNum))
-    );
     if (qNum.length > 0) {
-      filtered.sort((a, b) => {
-        const aDoc = (a.cpfCnpj || '').replace(/\D/g, '');
-        const bDoc = (b.cpfCnpj || '').replace(/\D/g, '');
-        const aRank = aDoc.startsWith(qNum) ? 0 : aDoc.includes(qNum) ? 1 : 2;
-        const bRank = bDoc.startsWith(qNum) ? 0 : bDoc.includes(qNum) ? 1 : 2;
-        if (aRank !== bRank) return aRank - bRank;
-        return a.nome.localeCompare(b.nome);
-      });
+      const b0: FavorecidoItem[] = [];
+      const b1: FavorecidoItem[] = [];
+      const b2: FavorecidoItem[] = [];
+      for (let i = 0; i < indexedFavorecidos.length; i++) {
+        const e = indexedFavorecidos[i];
+        const docStarts = e.docDigits.startsWith(qNum);
+        const docInc = docStarts || e.docDigits.includes(qNum);
+        const matched =
+          docInc ||
+          e.lowerNome.includes(q) ||
+          e.lowerFantasia.includes(q) ||
+          e.lowerPix.includes(q) ||
+          e.pixDigits.includes(qNum);
+        if (!matched) continue;
+        if (docStarts) b0.push(e.item);
+        else if (docInc) b1.push(e.item);
+        else b2.push(e.item);
+      }
+      return [...b0, ...b1, ...b2].slice(0, 15);
     }
-    return filtered.slice(0, 15);
-  }, [favorecidos, fornecedor]);
+
+    const out: FavorecidoItem[] = [];
+    for (let i = 0; i < indexedFavorecidos.length; i++) {
+      const e = indexedFavorecidos[i];
+      if (e.lowerNome.includes(q) || e.lowerFantasia.includes(q) || e.lowerPix.includes(q)) {
+        out.push(e.item);
+        if (out.length >= 15) break;
+      }
+    }
+    return out;
+  }, [isFavorecidoDropdownOpen, deferredFornecedor, favorecidos, indexedFavorecidos]);
 
   const handleSelectFavorecido = (fav: FavorecidoItem) => {
     setFornecedor(fav.nome);
@@ -1105,7 +1131,7 @@ export const EditExpenseModal: React.FC<EditExpenseModalProps> = ({
     !idContaBancaria || contasBancarias.some((cb) => cb.id === idContaBancaria);
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-sm animate-in fade-in duration-150">
+    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60">
       <div className="bg-white w-full max-w-3xl rounded-2xl shadow-2xl border border-slate-200 overflow-hidden flex flex-col max-h-[90vh]">
         {/* Modal Header */}
         <div className="px-6 py-4 border-b border-slate-200 flex items-start justify-between gap-4 bg-slate-50">
@@ -1777,7 +1803,7 @@ export const EditExpenseModal: React.FC<EditExpenseModalProps> = ({
                         return (
                           <div
                             key={row.id}
-                            className={`p-2.5 border rounded-xl space-y-2 transition-all ${
+                            className={`p-2.5 border rounded-xl space-y-2 transition-colors ${
                               isHighlighted
                                 ? 'bg-indigo-50/40 border-indigo-400 ring-2 ring-indigo-300/70'
                                 : row.existingIdDespesa

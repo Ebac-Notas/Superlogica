@@ -1,4 +1,4 @@
-import React, { useState, useMemo, useEffect, useRef, useCallback } from 'react';
+import React, { useState, useMemo, useEffect, useRef, useCallback, useDeferredValue } from 'react';
 import { CondominioItem, ContaBancariaItem } from '../types';
 import { fetchContasBancarias } from '../lib/superlogica';
 import {
@@ -51,7 +51,9 @@ const formatSaldoBRL = (val: number) =>
     Number.isFinite(val) ? val : 0
   );
 
-export const CondominioHeader: React.FC<CondominioHeaderProps> = ({
+const INITIAL_HEADER_CONDO_LIMIT = 60;
+
+export const CondominioHeader: React.FC<CondominioHeaderProps> = React.memo(({
   condominios,
   selectedId,
   sessionToken,
@@ -63,7 +65,9 @@ export const CondominioHeader: React.FC<CondominioHeaderProps> = ({
 }) => {
   const [isOpen, setIsOpen] = useState(false);
   const [search, setSearch] = useState('');
+  const deferredSearch = useDeferredValue(search);
   const [highlightedIndex, setHighlightedIndex] = useState(0);
+  const [visibleLimit, setVisibleLimit] = useState(INITIAL_HEADER_CONDO_LIMIT);
   const searchInputRef = useRef<HTMLInputElement>(null);
   const listContainerRef = useRef<HTMLDivElement>(null);
 
@@ -162,30 +166,38 @@ export const CondominioHeader: React.FC<CondominioHeaderProps> = ({
   );
 
   const filtered = useMemo(() => {
-    return filterAndSortCondominios(safeCondominios, search);
-  }, [safeCondominios, search]);
+    if (!isOpen) return [];
+    return filterAndSortCondominios(safeCondominios, deferredSearch);
+  }, [isOpen, safeCondominios, deferredSearch]);
+
+  const visibleFiltered = useMemo(
+    () => (filtered.length > visibleLimit ? filtered.slice(0, visibleLimit) : filtered),
+    [filtered, visibleLimit]
+  );
 
   useEffect(() => {
     setHighlightedIndex(0);
-  }, [search, isOpen]);
+    setVisibleLimit(INITIAL_HEADER_CONDO_LIMIT);
+  }, [deferredSearch, isOpen]);
 
   useEffect(() => {
     if (isOpen) {
       setTimeout(() => {
         searchInputRef.current?.focus();
-      }, 50);
+      }, 30);
     }
   }, [isOpen]);
 
   // Scroll active item into view
   useEffect(() => {
+    if (!isOpen) return;
     if (listContainerRef.current) {
       const activeEl = listContainerRef.current.children[highlightedIndex] as HTMLElement;
       if (activeEl) {
         activeEl.scrollIntoView({ block: 'nearest' });
       }
     }
-  }, [highlightedIndex]);
+  }, [highlightedIndex, isOpen]);
 
   const handleSelectCondominio = (id: string) => {
     onSelect(id);
@@ -198,10 +210,22 @@ export const CondominioHeader: React.FC<CondominioHeaderProps> = ({
 
     if (e.key === 'ArrowDown') {
       e.preventDefault();
-      setHighlightedIndex((prev) => (prev + 1) % filtered.length);
+      setHighlightedIndex((prev) => {
+        const next = (prev + 1) % filtered.length;
+        if (next >= visibleLimit) {
+          setVisibleLimit((lim) => Math.max(lim, next + 40));
+        }
+        return next;
+      });
     } else if (e.key === 'ArrowUp') {
       e.preventDefault();
-      setHighlightedIndex((prev) => (prev - 1 + filtered.length) % filtered.length);
+      setHighlightedIndex((prev) => {
+        const next = (prev - 1 + filtered.length) % filtered.length;
+        if (next >= visibleLimit) {
+          setVisibleLimit(filtered.length);
+        }
+        return next;
+      });
     } else if (e.key === 'Enter') {
       e.preventDefault();
       const target = filtered[highlightedIndex] || filtered[0];
@@ -283,10 +307,10 @@ export const CondominioHeader: React.FC<CondominioHeaderProps> = ({
               {isOpen && (
                 <>
                   <div
-                    className="fixed inset-0 z-40 bg-black/20 backdrop-blur-[1px]"
+                    className="fixed inset-0 z-40 bg-black/25"
                     onClick={() => setIsOpen(false)}
                   />
-                  <div className="absolute left-0 top-full mt-2 w-[92vw] sm:w-[560px] md:w-[620px] bg-white text-slate-900 rounded-2xl shadow-2xl border border-slate-200 z-50 overflow-hidden animate-in fade-in zoom-in-95 duration-100">
+                  <div className="absolute left-0 top-full mt-2 w-[92vw] sm:w-[560px] md:w-[620px] bg-white text-slate-900 rounded-2xl shadow-lg border border-slate-200 z-50 overflow-hidden">
                     {/* Header */}
                     <div className="px-4 py-3 border-b border-slate-100 bg-slate-50 flex items-center justify-between">
                       <div className="flex items-center gap-2">
@@ -328,7 +352,7 @@ export const CondominioHeader: React.FC<CondominioHeaderProps> = ({
                           onChange={(e) => setSearch(e.target.value)}
                           onKeyDown={handleKeyDown}
                           placeholder="Digite para pesquisar..."
-                          className="w-full pl-9 pr-4 py-2 text-xs sm:text-sm bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-600 focus:bg-white text-slate-900 transition-all"
+                          className="w-full pl-9 pr-4 py-2 text-xs sm:text-sm bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-600 focus:bg-white text-slate-900"
                         />
                       </div>
                     </div>
@@ -336,6 +360,15 @@ export const CondominioHeader: React.FC<CondominioHeaderProps> = ({
                     {/* Single-Line Clean Condominium List */}
                     <div
                       ref={listContainerRef}
+                      onScroll={(e) => {
+                        const el = e.currentTarget;
+                        if (
+                          visibleLimit < filtered.length &&
+                          el.scrollTop + el.clientHeight >= el.scrollHeight - 160
+                        ) {
+                          setVisibleLimit((prev) => prev + 80);
+                        }
+                      }}
                       className="max-h-80 overflow-y-auto divide-y divide-slate-100"
                     >
                       {loading && filtered.length === 0 ? (
@@ -372,7 +405,7 @@ export const CondominioHeader: React.FC<CondominioHeaderProps> = ({
                           )}
                         </div>
                       ) : (
-                        filtered.map((cond, index) => {
+                        visibleFiltered.map((cond, index) => {
                           const isSelected = String(cond.id) === String(selectedId);
                           const isHighlighted = index === highlightedIndex;
                           const codigoDisplay = (cond as any).codigo || cond.id;
@@ -382,13 +415,12 @@ export const CondominioHeader: React.FC<CondominioHeaderProps> = ({
                               key={cond.id}
                               type="button"
                               onClick={() => handleSelectCondominio(cond.id)}
-                              onMouseEnter={() => setHighlightedIndex(index)}
-                              className={`w-full text-left px-3.5 py-2.5 text-xs transition-colors flex items-center justify-between gap-3 cursor-pointer ${
+                              className={`w-full text-left px-3.5 py-2.5 text-xs flex items-center justify-between gap-3 cursor-pointer ${
                                 isHighlighted
-                                  ? 'bg-blue-50/90 text-blue-900'
+                                  ? 'bg-blue-50 text-blue-900'
                                   : isSelected
                                   ? 'bg-slate-50 text-slate-900 font-medium'
-                                  : 'text-slate-700 hover:bg-slate-50'
+                                  : 'text-slate-700 hover:bg-blue-50/60'
                               }`}
                             >
                               {/* Left: Code + Name */}
@@ -492,10 +524,10 @@ export const CondominioHeader: React.FC<CondominioHeaderProps> = ({
             {isBankOpen && (
               <>
                 <div
-                  className="fixed inset-0 z-40 bg-black/20 backdrop-blur-[1px]"
+                  className="fixed inset-0 z-40 bg-black/25"
                   onClick={() => setIsBankOpen(false)}
                 />
-                <div className="absolute right-0 top-full mt-2 w-[92vw] sm:w-[420px] bg-white text-slate-900 rounded-2xl shadow-2xl border border-slate-200 z-50 overflow-hidden animate-in fade-in zoom-in-95 duration-100">
+                <div className="absolute right-0 top-full mt-2 w-[92vw] sm:w-[420px] bg-white text-slate-900 rounded-2xl shadow-lg border border-slate-200 z-50 overflow-hidden">
                   {/* Dropdown Header */}
                   <div className="px-4 py-3 border-b border-slate-100 bg-slate-50 flex items-center justify-between gap-2">
                     <div className="min-w-0">
@@ -658,4 +690,6 @@ export const CondominioHeader: React.FC<CondominioHeaderProps> = ({
       </div>
     </div>
   );
-};
+});
+
+CondominioHeader.displayName = 'CondominioHeader';

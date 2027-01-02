@@ -39,7 +39,7 @@ export const ExpenseBulkDeleteModal: React.FC<ExpenseBulkDeleteModalProps> = Rea
 
     return (
       <div
-        className="fixed inset-0 z-50 bg-black/50 backdrop-blur-xs flex items-center justify-center p-4"
+        className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4"
         onClick={() => {
           if (!bulkActionRunning) onClose();
         }}
@@ -174,7 +174,7 @@ export const ExpenseBulkLiquidateModal: React.FC<ExpenseBulkLiquidateModalProps>
 
     return (
       <div
-        className="fixed inset-0 z-50 bg-black/50 backdrop-blur-xs flex items-center justify-center p-4"
+        className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4"
         onClick={() => {
           if (!bulkActionRunning) onClose();
         }}
@@ -322,7 +322,7 @@ export const ExpenseSingleDeleteModal: React.FC<ExpenseSingleDeleteModalProps> =
     if (!isOpen) return null;
 
     return (
-      <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4">
+      <div className="fixed inset-0 z-50 bg-black/60 flex items-center justify-center p-4">
         <div className="bg-white rounded-2xl max-w-sm w-full p-5 shadow-2xl border border-slate-200 animate-in fade-in zoom-in-95 duration-150">
           <div className="flex flex-col items-center text-center space-y-3">
             <div className="w-12 h-12 bg-rose-100 rounded-full flex items-center justify-center mb-1">
@@ -372,7 +372,7 @@ export const ExpenseEstornoModal: React.FC<ExpenseEstornoModalProps> = React.mem
 
     return (
       <div
-        className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4"
+        className="fixed inset-0 z-50 bg-black/60 flex items-center justify-center p-4"
         onClick={() => {
           if (!estornando) onCancel();
         }}
@@ -474,7 +474,7 @@ export const ExpenseDiagnosticsModal: React.FC<ExpenseDiagnosticsModalProps> = R
     if (!isOpen) return null;
 
     return (
-      <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4">
+      <div className="fixed inset-0 z-50 bg-black/60 flex items-center justify-center p-4">
         <div className="bg-white rounded-2xl max-w-2xl w-full max-h-[90vh] flex flex-col shadow-2xl border border-slate-200 overflow-hidden animate-in fade-in zoom-in-95 duration-150">
           <div className="p-4 border-b border-slate-200 bg-slate-900 text-white flex items-center justify-between">
             <div className="flex items-center gap-2">

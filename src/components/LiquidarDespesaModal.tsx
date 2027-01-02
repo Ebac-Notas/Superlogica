@@ -220,7 +220,7 @@ export const LiquidarDespesaModal: React.FC<LiquidarDespesaModalProps> = ({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/55 backdrop-blur-xs animate-in fade-in duration-150"
+      className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/55"
       onClick={() => {
         if (!submitting) onClose();
       }}

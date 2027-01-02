@@ -427,7 +427,7 @@ export const AdminPrivateView: React.FC<AdminPrivateViewProps> = ({
                   <div className="w-11 h-11 rounded-xl bg-slate-900 text-white flex items-center justify-center shrink-0 group-hover:bg-blue-600 transition-colors">
                     {tool.icon}
                   </div>
-                  <ChevronRight className="w-4 h-4 text-slate-400 group-hover:text-slate-700 group-hover:translate-x-0.5 transition-all mt-1 shrink-0" />
+                  <ChevronRight className="w-4 h-4 text-slate-400 group-hover:text-slate-700 group-hover:translate-x-0.5 transition-colors mt-1 shrink-0" />
                 </div>
 
                 <div className="mt-4">
@@ -477,7 +477,7 @@ export const AdminPrivateView: React.FC<AdminPrivateViewProps> = ({
                       {tool.outputLabel}
                     </span>
                   </div>
-                  <ChevronRight className="w-4 h-4 text-slate-400 group-hover:text-slate-700 group-hover:translate-x-0.5 transition-all" />
+                  <ChevronRight className="w-4 h-4 text-slate-400 group-hover:text-slate-700 group-hover:translate-x-0.5 transition-colors" />
                 </div>
               </button>
             ))}
@@ -863,7 +863,7 @@ export const AdminPrivateView: React.FC<AdminPrivateViewProps> = ({
             </div>
             <div className="w-full h-1.5 bg-slate-100 rounded-full overflow-hidden">
               <div
-                className="h-full bg-blue-600 transition-all duration-200"
+                className="h-full bg-blue-600 transition-colors duration-200"
                 style={{ width: `${progressPercent}%` }}
               />
             </div>

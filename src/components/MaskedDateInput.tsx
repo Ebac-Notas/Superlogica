@@ -281,7 +281,7 @@ export const MaskedDateInput = forwardRef<MaskedDateInputHandle, MaskedDateInput
           tabIndex={tabIndex}
           maxLength={10}
           autoComplete="off"
-          className={`w-full px-3 py-2 pr-9 text-xs sm:text-sm border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500 transition-all text-slate-800 ${className}`}
+          className={`w-full px-3 py-2 pr-9 text-xs sm:text-sm border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500 transition-colors text-slate-800 ${className}`}
         />
 
         {/* Botão do Calendário */}

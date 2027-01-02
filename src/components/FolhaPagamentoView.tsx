@@ -834,7 +834,7 @@ export const FolhaPagamentoView: React.FC<FolhaPagamentoViewProps> = ({
 
           <div className="flex flex-wrap items-center gap-2.5">
             {/* Mês de Referência compartilhado — botão inteiro clicável */}
-            <div className="relative flex items-center gap-3 bg-blue-50/90 border-2 border-blue-200 hover:border-blue-400 hover:bg-blue-50 focus-within:border-blue-500 focus-within:ring-2 focus-within:ring-blue-500/20 rounded-xl px-4 py-2.5 shadow-2xs transition-all cursor-pointer select-none">
+            <div className="relative flex items-center gap-3 bg-blue-50/90 border-2 border-blue-200 hover:border-blue-400 hover:bg-blue-50 focus-within:border-blue-500 focus-within:ring-2 focus-within:ring-blue-500/20 rounded-xl px-4 py-2.5 shadow-2xs transition-colors cursor-pointer select-none">
               <div className="w-8 h-8 rounded-lg bg-blue-600 text-white flex items-center justify-center shrink-0 pointer-events-none">
                 <Calendar className="w-4 h-4" />
               </div>
@@ -892,7 +892,7 @@ export const FolhaPagamentoView: React.FC<FolhaPagamentoViewProps> = ({
             <button
               type="button"
               onClick={() => setActiveSubTab('lancamentos')}
-              className={`inline-flex items-center gap-2 px-4 py-2 rounded-lg text-xs sm:text-sm font-semibold transition-all cursor-pointer ${
+              className={`inline-flex items-center gap-2 px-4 py-2 rounded-lg text-xs sm:text-sm font-semibold transition-colors cursor-pointer ${
                 activeSubTab === 'lancamentos'
                   ? 'bg-white text-slate-900 shadow-xs'
                   : 'text-slate-600 hover:text-slate-900'
@@ -910,7 +910,7 @@ export const FolhaPagamentoView: React.FC<FolhaPagamentoViewProps> = ({
             <button
               type="button"
               onClick={() => setActiveSubTab('classificacao')}
-              className={`inline-flex items-center gap-2 px-4 py-2 rounded-lg text-xs sm:text-sm font-semibold transition-all cursor-pointer ${
+              className={`inline-flex items-center gap-2 px-4 py-2 rounded-lg text-xs sm:text-sm font-semibold transition-colors cursor-pointer ${
                 activeSubTab === 'classificacao'
                   ? 'bg-white text-slate-900 shadow-xs'
                   : 'text-slate-600 hover:text-slate-900'
@@ -943,7 +943,7 @@ export const FolhaPagamentoView: React.FC<FolhaPagamentoViewProps> = ({
         onDragOver={handleDrag}
         onDragLeave={handleDrag}
         onDrop={handleDrop}
-        className={`rounded-2xl border-2 border-dashed transition-all p-5 ${
+        className={`rounded-2xl border-2 border-dashed transition-colors p-5 ${
           dragActive
             ? 'border-blue-500 bg-blue-50/70'
             : 'border-slate-300 bg-white hover:border-blue-400/70'
@@ -1002,7 +1002,7 @@ export const FolhaPagamentoView: React.FC<FolhaPagamentoViewProps> = ({
           <div className="mt-4">
             <div className="h-1.5 bg-slate-100 rounded-full overflow-hidden">
               <div
-                className="h-full bg-blue-600 transition-all duration-200"
+                className="h-full bg-blue-600 transition-colors duration-200"
                 style={{ width: `${Math.round((readProgress.done / readProgress.total) * 100)}%` }}
               />
             </div>
@@ -1301,7 +1301,7 @@ export const FolhaPagamentoView: React.FC<FolhaPagamentoViewProps> = ({
                   </div>
                   <div className="h-2 bg-blue-100 rounded-full overflow-hidden">
                     <div
-                      className="h-full bg-blue-600 transition-all duration-200"
+                      className="h-full bg-blue-600 transition-colors duration-200"
                       style={{
                         width: `${Math.round((submitProgress.done / Math.max(1, submitProgress.total)) * 100)}%`,
                       }}
@@ -1882,7 +1882,7 @@ export const FolhaPagamentoView: React.FC<FolhaPagamentoViewProps> = ({
               </div>
 
               {/* Barra Flutuante de Envio (acompanha a rolagem para alterar data e lançar sem voltar ao topo) */}
-              <div className="sticky bottom-3 z-30 bg-white/95 backdrop-blur-md rounded-2xl border border-slate-200/90 shadow-xl px-4 py-3 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+              <div className="sticky bottom-3 z-30 bg-white rounded-2xl border border-slate-200/90 shadow-xl px-4 py-3 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
                 <div className="flex flex-wrap items-center gap-x-3 gap-y-2 text-xs text-slate-600">
                   <div className="flex items-center gap-1.5 tabular-nums">
                     <strong className="text-slate-900 text-sm">{selectedReadyDocs.length}</strong>
@@ -2090,7 +2090,7 @@ export const FolhaPagamentoView: React.FC<FolhaPagamentoViewProps> = ({
                 <button
                   type="button"
                   onClick={() => setClassificacaoViewTab('disponiveis')}
-                  className={`inline-flex items-center gap-2 px-3.5 py-1.5 rounded-lg text-xs font-semibold transition-all cursor-pointer ${
+                  className={`inline-flex items-center gap-2 px-3.5 py-1.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
                     classificacaoViewTab === 'disponiveis'
                       ? 'bg-white text-slate-900 shadow-xs'
                       : 'text-slate-600 hover:text-slate-900'
@@ -2105,7 +2105,7 @@ export const FolhaPagamentoView: React.FC<FolhaPagamentoViewProps> = ({
                 <button
                   type="button"
                   onClick={() => setClassificacaoViewTab('ignorados')}
-                  className={`inline-flex items-center gap-2 px-3.5 py-1.5 rounded-lg text-xs font-semibold transition-all cursor-pointer ${
+                  className={`inline-flex items-center gap-2 px-3.5 py-1.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
                     classificacaoViewTab === 'ignorados'
                       ? 'bg-white text-slate-900 shadow-xs'
                       : 'text-slate-600 hover:text-slate-900'
@@ -2473,7 +2473,7 @@ export const FolhaPagamentoView: React.FC<FolhaPagamentoViewProps> = ({
       {/* Modal de Confirmação caso haja Condomínios Duplicados selecionados */}
       {showDuplicateConfirm && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/50 backdrop-blur-xs"
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/50"
           onClick={() => setShowDuplicateConfirm(false)}
         >
           <div
