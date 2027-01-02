@@ -208,6 +208,30 @@ export const ExpenseListView: React.FC<ExpenseListViewProps> = ({
   const searchInputRef = useRef<HTMLInputElement>(null);
   const [statusFilter, setStatusFilter] = useState<'todos' | 'pendentes' | 'liquidadas' | 'vencidas'>('todos');
 
+  // Ao entrar na tela de Despesas com texto já preenchido na busca, seleciona o texto
+  // para facilitar apagar ou substituir imediatamente.
+  useEffect(() => {
+    if (workspaceSection !== 'despesas') return;
+    if (!searchTerm.trim()) return;
+    const timer = window.setTimeout(() => {
+      const input = searchInputRef.current;
+      if (!input) return;
+      const active = document.activeElement;
+      if (
+        active &&
+        active !== document.body &&
+        active !== input &&
+        (active.tagName === 'INPUT' || active.tagName === 'TEXTAREA' || active.tagName === 'SELECT')
+      ) {
+        return;
+      }
+      input.focus();
+      input.select();
+    }, 40);
+    return () => window.clearTimeout(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [workspaceSection, initialTab]);
+
   // "Nova ▾" action dropdown menu state
   const [isNovaMenuOpen, setIsNovaMenuOpen] = useState<boolean>(false);
   const novaMenuRef = useRef<HTMLDivElement>(null);

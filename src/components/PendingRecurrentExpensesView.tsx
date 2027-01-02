@@ -212,6 +212,30 @@ export const PendingRecurrentExpensesView: React.FC<PendingRecurrentExpensesView
   const isAllCondominios = !selectedCondominioId || selectedCondominioId === '-1' || selectedCondominioId === '0';
   const [debouncedSearchTerm, setDebouncedSearchTerm] = useState<string>(searchTerm);
   const searchDebounceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const searchInputRef = useRef<HTMLInputElement>(null);
+
+  // Ao entrar na tela de Recorrentes a Lançar com texto já preenchido na busca, seleciona o texto
+  // para facilitar apagar ou substituir imediatamente.
+  useEffect(() => {
+    if (!searchTerm.trim()) return;
+    const timer = window.setTimeout(() => {
+      const input = searchInputRef.current;
+      if (!input) return;
+      const active = document.activeElement;
+      if (
+        active &&
+        active !== document.body &&
+        active !== input &&
+        (active.tagName === 'INPUT' || active.tagName === 'TEXTAREA' || active.tagName === 'SELECT')
+      ) {
+        return;
+      }
+      input.focus();
+      input.select();
+    }, 40);
+    return () => window.clearTimeout(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   useEffect(() => {
     if (searchDebounceTimerRef.current) {
@@ -1817,6 +1841,7 @@ export const PendingRecurrentExpensesView: React.FC<PendingRecurrentExpensesView
           <div className="relative flex-1 max-w-md flex items-center">
             <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 pointer-events-none" />
             <input
+              ref={searchInputRef}
               type="text"
               value={searchTerm}
               onChange={(e) => setSearchTerm(e.target.value)}
